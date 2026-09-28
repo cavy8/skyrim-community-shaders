@@ -23,6 +23,7 @@
 #include "Features/HDRDisplay.h"
 #include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
+#include "Features/HairStrands.h"
 #include "Features/HeatHaze.h"
 #include "Features/HiZOcclusion.h"
 #include "Features/IBL.h"
@@ -162,6 +163,8 @@ namespace globals
 		LandscapeSeams landscapeSeams{};
 		SnowDeformation snowDeformation{};
 		SceneManager sceneManager{};
+		// Local (non-Bottle) features follow.
+		HairStrands hairStrands{};
 
 		namespace llf
 		{

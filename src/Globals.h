@@ -71,6 +71,7 @@ struct DetailMaps;
 struct LandscapeSeams;
 struct SnowDeformation;
 struct SceneManager;
+struct HairStrands;
 
 class State;
 class Deferred;
@@ -197,6 +198,8 @@ namespace globals
 		extern LandscapeSeams landscapeSeams;
 		extern SnowDeformation snowDeformation;
 		extern SceneManager sceneManager;
+		// Local (non-Bottle) features follow.
+		extern HairStrands hairStrands;
 
 	}
 

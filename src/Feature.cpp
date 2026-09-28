@@ -23,6 +23,7 @@
 #include "Features/HDRDisplay.h"
 #include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
+#include "Features/HairStrands.h"
 #include "Features/HeatHaze.h"
 #include "Features/HiZOcclusion.h"
 #include "Features/IBL.h"
@@ -292,6 +293,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::detailMaps,
 		&globals::features::landscapeSeams,
 		&globals::features::snowDeformation,
+		// Local (non-Bottle) features follow; Tree Instancing stays last.
+		&globals::features::hairStrands,
 		&globals::features::treeInstancing  // last, so its Utility and Lighting geometry hooks wrap the others
 	};
 
