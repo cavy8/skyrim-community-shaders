@@ -1324,9 +1324,46 @@ namespace CardsToStrands
 		// alike and neither lying over the other (the next card along). A layer over or under
 		// other hair (an under-layer hanging inside the hair over it) runs alike and blends, but
 		// needs guides of its own for its hair to grow.
+		// Whether b is a's hair further along: past where it eases onto its card, beside a's hair (not
+		// over or under it), and from there running as a's does from the same point (a sample further
+		// along the next card along; from their roots the two run differently, b turning sooner).
+		const auto further = [&](const Sample& a_a, const Sample& a_b) {
+			const float from = std::min(kRootBlend, 0.3f * a_b.length);
+			const Vec3 q = a_b.root + EvenAt(a_b.offsets.data(), m, a_b.length, from);
+			const float step = a_a.length / static_cast<float>(m - 1);
+			float best = FLT_MAX, at = 0.0f;
+			Vec3 d, normal;
+			bool beside = false;
+			for (uint32_t k = 0; k + 1 < m; ++k) {
+				const Vec3 p = a_a.points[k].position, pq = a_a.points[k + 1].position - p;
+				const float l2 = pq.LengthSquared();
+				const float along = l2 > 1e-12f ? (q - p).Dot(pq) / l2 : 0.0f;
+				const float t = std::clamp(along, 0.0f, 1.0f);
+				const Vec3 e = q - (p + pq * t);
+				if (const float e2 = e.LengthSquared(); e2 < best) {
+					best = e2;
+					d = e;
+					at = (static_cast<float>(k) + t) * step;
+					normal = a_a.points[t < 0.5f ? k : k + 1].normal;
+					beside = (k > 0 || along >= 0.0f) && (k + 2 < m || along <= 1.0f);
+				}
+			}
+			if (!beside || at <= from + 1e-3f || std::sqrt(best) > spacing || std::abs(d.Dot(normal)) > kLayerGap)
+				return false;
+			const float rest = a_a.length - at, own = a_b.length - from;
+			if (std::abs(rest - own) > kAlikeShape * std::max(rest, own))
+				return false;
+			const float common = std::min(rest, own);
+			const float limit = kAlikeShape * std::max(common, 1.0f);
+			const Vec3 fromA = EvenAt(a_a.offsets.data(), m, a_a.length, at), fromB = EvenAt(a_b.offsets.data(), m, a_b.length, from);
+			for (const float f : { 0.15f, 0.4f, 0.7f, 1.0f })
+				if (((EvenAt(a_a.offsets.data(), m, a_a.length, at + f * common) - fromA) - (EvenAt(a_b.offsets.data(), m, a_b.length, from + f * common) - fromB)).LengthSquared() > limit * limit)
+					return false;
+			return true;
+		};
 		const auto same = [&](const Sample& a_a, const Sample& a_b) {
 			const Gap ab = gap(a_a, a_b), ba = gap(a_b, a_a);
-			if (ab.distance <= kOnHair || ba.distance <= kOnHair)
+			if (ab.distance <= kOnHair || ba.distance <= kOnHair || further(a_a, a_b) || further(a_b, a_a))
 				return true;
 			// Either way round: a sample further along a card lies on the hair of one nearer its
 			// root, not the other way (that one's root part lies under the card, off the other's hair).
