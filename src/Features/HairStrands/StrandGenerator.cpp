@@ -68,6 +68,18 @@ namespace Strands
 			settings.clumpStrength = a_style.clumpStrength;
 			settings.clumpSize = a_style.clumpSize;
 			settings.clumpTwist = a_style.clumpTwist;
+			// Hair rooted on the scalp grows from guides as one field. Frizz and flyaways stay 0: the
+			// game adds its own as it draws (StrandStyle's render fields).
+			auto& groom = settings.groom;
+			groom.density = a_style.scalpDensity;
+			groom.guideSpacing = a_style.guideSpacing;
+			groom.maxGuideDistance = a_style.maxGuideDistance;
+			groom.clumpSize = a_style.clumpSize;
+			groom.clumpStrength = a_style.clumpStrength;
+			groom.subClumpSize = a_style.subClumpSize;
+			groom.subClumpStrength = a_style.subClumpStrength;
+			groom.twist = a_style.clumpTwist;
+			groom.lengthVariation = a_style.lengthVariation;
 			settings.shortLength = a_style.shortLength;
 			settings.coverageThreshold = a_style.coverageThreshold;
 			settings.seed = a_style.seed;

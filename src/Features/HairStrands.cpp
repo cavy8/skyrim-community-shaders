@@ -450,9 +450,21 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 
 	if (ImGui::TreeNodeEx(T(TKEY("style_generation"), "Conversion"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::TextDisabled("%s", T(TKEY("style_generation_note"), "These rebuild the strands when a slider is released."));
-		ImGui::SliderFloat(T(TKEY("style_density"), "Density"), &a_style.density, L::kMinDensity, L::kMaxDensity, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("style_scalp_density"), "Scalp Density"), &a_style.scalpDensity, L::kMinScalpDensity, L::kMaxScalpDensity, "%.0f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
 		generationEdited();
-		tooltip(T(TKEY("style_density_tooltip"), "Strands per unit of card width."));
+		tooltip(T(TKEY("style_scalp_density_tooltip"), "Strands per square unit of scalp. Hair on the scalp grows from guides made from the\ncards, rooted evenly wherever a guide is near; more strands cover the head better and\ncost more to draw and simulate (at most 40,000)."));
+		ImGui::SliderFloat(T(TKEY("style_guide_spacing"), "Guide Spacing"), &a_style.guideSpacing, L::kMinGuideSpacing, L::kMaxGuideSpacing, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_guide_spacing_tooltip"), "Units between the guides made from the cards. Each strand takes its shape from the\nguides nearest it: closer guides follow the cards more closely."));
+		ImGui::SliderFloat(T(TKEY("style_guide_distance"), "Reach from Guides"), &a_style.maxGuideDistance, L::kMinGuideDistance, L::kMaxGuideDistance, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_guide_distance_tooltip"), "Hair grows only this far, in units, from a guide's root, thinning out over the last\nquarter. Lower keeps the hairline tighter; higher fills gaps between the cards."));
+		ImGui::SliderFloat(T(TKEY("style_length_variation"), "Length Variation"), &a_style.lengthVariation, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_length_variation_tooltip"), "Strands end up to this share shorter than their guides, at random."));
+		ImGui::SliderFloat(T(TKEY("style_density"), "Tail Density"), &a_style.density, L::kMinDensity, L::kMaxDensity, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_density_tooltip"), "Hair growing from a ponytail's tie or a braid's end: strands per unit of card width.\nWith roots over the whole surface (short hair), every strand."));
 		ImGui::SliderFloat(T(TKEY("style_segment_length"), "Segment Length"), &a_style.segmentLength, L::kMinSegmentLength, L::kMaxSegmentLength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
 		tooltip(T(TKEY("style_segment_length_tooltip"), "Spacing of the points that follow the hair's bones and shape. Shorter follows\ntight bends better and costs more."));
@@ -464,19 +476,25 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 		tooltip(T(TKEY("style_coverage_tooltip"), "Strands only grow where the hair texture's alpha is at least this, so they end where\nthe painted hair ends and skip the transparent parts of the cards. Lower keeps\nfainter wisps; 0 ignores the texture and fills the whole cards."));
 		ImGui::SliderFloat(T(TKEY("style_volume"), "Volume"), &a_style.volume, 0.0f, L::kMaxVolume, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
-		tooltip(T(TKEY("style_volume_tooltip"), "How far strands lift off the cards towards their tips, in units."));
+		tooltip(T(TKEY("style_volume_tooltip"), "Hair growing from a ponytail's tie or a braid's end: how far strands lift off the cards\ntowards their tips, in units."));
 		ImGui::SliderFloat(T(TKEY("style_layer_jitter"), "Layering"), &a_style.layerJitter, 0.0f, L::kMaxVolume, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
-		tooltip(T(TKEY("style_layer_jitter_tooltip"), "Random lift of whole strands off the cards, in units, for depth."));
+		tooltip(T(TKEY("style_layer_jitter_tooltip"), "Hair growing from a ponytail's tie or a braid's end: random lift of whole strands off\nthe cards, in units, for depth."));
 		ImGui::SliderFloat(T(TKEY("style_clump_strength"), "Clumping"), &a_style.clumpStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
 		tooltip(T(TKEY("style_clump_strength_tooltip"), "How tightly neighbouring strands gather into locks towards their tips.\nHigh values also make curls spiral together as ringlets."));
 		ImGui::SliderFloat(T(TKEY("style_clump_size"), "Clump Size"), &a_style.clumpSize, 0.1f, L::kMaxClumpSize, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
-		tooltip(T(TKEY("style_clump_size_tooltip"), "Width of card each lock stands for, in units: each lock follows one line traced\nalong the cards, and its strands spread across this much of the card."));
+		tooltip(T(TKEY("style_clump_size_tooltip"), "Units between the centres of the locks strands gather into. Also the width of card\neach line traced along the cards stands for (tails: their strands spread across it)."));
 		ImGui::SliderFloat(T(TKEY("style_clump_twist"), "Twist"), &a_style.clumpTwist, -L::kMaxTwist, L::kMaxTwist, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
 		tooltip(T(TKEY("style_clump_twist_tooltip"), "Turns per unit that strands twist around their lock (twists, locs, braids)."));
+		ImGui::SliderFloat(T(TKEY("style_sub_clump_strength"), "Sub-clumping"), &a_style.subClumpStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_sub_clump_strength_tooltip"), "How tightly strands within a lock gather into smaller locks towards their tips."));
+		ImGui::SliderFloat(T(TKEY("style_sub_clump_size"), "Sub-clump Size"), &a_style.subClumpSize, 0.1f, L::kMaxClumpSize, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_sub_clump_size_tooltip"), "Units between the centres of the smaller locks within a lock."));
 
 		if (EnumCombo(T(TKEY("style_seeding"), "Strand Roots"), a_style.seeding, { T(TKEY("seeding_auto"), "Auto"), T(TKEY("seeding_roots"), "Scalp"), T(TKEY("seeding_area"), "Whole surface (short hair)") }))
 			changed = o_regenerate = true;

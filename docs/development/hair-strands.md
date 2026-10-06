@@ -270,6 +270,20 @@ under 1%, and median strand length doubles on long hair. `Clump Size` is now the
 each clump (one card guide) stands for. The module and the game's adapter build with g++ and clang, and the adapter's output matches
 the command-line converter's exactly. It has not been built with MSVC or run in game.
 
+`0-16-0` (2026-10-06) grows hair on the scalp from guides as one field, as guide-based groomers
+do, in place of a clump round each card guide (which kept the cards' layout: roots in stripes,
+each lock a flat ribbon). Good guides are made from the card guides, 1.5 units apart over where
+the cards' hair lies on the scalp and inside its edge, a set per layer, with parting lines where
+the hair either side runs apart. Roots are scattered evenly over the scalp, within 2 units of a
+guide, and each strand takes its shape from the guides nearest it; then clumping. Tied hair (a
+ponytail's tail, a braid's tuft) and area seeding grow as before. New style keys:
+`scalpDensity`, `guideSpacing`, `maxGuideDistance`, `subClumpSize`, `subClumpStrength`,
+`lengthVariation`; `clumpSize`, `clumpStrength` and `clumpTwist` now shape the field's clumps
+too, and `density`, `volume` and `layerJitter` apply to tied hair only. Every hair converted at
+run time (no `.skhair`) grows differently: about 20,000 strands at the default density, where
+it had 3,000 to 8,000. See [Hair cards to strands](hair-cards-to-strands.md) (Grow strands,
+Results). It builds with MSVC; it has not run in game.
+
 Earlier builds are build-verified, and the generator fixes are checked on real meshes (see
 [Verifying changes](#verifying-changes)). Work through
 [Unverified assumptions](#unverified-assumptions) first.
@@ -455,8 +469,9 @@ as cards or as swinging cards by hand.
 
 `StrandGenerator.cpp` copies the mesh and style into `CardsToStrands` (engine-agnostic, in
 `src/Features/HairStrands/CardsToStrands/`) and packs its result for the GPU. Steps 1 to 3, 7 and
-8 are as below; since `0-6-0`, steps 4 to 6 are replaced by fitting a scalp, binding card guides
-to it and growing a clump of strands per guide, described in
+8 are as below; since `0-6-0`, steps 4 to 6 are replaced by fitting a scalp and binding card
+guides to it, then (since `0-16-0`) making guides from them and growing the hair on the scalp
+from those as one field, tied hair as a clump of strands per card guide, described in
 [Hair cards to strands](hair-cards-to-strands.md). Steps 4 to 6 below describe `0-5-1` and
 earlier, kept for the history of the fixes they mention.
 
@@ -995,8 +1010,12 @@ with no `match` applies to all hair.
     `afro`/`coil`/`kink`/`4c` → coily, `locs`/`dread`/`braid`/`twist`/`cornrow` → locs,
     `curl`/`ringlet` → curly, `wave`/`wavy` → wavy, anything else → straight.
 -   Fields: generation (`seeding`, `flowAxis`, `density`, `segmentLength`, `lengthScale`,
-    `volume`, `layerJitter`, `clumpStrength`, `clumpSize`, `clumpTwist`, `shortLength`,
-    `coverageThreshold`, `seed`, `excludeUV`, `keepWoven`, `chainUV`), render (`rootWidth`,
+    `volume`, `layerJitter`, `clumpStrength`, `clumpSize`, `clumpTwist`, `scalpDensity`,
+    `guideSpacing`, `maxGuideDistance`, `subClumpSize`, `subClumpStrength`, `lengthVariation`,
+    `shortLength`, `coverageThreshold`, `seed`, `excludeUV`, `keepWoven`, `chainUV`; hair on the
+    scalp grows from guides with `scalpDensity` strands a square unit, `density`, `volume` and
+    `layerJitter` being for tied hair, see
+    [Hair cards to strands](hair-cards-to-strands.md#inputs)), render (`rootWidth`,
     `tipWidth`, `waveAmplitude`, `waveLength`, `curlRadius`, `curlLength`, `curlStart`, `frizz`,
     `flyaways`) and motion (`chainStiffness`, `chainDamping` and `chainGravity` for hanging
     braids, and `simulate`,

@@ -621,11 +621,11 @@ namespace CardsToStrands
 					const Vec3 d = CellDirection(kCoarseCells, face, i + 0.5f, j + 0.5f, solidAngle);
 					const float r = SurfaceRadius(surface, d);
 					const Vec3 p = surface.centre + d * (r > 0.0f ? r : reach);
-					bool near = false;
+					bool close = false;
 					guideGrid.Query(p, maxDistance + coarse, [&](uint32_t g) {
-						near = near || (guides[g].valid && (guides[g].root - p).Length() <= maxDistance + coarse);
+						close = close || (guides[g].valid && (guides[g].root - p).Length() <= maxDistance + coarse);
 					});
-					nearGuide[(face * kCoarseCells + i) * kCoarseCells + j] = near ? 1 : 0;
+					nearGuide[(face * kCoarseCells + i) * kCoarseCells + j] = close ? 1 : 0;
 				}
 			}
 		}
@@ -696,9 +696,9 @@ namespace CardsToStrands
 					found[count++] = { d2, g };
 				} else {
 					// Keep the nearest: replace the farthest.
-					auto far = std::max_element(found.begin(), found.end());
-					if (d2 < far->first)
-						*far = { d2, g };
+					auto farthest = std::max_element(found.begin(), found.end());
+					if (d2 < farthest->first)
+						*farthest = { d2, g };
 				}
 			});
 		};
@@ -805,22 +805,22 @@ namespace CardsToStrands
 	{
 		if (a_centres.empty())
 			return nullptr;
-		std::array<std::pair<float, uint32_t>, 32> near;
+		std::array<std::pair<float, uint32_t>, 32> closest;
 		size_t count = 0;
 		a_grid.Query(a_root, a_radius, [&](uint32_t c) {
 			const float d2 = (a_centres[c].root - a_root).LengthSquared();
 			if (d2 > a_radius * a_radius)
 				return;
-			if (count < near.size()) {
-				near[count++] = { d2, c };
-			} else if (auto far = std::max_element(near.begin(), near.end()); d2 < far->first) {
-				*far = { d2, c };
+			if (count < closest.size()) {
+				closest[count++] = { d2, c };
+			} else if (auto farthest = std::max_element(closest.begin(), closest.end()); d2 < farthest->first) {
+				*farthest = { d2, c };
 			}
 		});
-		std::sort(near.begin(), near.begin() + count);
+		std::sort(closest.begin(), closest.begin() + count);
 		std::array<Vec3, Limits::kMaxPointsPerStrand> offsets;
 		for (size_t i = 0; i < count; ++i) {
-			const Centre& c = a_centres[near[i].second];
+			const Centre& c = a_centres[closest[i].second];
 			if (a_parent != Strand::kNone && c.parent != a_parent)
 				continue;
 			for (uint32_t k = 0; k < points; ++k)
@@ -1204,9 +1204,9 @@ namespace CardsToStrands
 			const bool first = passInset == inset;
 			for (uint32_t i : order) {
 				const Sample& s = samples[i];
-				bool near = false;
-				guideGrid.Query(s.root, first ? spacing : covered, [&](const Vec3&, uint32_t a_g, float) { near = near || same(s, samples[chosen[a_g]]); });
-				if (near || !surrounded(s, passInset))
+				bool close = false;
+				guideGrid.Query(s.root, first ? spacing : covered, [&](const Vec3&, uint32_t a_g, float) { close = close || same(s, samples[chosen[a_g]]); });
+				if (close || !surrounded(s, passInset))
 					continue;
 				guideGrid.Insert(s.root, static_cast<uint32_t>(chosen.size()));
 				chosen.push_back(i);
@@ -1284,16 +1284,16 @@ namespace CardsToStrands
 			const Vec3 normal = NormalizedOr(point.position - a_surface.centre, Vec3(0.0f, 0.0f, 1.0f));
 			const Vec3 e1 = NormalizedOr(point.along - normal * point.along.Dot(normal), AnyPerpendicular(normal)), e2 = normal.Cross(e1);
 			float xx = 0.0f, xy = 0.0f, yy = 0.0f;
-			uint32_t near = 0;
+			uint32_t neighbours = 0;
 			partingGrid.Query(point.position, join, [&](const Vec3& a_q, uint32_t, float) {
 				const Vec3 d = a_q - point.position;
 				const float x = d.Dot(e1), y = d.Dot(e2);
 				xx += x * x;
 				xy += x * y;
 				yy += y * y;
-				++near;
+				++neighbours;
 			});
-			if (near < 3)
+			if (neighbours < 3)
 				continue;
 			const float angle = 0.5f * std::atan2(2.0f * xy, xx - yy);
 			point.along = e1 * std::cos(angle) + e2 * std::sin(angle);

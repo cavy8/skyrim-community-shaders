@@ -69,14 +69,22 @@ namespace Strands
 		// Generation: changing any of these rebuilds the strand asset.
 		SeedMode seeding = SeedMode::Auto;
 		FlowAxis flowAxis = FlowAxis::Auto;
-		float density = 20.0f;           // strands per unit of root edge (Area: per square unit x 4)
+		float density = 20.0f;           // tied hair (a ponytail's tail): strands per unit of card width (Area: per square unit x 4)
 		float segmentLength = 1.0f;      // control-point spacing
 		float lengthScale = 1.0f;        // fraction of the traced length kept
 		float volume = 0.15f;            // lift off the card surface towards the tip
 		float layerJitter = 0.12f;       // random root offset along the normal, for depth
 		float clumpStrength = 0.25f;     // pull towards the clump centre towards the tip
-		float clumpSize = 1.5f;          // clump radius at the root
+		float clumpSize = 1.5f;          // units between clump centres; also the card width each line traced along the cards stands for
 		float clumpTwist = 0.0f;         // turns per unit around the clump centre (locs, twists)
+		// Hair rooted on the scalp grows from guides made from the cards, as one field
+		// (CardsToStrands::GroomSettings).
+		float scalpDensity = 60.0f;      // strands per square unit of scalp
+		float guideSpacing = 1.5f;       // units between the guides made from the cards
+		float maxGuideDistance = 2.0f;   // hair grows only this near a guide's root
+		float subClumpSize = 0.35f;      // units between sub-clump centres within a clump
+		float subClumpStrength = 0.0f;   // pull towards the sub-clump centre towards the tip
+		float lengthVariation = 0.15f;   // strands end up to this share short
 		float shortLength = 1.2f;        // strand length when seeding by area
 		float coverageThreshold = 0.3f;  // card texture alpha below this has no hair (0: ignore the texture)
 		uint32_t seed = 1;
@@ -141,6 +149,12 @@ namespace Strands
 		inline constexpr float kMaxSegmentLength = 4.0f;
 		inline constexpr float kMaxVolume = 3.0f;
 		inline constexpr float kMaxClumpSize = 6.0f;
+		inline constexpr float kMinScalpDensity = 4.0f;
+		inline constexpr float kMaxScalpDensity = 200.0f;
+		inline constexpr float kMinGuideSpacing = 0.5f;
+		inline constexpr float kMaxGuideSpacing = 4.0f;
+		inline constexpr float kMinGuideDistance = 0.5f;
+		inline constexpr float kMaxGuideDistance = 6.0f;
 		inline constexpr float kMaxTwist = 2.0f;
 		inline constexpr float kMaxShortLength = 6.0f;
 		inline constexpr float kMinWidth = 0.005f;

@@ -100,6 +100,12 @@ namespace Strands
 		Hash(hash, clumpStrength);
 		Hash(hash, clumpSize);
 		Hash(hash, clumpTwist);
+		Hash(hash, scalpDensity);
+		Hash(hash, guideSpacing);
+		Hash(hash, maxGuideDistance);
+		Hash(hash, subClumpSize);
+		Hash(hash, subClumpStrength);
+		Hash(hash, lengthVariation);
 		Hash(hash, shortLength);
 		Hash(hash, coverageThreshold);
 		Hash(hash, seed);
@@ -133,6 +139,12 @@ namespace Strands
 		a_style.clumpStrength = std::clamp(a_style.clumpStrength, 0.0f, 1.0f);
 		a_style.clumpSize = std::clamp(a_style.clumpSize, 0.1f, StyleLimits::kMaxClumpSize);
 		a_style.clumpTwist = std::clamp(a_style.clumpTwist, -StyleLimits::kMaxTwist, StyleLimits::kMaxTwist);
+		a_style.scalpDensity = std::clamp(a_style.scalpDensity, StyleLimits::kMinScalpDensity, StyleLimits::kMaxScalpDensity);
+		a_style.guideSpacing = std::clamp(a_style.guideSpacing, StyleLimits::kMinGuideSpacing, StyleLimits::kMaxGuideSpacing);
+		a_style.maxGuideDistance = std::clamp(a_style.maxGuideDistance, StyleLimits::kMinGuideDistance, StyleLimits::kMaxGuideDistance);
+		a_style.subClumpSize = std::clamp(a_style.subClumpSize, 0.1f, StyleLimits::kMaxClumpSize);
+		a_style.subClumpStrength = std::clamp(a_style.subClumpStrength, 0.0f, 1.0f);
+		a_style.lengthVariation = std::clamp(a_style.lengthVariation, 0.0f, 1.0f);
 		a_style.shortLength = std::clamp(a_style.shortLength, 0.1f, StyleLimits::kMaxShortLength);
 		a_style.coverageThreshold = std::clamp(a_style.coverageThreshold, 0.0f, 1.0f);
 
@@ -301,6 +313,12 @@ namespace Strands
 		o_json["clumpStrength"] = a_style.clumpStrength;
 		o_json["clumpSize"] = a_style.clumpSize;
 		o_json["clumpTwist"] = a_style.clumpTwist;
+		o_json["scalpDensity"] = a_style.scalpDensity;
+		o_json["guideSpacing"] = a_style.guideSpacing;
+		o_json["maxGuideDistance"] = a_style.maxGuideDistance;
+		o_json["subClumpSize"] = a_style.subClumpSize;
+		o_json["subClumpStrength"] = a_style.subClumpStrength;
+		o_json["lengthVariation"] = a_style.lengthVariation;
 		o_json["shortLength"] = a_style.shortLength;
 		o_json["coverageThreshold"] = a_style.coverageThreshold;
 		o_json["seed"] = a_style.seed;
@@ -367,6 +385,12 @@ namespace Strands
 		ReadFloat(a_json, "clumpStrength", style.clumpStrength);
 		ReadFloat(a_json, "clumpSize", style.clumpSize);
 		ReadFloat(a_json, "clumpTwist", style.clumpTwist);
+		ReadFloat(a_json, "scalpDensity", style.scalpDensity);
+		ReadFloat(a_json, "guideSpacing", style.guideSpacing);
+		ReadFloat(a_json, "maxGuideDistance", style.maxGuideDistance);
+		ReadFloat(a_json, "subClumpSize", style.subClumpSize);
+		ReadFloat(a_json, "subClumpStrength", style.subClumpStrength);
+		ReadFloat(a_json, "lengthVariation", style.lengthVariation);
 		ReadFloat(a_json, "shortLength", style.shortLength);
 		ReadFloat(a_json, "coverageThreshold", style.coverageThreshold);
 		if (auto it = a_json.find("seed"); it != a_json.end() && it->is_number_integer())
