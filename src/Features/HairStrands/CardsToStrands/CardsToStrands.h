@@ -239,7 +239,7 @@ namespace CardsToStrands
 	 */
 	struct GroomSettings
 	{
-		float density = 60.0f;          // strands per square unit of the surface
+		float density = 30.0f;          // strands per square unit of the surface
 		float guideSpacing = 2.0f;      // MakeGuides: guides' roots this far apart
 		uint32_t guidePoints = 16;      // MakeGuides: points a guide
 		float maxGuideDistance = 2.0f;  // hair grows only this near a guide's root, thinning out over the last quarter
@@ -462,10 +462,12 @@ namespace CardsToStrands
 		static constexpr uint32_t kLatitudes = 90;
 
 		std::vector<Vec3> points;
-		CellGrid grid;               // of points
-		std::vector<uint8_t> rings;  // per cell of grid: how many cells out (any way) the nearest holding a point lies, up to 255
-		Vec3 centre;                 // the surface's
-		std::vector<float> volume;   // kLongitudes x kLatitudes: the outermost card's height off the surface there; below 0: none
+		CellGrid grid;                  // of points
+		std::vector<uint8_t> rings;     // per cell of grid: how many cells out (any way) the nearest holding a point lies, up to 255
+		Vec3 centre;                    // the surface's
+		std::vector<float> volume;      // kLongitudes x kLatitudes: the outermost card's height off the surface there; below 0: none
+		std::vector<Vec3> scalpPoints;  // painted hair near the scalp, projected onto it: where card-made hair may root
+		CellGrid scalpGrid;
 
 		bool Empty() const { return points.empty(); }
 	};

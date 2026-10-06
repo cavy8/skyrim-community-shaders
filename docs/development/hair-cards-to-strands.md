@@ -85,7 +85,7 @@ roots (see [Choosing the root end and attach points](#choosing-the-root-end-and-
 read in, as Skyrim's Lighting vertex shader builds it; only the cards kept as cards use them.
 
 `Settings::groom` (`GroomSettings`) is how hair on the scalp grows from guides
-([Grow strands from guides](#algorithm)): `density` (strands per square unit of scalp, 60),
+([Grow strands from guides](#algorithm)): `density` (strands per square unit of scalp, 30),
 `guideSpacing` (2 units between made guides), `guidePoints` (16 a guide), `maxGuideDistance`
 (hair grows within 2 units of a guide's root), `fillVolume` and `followCards` (0 to 1, both 1:
 how far the hair keeps to the cards, see Grow strands), `cardReach` (2 units), `clumpSize`,
@@ -222,7 +222,9 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       times the density mask. Each cell draws its own random numbers, keyed by the cell, so roots
       never move when the guides change. Rows of cells are independent.
     - A root grows only within `maxGuideDistance` of a guide's root, thinning out over the last
-      quarter of that distance.
+      quarter of that distance. Card-made hair also stays within the painted scalp footprint:
+      card samples between -0.5 and 3 units above the scalp are projected onto it, with root
+      density fading from 0.3 to 0.6 units from that support. Hand-styled guides release this bound.
     - Shape: from its 8 nearest guides by root, on its side of every parting, weighted by Franke
       and Little's weights (falling to nothing at the 9th), so a guide's own root gets exactly the
       guide's shape and the field is smooth between guides. Guides whose shapes part by more than
@@ -233,7 +235,10 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       group's weight squared, by its own random number. Each guide is carried to the root and
       turned with the surface near it (fully up to 0.5 units along, not at all past 2.5), blended
       point by point at the same share of the length, and each segment rescaled so the strand
-      keeps the weighted length.
+      keeps the weighted length. With source cards, a scattered root rejoins the source curve
+      over 0.5 to 2.5 units; its transverse spread turns with the curve. The resulting curve's
+      length is used so length normalization does not shift the tips again. This avoids carrying
+      the root displacement through the whole curtain, widening it and moving it over the face.
     - Length: the length mask, and up to `lengthVariation` short at random, by trimming.
     - Clumping: clump centres scattered `clumpSize` apart like roots, each shaped by the field. A
       strand gathers towards the nearest clump within twice the clump size that runs like it, by
@@ -244,7 +249,7 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       cards: hair of guides drawn or edited by hand keeps their shape). Guides blended carry
       their shape to a root, but the cards are sheets: hair between and beside them, and over
       a parting, lies off them, and waves out of step cancel. So, each segment keeping its length:
-      - Volume (`fillVolume`): each point rises, over the first 0.6 units from the root, to a
+      - Volume (`fillVolume`): each point rises smoothly over the first 2 units from the root to a
         height off the scalp of its own share of the outermost card's there (per 2-degree
         direction, the most of it and those round it, cards up to 3 units off counting): the
         share is a uniform random number of the strand's cell to the power 0.5, so more lie
@@ -252,7 +257,11 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
         a parting and over the crown, rather than lying on the scalp where the guides do.
       - Following (`followCards`): each point past the root is drawn towards the nearest
         painted card point within `cardReach`, by `followCards` x (1 - distance / reach),
-        fully from 2 units along. The hair keeps the cards' locks and shape.
+        fully from 2 units along. Attraction is perpendicular to the strand tangent so the
+        sampling phase along a card cannot shorten individual segments. Corrections, rather than
+        guide curvature, are filtered over 0.8 units for lift and 1.5 for attraction, easing from
+        the root. Fixed segment lengths are restored by walking forward along the corrected
+        polyline, preventing alternating bends when a target is closer than one segment.
     - Frizz and flyaways (the Skyrim Hair Designer's), then kept out of the scalp where it was
       fitted (above 0.2 under its centre's horizon; not down the neck, where hair hangs free).
     - UVs, normals, bones and weights from the guide it takes most after, at the same share of

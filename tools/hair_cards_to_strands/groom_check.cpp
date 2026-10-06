@@ -104,6 +104,7 @@ namespace
 	GroomSettings Plain()
 	{
 		GroomSettings s;
+		s.density = 60.0f;  // enough samples per density-check patch to bound statistical error
 		s.clumpStrength = 0.0f;
 		s.lengthVariation = 0.0f;
 		s.keepOutside = false;
@@ -380,8 +381,11 @@ namespace
 			groom.guides.push_back(std::move(g));
 		}
 		const uint32_t n = 8;
-		const Grown plain = GrowAll(groom, n);
 		groom.cards = MakeCardHair(points, Sphere());
+		groom.settings.fillVolume = 0.0f;
+		groom.settings.followCards = 0.0f;
+		const Grown plain = GrowAll(groom, n);
+		groom.settings.fillVolume = 1.0f;
 		const auto height = [](const Vec3& a_p) { return a_p.Length() - kRadius; };
 		// Each strand rooted well under the cards: the most height of its first points, and the most of
 		// any point, under the cards.
@@ -452,8 +456,65 @@ namespace
 		for (auto& g : groom.guides)
 			g.cardGuide = -1;
 		const Grown own = GrowAll(groom, n);
-		Expect(own.points.size() == plain.points.size() && std::memcmp(own.points.data(), plain.points.data(), own.points.size() * sizeof(StrandPoint)) == 0,
+		groom.cards.reset();
+		const Grown ownWithoutCards = GrowAll(groom, n);
+		Expect(own.points.size() == ownWithoutCards.points.size() && std::memcmp(own.points.data(), ownWithoutCards.points.data(), own.points.size() * sizeof(StrandPoint)) == 0,
 			"hair of guides not made from cards keeps their shape", 0.0);
+	}
+
+	void CheckCardSmoothness()
+	{
+		std::printf("card samples must not add frizz to a straight guide:\n");
+		constexpr uint32_t n = 32;
+		Groom groom;
+		groom.settings = Plain();
+		groom.settings.fillVolume = 0.0f;
+		Guide guide;
+		guide.cardGuide = 0;
+		for (uint32_t k = 0; k < n; ++k) {
+			StrandPoint p;
+			p.position = Vec3(0.3f * k, 0.0f, kRadius);
+			p.normal = Vec3(0.0f, 0.0f, 1.0f);
+			p.t = static_cast<float>(k) / (n - 1);
+			guide.points.push_back(p);
+		}
+		groom.guides.push_back(guide);
+		std::vector<Vec3> samples;
+		// Discrete samples of a flat strip: their longitudinal phase and tiny sampling error
+		// must not become bends or sideways zigzags in the grown hair.
+		for (uint32_t k = 0; k < 60; ++k)
+			samples.emplace_back(0.17f * k + 0.04f, (k % 2 ? 0.04f : -0.04f), kRadius + 0.4f);
+		groom.cards = MakeCardHair(std::move(samples), Sphere());
+		Grower::Root root;
+		root.position = guide.points.front().position;
+		root.normal = Vec3(0.0f, 0.0f, 1.0f);
+		std::vector<StrandPoint> points(n);
+		Strand strand;
+		const Grower grower(groom, Sphere(), n);
+		Expect(grower.Grow(root, points.data(), strand), "straight guide grows");
+		float bend = 0.0f, lengthError = 0.0f;
+		for (uint32_t k = 1; k < n; ++k) {
+			const Vec3 segment = points[k].position - points[k - 1].position;
+			lengthError = std::max(lengthError, std::abs(segment.Length() - 0.3f));
+			if (k > 8) {
+				const Vec3 previous = points[k - 1].position - points[k - 2].position;
+				bend = std::max(bend, (segment.Normalized() - previous.Normalized()).Length());
+			}
+		}
+		Expect(bend < 0.08f, "flat card samples keep the strand smooth past the root transition", bend);
+		Expect(lengthError < 1e-3f && points[0].position == root.position, "root and segment lengths stay fixed", lengthError);
+		groom.settings.followCards = 0.0f;
+		root.position.x = -0.4f;
+		const Grower joined(groom, Sphere(), n);
+		const bool grewJoined = joined.Grow(root, points.data(), strand);
+		Expect(grewJoined && points.back().position.x > 9.15f,
+			"a scattered root rejoins the source lock rather than translating its whole length", points.back().position.x);
+		root.position.y = -1.0f;
+		Expect(!joined.Grow(root, points.data(), strand), "no card-made hair rooted outside the painted scalp footprint");
+		groom.guides[0].cardGuide = -1;
+		const Grower edited(groom, Sphere(), n);
+		Expect(edited.Grow(root, points.data(), strand) && std::abs(points.back().position.y - root.position.y) < 0.02f,
+			"hand-styled guides can grow outside the original footprint and keep their shape");
 	}
 
 	void CheckTime()
@@ -668,6 +729,7 @@ int main(int argc, char** argv)
 			CheckDeterministic();
 			CheckMakeGuides();
 			CheckCardHair();
+			CheckCardSmoothness();
 			CheckTime();
 		}
 	} catch (const std::exception& e) {

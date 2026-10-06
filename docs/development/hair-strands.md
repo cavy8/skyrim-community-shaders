@@ -281,8 +281,10 @@ Tied hair (a ponytail's tail, a braid's tuft) and area seeding grow as before. N
 `scalpDensity`, `guideSpacing`, `maxGuideDistance`, `fillVolume`, `followCards`, `subClumpSize`,
 `subClumpStrength`, `lengthVariation`; `clumpSize`, `clumpStrength` and `clumpTwist` now shape the field's clumps
 too, and `density`, `volume` and `layerJitter` apply to tied hair only. Every hair converted at
-run time (no `.skhair`) grows differently: about 20,000 strands at the default density, where
-it had 3,000 to 8,000. See [Hair cards to strands](hair-cards-to-strands.md) (Grow strands,
+run time (no `.skhair`) grows differently. The October 6 conversion repair lowers the default
+`scalpDensity` to 30 (matching `GroomSettings`), bounds the painted hairline and smooths card
+corrections; vanilla remake female hair01 now has about 11,300 strands, against 22,900 at the
+earlier default. Explicit style settings keep their value. See [Hair cards to strands](hair-cards-to-strands.md) (Grow strands,
 Results). It builds with MSVC; it has not run in game.
 
 Earlier builds are build-verified, and the generator fixes are checked on real meshes (see

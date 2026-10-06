@@ -79,7 +79,7 @@ namespace Strands
 		float clumpTwist = 0.0f;         // turns per unit around the clump centre (locs, twists)
 		// Hair rooted on the scalp grows from guides made from the cards, as one field
 		// (CardsToStrands::GroomSettings).
-		float scalpDensity = 60.0f;      // strands per square unit of scalp
+		float scalpDensity = 30.0f;      // strands per square unit of scalp, matching GroomSettings
 		float guideSpacing = 2.0f;       // units between the guides made from the cards
 		float maxGuideDistance = 2.0f;   // hair grows only this near a guide's root
 		float fillVolume = 1.0f;         // 0 to 1: hair near the scalp lifted into the volume the cards show

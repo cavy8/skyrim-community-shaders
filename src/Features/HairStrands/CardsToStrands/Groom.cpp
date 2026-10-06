@@ -27,7 +27,7 @@ namespace CardsToStrands
 		constexpr float kUVJitter = 0.03f;                            // strands sample the texture up to this far either side of their guide's line
 		constexpr float kRootClearance = 1.0f;                        // the clearance grows to its full over this length from the root
 		constexpr float kVolumeDepth = 0.5f;                          // a strand's depth in the cards' hair: uniform to this power (more near the outside)
-		constexpr float kVolumeRise = 0.6f;                           // a strand rises to its depth over this length from its root
+		constexpr float kVolumeRise = 2.0f;                           // a strand rises smoothly to its depth over this length from its root
 		constexpr float kVolumeHeight = 3.0f;                         // the cards' hair counts cards up to this far off the surface
 		constexpr float kCardCell = 0.5f;                             // CardHair's grid
 		constexpr float kCardFollowRise = 2.0f;                       // a strand is drawn onto the cards fully from this far along it
@@ -593,11 +593,51 @@ namespace CardsToStrands
 			return j * CardHair::kLongitudes + i;
 		}
 
-		/** Each point (but the root) moved towards its target, the strand then walked out again with each segment its length. */
+		/** Smooth the correction, not the guide's bends; sampling phase must not become strand frizz. */
+		void SmoothCorrection(const Vec3* a_points, Vec3* io_targets, const float* a_along, uint32_t a_count, float a_radius)
+		{
+			std::array<Vec3, Limits::kMaxPointsPerStrand> delta;
+			for (uint32_t k = 0; k < a_count; ++k)
+				delta[k] = io_targets[k] - a_points[k];
+			for (uint32_t k = 1; k < a_count; ++k) {
+				Vec3 correction;
+				float total = 0.0f;
+				for (uint32_t j = 1; j < a_count; ++j) {
+					const float distance = std::abs(a_along[j] - a_along[k]);
+					const float weight = std::max(1.0f - distance / a_radius, 0.0f);
+					correction += delta[j] * weight;
+					total += weight;
+				}
+				io_targets[k] = a_points[k] + correction * (Smoothstep(a_along[k] / a_radius) / total);
+			}
+			io_targets[0] = a_points[0];
+		}
+
+		/** Walk forwards along the corrected polyline at fixed chord lengths. A nearby target
+		 * cannot turn the strand backwards when the preceding point has already passed it. */
 		void Relengthen(Vec3* io_points, const Vec3* a_targets, const float* a_segments, uint32_t a_count)
 		{
-			for (uint32_t k = 1; k < a_count; ++k)
-				io_points[k] = io_points[k - 1] + NormalizedOr(a_targets[k] - io_points[k - 1], NormalizedOr(io_points[k] - io_points[k - 1], Vec3(0.0f, 0.0f, -1.0f))) * a_segments[k];
+			uint32_t next = 1;
+			Vec3 cursor = a_targets[0];
+			for (uint32_t k = 1; k < a_count; ++k) {
+				const Vec3 previous = io_points[k - 1];
+				const float length = a_segments[k];
+				while (next + 1 < a_count && (a_targets[next] - previous).LengthSquared() < length * length) {
+					cursor = a_targets[next++];
+				}
+				const Vec3 direction = NormalizedOr(a_targets[next] - cursor, NormalizedOr(a_targets[next] - a_targets[next - 1], Vec3(0.0f, 0.0f, -1.0f)));
+				const Vec3 offset = cursor - previous;
+				const float projection = offset.Dot(direction);
+				const float step = -projection + std::sqrt(std::max(projection * projection + length * length - offset.LengthSquared(), 0.0f));
+				cursor += direction * std::max(step, 0.0f);
+				io_points[k] = cursor;
+				// Past the end, continue along the final tangent rather than returning to the tip.
+				if (next + 1 == a_count && (cursor - a_targets[next]).Dot(direction) >= 0.0f) {
+					for (++k; k < a_count; ++k)
+						io_points[k] = io_points[k - 1] + direction * a_segments[k];
+					break;
+				}
+			}
 		}
 	}
 
@@ -613,6 +653,8 @@ namespace CardsToStrands
 			if (r > 0.0f && height < kVolumeHeight) {
 				float& most = hair->volume[VolumeBin(d)];
 				most = std::max(most, height);
+				if (height >= -0.5f)
+					hair->scalpPoints.push_back(a_surface.centre + d * r);
 			}
 		}
 		// Each direction the most of it and those round it, so none falls between the points.
@@ -631,6 +673,7 @@ namespace CardsToStrands
 				}
 			}
 		hair->volume = std::move(spread);
+		hair->scalpGrid.Build(hair->scalpPoints, kCardCell);
 		hair->points = std::move(a_points);
 		CellGrid& grid = hair->grid;
 		grid.Build(hair->points, kCardCell);
@@ -888,13 +931,32 @@ namespace CardsToStrands
 			if (groom.guides[gi].cardGuide >= 0)
 				fromCards += w;
 			const Turn turn(g.normal, a_normal);
+			const Vec3 firstWay = NormalizedOr(g.offsets[1] - g.offsets[0], g.normal);
+			const Vec3 across = NormalizedOr(firstWay.Cross(g.normal), AnyPerpendicular(firstWay));
+			const Vec3 spread = across * (a_root - g.root).Dot(across);
 			for (uint32_t k = 0; k < points; ++k) {
 				const float along = g.length * static_cast<float>(k) / static_cast<float>(points - 1);
 				const Vec3& o = g.offsets[k];
-				o_points[k] += Vec3::Lerp(turn.Apply(o), o, SmoothBetween(kTurnNear, kTurnFar, along)) * w;
+				const float settle = SmoothBetween(kTurnNear, kTurnFar, along);
+				// Card-made hair starts at its own scalp root, then joins the source guide in
+				// space. Translating its entire length by the root offset widens the curtain
+				// and carries the front locks across the face. Hand-styled guides keep transport.
+				const Vec3 way = NormalizedOr(g.offsets[std::min(k + 1, points - 1)] - g.offsets[k > 0 ? k - 1 : 0], firstWay);
+				const Vec3 rootOffset = groom.cards && groom.guides[gi].cardGuide >= 0 ?
+				                            (g.root - a_root + Turn(firstWay, way).Apply(spread)) * settle :
+				                            Vec3();
+				o_points[k] += (Vec3::Lerp(turn.Apply(o), o, settle) + rootOffset) * w;
 			}
 		}
-		// As long as they are on average, each segment the same length.
+		// Rejoining a source lock changes the distance from a scattered root to its tip.
+		// Preserve that curve's length, otherwise normalization translates the tip again.
+		if (groom.cards && fromCards > 0.0f) {
+			float joinedLength = 0.0f;
+			for (uint32_t k = 1; k < points; ++k)
+				joinedLength += (o_points[k] - o_points[k - 1]).Length();
+			length = std::lerp(length, joinedLength, fromCards);
+		}
+		// Each segment the same length.
 		const float segment = length / static_cast<float>(points - 1);
 		Vec3 direction = a_normal;
 		Vec3 previous = o_points[0];
@@ -933,8 +995,9 @@ namespace CardsToStrands
 				const float outermost = cards->volume[VolumeBin(d)];
 				const float height = (io_points[k] - surface.centre).Length() - r;
 				const float raise = r > 0.0f && outermost > 0.0f ? std::max(a_depth * outermost - height, 0.0f) : 0.0f;
-				targets[k] = io_points[k] + d * (raise * lift * std::clamp(along[k] / kVolumeRise, 0.0f, 1.0f));
+				targets[k] = io_points[k] + d * (raise * lift * Smoothstep(along[k] / kVolumeRise));
 			}
+			SmoothCorrection(io_points, targets.data(), along.data(), a_count, 0.8f);
 			Relengthen(io_points, targets.data(), segments.data(), a_count);
 		}
 		// Drawn onto the nearest painted card, less the further it is, from a little way along.
@@ -971,8 +1034,12 @@ namespace CardsToStrands
 				if (found < 0)
 					continue;
 				const float pull = follow * std::clamp(along[k] / kCardFollowRise, 0.0f, 1.0f) * (1.0f - std::sqrt(best) / reach);
-				targets[k] = Vec3::Lerp(io_points[k], cards->points[found], pull);
+				const Vec3 tangent = NormalizedOr(io_points[std::min(k + 1, a_count - 1)] - io_points[k > 0 ? k - 1 : 0], Vec3(0.0f, 0.0f, -1.0f));
+				const Vec3 delta = cards->points[found] - io_points[k];
+				// Across the hair only: a discrete sample further along must not shorten a segment.
+				targets[k] = io_points[k] + (delta - tangent * delta.Dot(tangent)) * pull;
 			}
+			SmoothCorrection(io_points, targets.data(), along.data(), a_count, 1.5f);
 			Relengthen(io_points, targets.data(), segments.data(), a_count);
 		}
 	}
@@ -1056,6 +1123,17 @@ namespace CardsToStrands
 		const float maxDistance = std::max(settings.maxGuideDistance, 0.05f);
 		if (a_root.keep >= 1.0f - SmoothBetween((1.0f - kRegionFade) * maxDistance, maxDistance, nearest))
 			return false;
+		// A guide's reach is interpolation support, not permission to grow past the source
+		// hairline. Painted cards near the scalp bound card-made roots; edited guides are free.
+		if (groom.cards && !groom.cards->scalpPoints.empty() && fromCards > 0.0f) {
+			constexpr float reach = 0.6f;
+			float distance = reach;
+			groom.cards->scalpGrid.Query(a_root.position, reach, [&](uint32_t i) {
+				distance = std::min(distance, (groom.cards->scalpPoints[i] - a_root.position).Length());
+			});
+			if (a_root.keep >= 1.0f - fromCards * SmoothBetween(0.3f, reach, distance))
+				return false;
+		}
 
 		// Length: the mask, and a random share short, by trimming.
 		const float mask = groom.lengthMask ? std::clamp(groom.lengthMask(a_root.position), 0.0f, 2.0f) : 1.0f;
