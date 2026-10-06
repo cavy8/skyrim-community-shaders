@@ -3730,9 +3730,9 @@ namespace CardsToStrands
 							// than half a spacing, so clumps of guides closer than that still overlap as they
 							// always did (each pulled in towards its tip by clumpStrength).
 							float share = maxShare;
-							Vec3 near;
+							Vec3 closest;
 							for (const Segment* s : nearby)
-								share = std::min(share, bisector(p, dir, *s, near));
+								share = std::min(share, bisector(p, dir, *s, closest));
 							share = std::max(share, halfSpacing);
 							bool open = false;
 							float reach = CardExtent(path[i].tri, p, dir, share, &open);
@@ -3752,8 +3752,8 @@ namespace CardsToStrands
 								}
 								float meet = FLT_MAX;
 								for (const Segment* s : beside) {
-									const float d = bisector(p, dir, *s, near);
-									const Vec3 to = near - p;
+									const float d = bisector(p, dir, *s, closest);
+									const Vec3 to = closest - p;
 									if (d < meet && std::abs(to.Dot(frame.lift)) <= kFillLayerSlope * std::abs(to.Dot(dir)))
 										meet = d;  // beside it, not a layer above or below
 								}
