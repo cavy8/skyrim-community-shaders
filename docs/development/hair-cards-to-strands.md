@@ -87,10 +87,10 @@ read in, as Skyrim's Lighting vertex shader builds it; only the cards kept as ca
 `Settings::groom` (`GroomSettings`) is how hair on the scalp grows from guides
 ([Grow strands from guides](#algorithm)): `density` (strands per square unit of scalp, 30),
 `guideSpacing` (2 units between made guides), `guidePoints` (16 a guide), `maxGuideDistance`
-(hair grows within 2 units of a guide's root), `fillVolume` and `followCards` (0 to 1, both 1:
-how far the hair keeps to the cards, see Grow strands), `cardReach` (2 units), `clumpSize`,
+(hair grows within 2 units of a guide's root), `clumpSize`,
 `clumpStrength` and `clumpProfile`, `subClumpSize` and `subClumpStrength`, `twist`,
-`lengthVariation`, `frizz`, `flyaways`, `keepOutside` and `clearance`. With it, `density`, `volume`, `layerJitter`, `clumpStrength`,
+`lengthVariation`, `frizz`, `flyaways`, `keepOutside` and `clearance`. Legacy `fillVolume`,
+`followCards` and `cardReach` are retained for compatibility and ignored by growth. With it, `density`, `volume`, `layerJitter`, `clumpStrength`,
 `clumpTwist`, `tipVariation` and `fill` above are for tied hair (a ponytail's tail, a braid's
 tuft) and area seeding only; `clumpSize` still spaces the card guides traced. Convert grows
 with `seed` and no clearance (the fitted scalp lies on the innermost hair). The game leaves
@@ -232,53 +232,28 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       card samples between -0.5 and 3 units above the scalp are projected onto it, with root
       density fading from 0.3 to 0.6 units from that support. Projection clamps to the scalp edge,
       and automatic roots cannot lie below it. Hand-styled guides release these bounds.
-    - Shape: from its 8 nearest guides by root, on its side of every parting, weighted by Franke
-      and Little's weights (falling to nothing at the 9th), so a guide's own root gets exactly the
-      guide's shape and the field is smooth between guides. Guides whose shapes part by more than
-      0.3 of their common length (at 4 points along it), whose lengths differ by more than 0.3
-      of the longer, or which lie more than 0.5 units apart over the first 0.45 of it (a layer
-      standing off the hair under it), do not blend: they are alternatives (either side of a
-      parting, a layer and the layer over it, a shorter layer), and a root takes one group of them, with odds of the
-      group's interpolation weight, by its own random number; squaring it starved nearby layers.
-      Each guide is carried to the root and
-      turned with the surface near it (fully up to 0.5 units along, not at all past 2.5), blended
-      point by point at the same share of the length. With source cards, a root starts at the
-      closest position along the guide's scalp stretch and takes its remaining length. Pulling
-      a root farther along the guide back to its start created a reverse bend. A scattered root rejoins the source curve
-      over 0.5 to 2.5 units; its transverse spread turns with the curve. The resulting curve's
-      length is used, then uniform chords walk forward along it instead of independently
-      rescaling each original segment. This avoids carrying
-      the root displacement through the whole curtain, widening it and moving it over the face.
+    - Shape: each root is assigned to the nearest valid guide root within the cutoff, on
+      its side of every parting. Exact distance ties choose the lower guide index. There is
+      no curve averaging or random choice among neighboring guide groups. The assignment
+      stays fixed when guide shapes change; moving roots or adding/removing guides rebuilds it.
+      The assigned curve is carried to the root and turned with the surface near it (fully
+      up to 0.5 units along, not at all past 2.5). With source cards, a root starts at the closest
+      position along that guide's scalp stretch and takes its remaining curve and texture phase.
+      Its transverse spread turns with the curve. Chord-length resampling walks forward.
     - Length: the length mask, and up to `lengthVariation` short at random, by trimming.
     - Clumping: clump centres scattered `clumpSize` apart like roots, each shaped by the field. A
-      strand gathers towards the nearest clump within twice the clump size that runs like it, by
+      strand gathers towards the nearest clump within twice the clump size with the same guide owner, by
       `clumpStrength` x (distance along / clump length)^`clumpProfile`, `twist` turning it round
       the clump. Sub-clumps, `subClumpSize` apart and gathered into their clump, gather the
       strands of that clump the same way by `subClumpStrength`.
-    - Keeping to the cards (`Groom::cards`, as far as the strand took after guides made from
-      cards: hair of guides drawn or edited by hand keeps their shape). Guides blended carry
-      their shape to a root, but the cards are sheets: hair between and beside them, and over
-      a parting, lies off them, and waves out of step cancel. So, each segment keeping its length:
-      - Volume (`fillVolume`): each point rises smoothly over the first 2 units from the root to a
-        height off the scalp of its own share of the outermost card's there (per 2-degree
-        direction, the most of it and those round it, cards up to 3 units off counting): the
-        share is a uniform random number of the strand's cell to the power 0.5, so more lie
-        near the outside. The hair fills the volume the cards show, standing off the scalp at
-        a parting and over the crown, rather than lying on the scalp where the guides do.
-      - Following (`followCards`): find the nearest painted sample within `cardReach`, then fit
-        a local cross-section from samples within 0.75 units of it, perpendicular to the strand's
-        tangent. Project onto that plane by `followCards` x (1 - distance / reach), rising
-        smoothly over 2 units. Transverse spacing survives gaps between painted rows, instead
-        of collapsing onto individual samples. A line of samples or an ambiguous mix of layers
-        is left alone. Corrections, rather than
-        guide curvature, are filtered over 0.8 units for lift and 1.5 for attraction, easing from
-        the root. Fixed segment lengths are restored by walking forward along the corrected
-        polyline, preventing alternating bends when a target is closer than one segment.
+    - Source cards (`Groom::cards`) bound automatic scalp roots, but do not attract or lift
+      the generated strands. Guide paths define the style. Legacy `fillVolume`, `followCards`
+      and `cardReach` fields are read and saved for compatibility but ignored by the grower.
     - Frizz and flyaways (the Skyrim Hair Designer's), then kept out of the scalp where it was
       fitted (above 0.2 under its centre's horizon; not down the neck, where hair hangs free).
       Card-made hair corrects scalp contact locally, keeping its hanging tail in place; moving
       the whole tail with a rebound root loses an under-layer.
-    - UVs, normals, bones and weights from the guide it takes most after, at the same share of
+    - UVs, normals, bones and weights from the assigned guide, at the same share of
       its remaining length after the root's start; UVs jittered up to 0.03 across the guide's line in the texture, so strands do
       not all read one line of it. `Strand::cardGuide` is that guide's card guide.
     - At most 40,000 strands with the tied hair: if more grow, the density is lowered and all
@@ -618,7 +593,7 @@ between the cards' runs, and each lock is no longer a flat ribbon. Grown from th
 cards and lay on the scalp: 95% of points within 0.70 to 1.07 units of a card, lift over the
 top 0.33 to 0.92 (0.33 on vanilla 01, whose top layer arches about a unit over its middle
 parting), and 15.7% of Apachii 09's head showing (its big hair stands off the scalp in layers).
-Blending guides from neighbouring cards lands between the cards, and their waves, out of step,
+Historical blended-field diagnosis (superseded by single-guide growth): blending guides from neighbouring cards lands between the cards, and their waves, out of step,
 cancel; the guides themselves keep to the cards (95% of their points within 0.29 on vanilla 01),
 and neither closer guides nor sharper blending helped. Keeping to the cards halves the distance
 and brings back the lift, and with it the cards' locks and partings; the hair still lies a
@@ -748,13 +723,13 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   already built (where there is no g++, the Skyrim Hair Designer's `cards_to_strands_cli`).
 - `groom_check.cpp`: checks the `Grower` and `MakeGuides` on a sphere: within the cutoff every
   patch of surface has roots at the density (within 25%) and none lie beyond it; roots stay put
-  when guides change; a strand at a guide's root is that guide; alike guides blend, and guides
+  when guides change; a strand at a guide's root is that guide; alike guides retain separate owners, and guides
   combed apart give one or the other, never between; a parting keeps the guides across it out;
   growth is deterministic and row by row gives what growing everything does; made guides lie a
-  spacing apart, inside the cards, with a parting between hair combed apart; with cards' hair 1
-  unit over the top, hair lying on the scalp under it rises into it (each strand to a depth of
-  its own, none past the outermost card) and is drawn towards it, its root and lengths kept, and
-  hair of guides not made from cards keeps its shape; 20,000 strands grow in under 0.5 s on one
+  spacing apart, inside the cards, with a parting between hair combed apart. Each root has
+  one owner; neighbor edits cannot change its strand, including with clumping enabled.
+  Legacy card attraction settings cannot alter the guide path; source support and scalp
+  phase alignment remain enforced. 20,000 strands grow in under 0.5 s on one
   thread. `groom_check mesh.ctsm` converts a mesh and times making its
   guides and regrowing its hair. Build as `sim_check.cpp`, with `Groom.cpp` too.
 - `showthrough.py`: how much of the head shows through conversions (`.ctsr`) compared over the
@@ -770,17 +745,18 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   them about 1.5 units inside the cards' hair, but where that hair is narrower (a lock, a
   corner, a row of roots along the nape) a guide lies nearer its edge and its hair reaches up to
   2 units past it. Check the hairline from the front; the cutoff may want tuning.
-- Choosing between unlike guides is a heuristic: the 0.3 thresholds, the interpolation weights and the
-  0.5-unit layer gap trade layers against partings, tuned on vanilla remake 01 and the synthetic
-  styles. Partings are found from hair running apart at its roots; crossing braids (vanilla 19)
-  lay spurious ones.
+- Partings are found from hair running apart at its roots; crossing braids (vanilla 19)
+  can lay spurious ones. Nearest-guide assignment respects those boundaries.
 - Big hair standing off the scalp (Apachii 09) shows more of the head than its clumps did (4.5%
   against 2.5%; see Results).
-- Keeping to the cards draws the hair back towards sheets: `followCards` trades the cards' locks
-  against hair that fills between them. Over a parting the hair lies a little lower than the
-  cards. Following searches and fits the local card surface per point. The volume
-  is the outermost card's height by direction from the scalp's centre, so hair under an
-  overhang (a fringe standing out over the brow) rises towards it too.
+- Root assignment is discrete at nearest-guide boundaries. Missing paths must be supplied
+  by guides; neighbors cannot average in a replacement lock. Explicit clumping, noise, length
+  masks and collision can still modify the single owner's path.
+- Single-guide growth (2026-10-06) passes the owner/path regressions, but three unchanged
+  `check.py` layered-long card-coverage limits fail: locs 0.828, wide clumps 0.841 and seed 7
+  0.826, against 0.85. Other synthetic limits pass. The automatic guide paths still need work
+  to reproduce those source locks without card attraction; this is not a fully passing
+  conversion-fidelity check. Use zero clumping and variation to judge the guide paths alone.
 - Making guides from the card guides needs them to be good: the regions chosen by hand, the
   attach points and the flow choices are still the way to fix a conversion.
 - The scalp is fitted to the innermost hair. Big-volume hair with no scalp cap and no cards

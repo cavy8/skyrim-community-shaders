@@ -9,17 +9,10 @@
 //
 //   groom_check [mesh.ctsm [groom.density=60]]
 //
-// Checked, on a sphere of radius 9 with guides over its top: within the cutoff every patch of
-// the surface has roots at the density, and none lie beyond it; roots stay put when guides
-// change; a strand rooted at a guide's root is that guide; alike guides blend, and guides running
-// opposite ways give one or the other, never between; a parting line keeps the guides across it
-// out; growth is deterministic, and growing row by row gives what growing everything does; 20,000
-// strands grow in under 0.5 s on one thread. With cards' hair over the top, hair under it rises into
-// its volume, each strand to a depth of its own and none past the outermost card, and is drawn onto
-// it, its root and lengths kept; hair of guides not made from cards keeps its shape. MakeGuides: guides lie apart by their spacing, inside
-// the cards' edge, and a parting is laid between hair combed apart. With a mesh (a .ctsm, as
-// tools/hair_cards_to_strands/ctsio.py writes it) it also converts it and times regrowing its
-// hair from the guides made. Exit code 1 on failure.
+// Checks scalp density, deterministic single-guide assignment, exact guide paths, partings,
+// same-owner clumping, independence from neighboring guide edits and legacy card attraction,
+// source support, phase alignment, MakeGuides and growth time. Optional .ctsm input times
+// conversion and regrowth. Exit code 1 on failure.
 
 #include "CardsToStrands.h"
 
@@ -231,7 +224,7 @@ namespace
 
 	void CheckAlternatives()
 	{
-		std::printf("alike guides blend; opposite ones give one or the other; partings keep the other side out:\n");
+		std::printf("nearest-guide paths; opposite guides and partings:\n");
 		const uint32_t n = 16;
 		const float length = 6.0f;
 		// Two rows of guides over the crown, 1.5 apart either side of x = 0, both combed +x or combed apart.
@@ -278,22 +271,27 @@ namespace
 		groom.settings = Plain();
 		groom.guides = rows(false);
 		{
-			// Alike: a root between two guides of slightly different shape lies between them.
+			// Alike curves still have separate owners. A midpoint tie uses the lower index.
 			Groom bent = groom;
 			bent.guides.resize(2);
 			for (auto& p : bent.guides[1].points)
-				p.position += Vec3(0.0f, 1.0f * p.t, 0.0f);
-			const Grower grower(bent, Sphere(), n);
+				p.position += Vec3(0.0f, p.t, 0.0f);
 			Grower::Root root;
 			root.position = ((bent.guides[0].points[0].position + bent.guides[1].points[0].position) * 0.5f).Normalized() * kRadius;
 			root.normal = root.position.Normalized();
-			std::vector<StrandPoint> points(n);
-			Strand strand;
-			const bool grew = grower.Grow(root, points.data(), strand);
-			const float yTip = grew ? points[n - 1].position.y - points[0].position.y : 0.0f;
-			const float y0 = tipOffset(bent.guides[0]).y, y1 = tipOffset(bent.guides[1]).y;
-			Expect(grew && yTip < std::max(y0, y1) - 0.2f && yTip > std::min(y0, y1) + 0.2f, "midway between alike guides, its tip lies between theirs", yTip);
+			std::array<StrandPoint, n> a{}, b{};
+			Strand sa, sb;
+			Grower::Influence influence;
+			const Grower both(bent, Sphere(), n);
+			const bool grew = both.Grow(root, a.data(), sa, &influence);
+			bent.guides.resize(1);
+			const Grower only(bent, Sphere(), n);
+			bool same = grew && influence.main == 0 && influence.count == 1 && only.Grow(root, b.data(), sb);
+			for (uint32_t k = 0; k < n; ++k)
+				same &= a[k].position == b[k].position;
+			Expect(same, "alike guide tie follows exactly one curve, lower index wins");
 		}
+
 		groom.guides = rows(true);
 		int plus, minus, between, wrong;
 		classify(groom, plus, minus, between, wrong);
@@ -306,6 +304,57 @@ namespace
 		groom.partings = { line };
 		classify(groom, plus, minus, between, wrong);
 		Expect(wrong == 0 && between == 0, "with a parting, each side takes its own side's shape only", wrong);
+	}
+
+	void CheckSingleOwner()
+	{
+		std::printf("single-guide ownership:\n");
+		constexpr uint32_t n = 24;
+		Groom groom;
+		groom.settings = Plain();
+		groom.settings.clumpStrength = 1.0f;
+		groom.settings.subClumpStrength = 0.5f;
+		groom.guides = {
+			MakeGuide(OnSphere(0.0f, 1.45f), Vec3(0.0f, -1.0f, 0.0f), 15.0f),
+			MakeGuide(OnSphere(3.14159f, 1.45f), Vec3(0.0f, -1.0f, 0.0f), 15.0f)
+		};
+		const Grower before(groom, Sphere(), n);
+		auto changed = groom;
+		for (auto& p : changed.guides[1].points)
+			p.position += Vec3(0.0f, 6.0f * p.t, 3.0f * p.t);
+		const Grower after(changed, Sphere(), n);
+		bool single = true, unaffected = true, ownedClumps = true;
+		uint32_t checked = 0;
+		std::vector<Grower::Root> roots;
+		std::vector<Grower::ClumpInfo> clumps, subs;
+		before.Clumps(false, clumps);
+		before.Clumps(true, subs);
+		for (uint32_t row = 0; row < before.Rows(); ++row) {
+			before.Roots(row, roots);
+			for (const auto& root : roots) {
+				std::array<StrandPoint, n> a{}, b{};
+				Strand sa, sb;
+				Grower::Influence ia, ib;
+				if (!before.Grow(root, a.data(), sa, &ia))
+					continue;
+				single &= ia.count == 1 && ia.guides[0] == ia.main;
+				for (const auto& c : clumps)
+					if (c.cell == ia.clump)
+						ownedClumps &= c.influence.main == ia.main;
+				for (const auto& c : subs)
+					if (c.cell == ia.subClump)
+						ownedClumps &= c.influence.main == ia.main;
+				if (sa.groomGuide != 0)
+					continue;
+				++checked;
+				unaffected &= after.Grow(root, b.data(), sb, &ib) && ib.main == 0;
+				for (uint32_t k = 0; k < n; ++k)
+					unaffected &= a[k].position == b[k].position;
+			}
+		}
+		Expect(single && checked > 100, "every root has exactly one guide", checked);
+		Expect(unaffected, "editing another guide cannot change the owner's strands");
+		Expect(ownedClumps && !clumps.empty() && !subs.empty(), "clumps and sub-clumps have the strand's owner");
 	}
 
 	void CheckDeterministic()
@@ -341,7 +390,7 @@ namespace
 				std::vector<StrandPoint> points(n);
 				Strand strand;
 				if (grower.Grow(root, points.data(), strand, &influence))
-					influences = influences && influence.count > 0 && strand.groomGuide == influence.main && strand.cell == root.cell;
+					influences = influences && influence.count == 1 && strand.groomGuide == influence.main && strand.cell == root.cell;
 			}
 		}
 		Expect(influences, "each strand's influences and cell are its own", 0.0);
@@ -349,117 +398,34 @@ namespace
 
 	void CheckCardHair()
 	{
-		std::printf("keeping to the cards' hair:\n");
-		// Cards' hair over the top of the head, 1 unit off it: points 0.25 apart on a sphere of radius 10.
-		constexpr float kCardHeight = 1.0f;
-		std::vector<Vec3> points;
-		const float r = kRadius + kCardHeight;
-		for (float e = 0.6f; e < 0.5f * kPi; e += 0.25f / r) {
-			const int count = std::max(1, static_cast<int>(2.0f * kPi * r * std::cos(e) / 0.25f));
-			for (int k = 0; k < count; ++k)
-				points.push_back(OnSphere(2.0f * kPi * k / count, e) * (r / kRadius));
-		}
-		// Guides lying along the scalp, 0.1 off it, combed back over it (-y), as flat hair under the cards.
+		std::printf("cards bound roots without redirecting guide paths:\n");
+		constexpr uint32_t n = 24;
 		Groom groom;
 		groom.settings = Plain();
-		for (const Guide& cap : Cap(1.5f, 0.4f, 6.0f)) {
-			const Vec3 root = cap.points[0].position;
-			const Vec3 n = root.Normalized();
-			const Vec3 way = (Vec3(0.0f, -1.0f, 0.0f) - n * -n.y).Normalized();
-			const Vec3 axis = n.Cross(way).Normalized();
-			Guide g;
-			for (uint32_t k = 0; k < 16; ++k) {
-				const float angle = 6.0f * static_cast<float>(k) / 15.0f / (kRadius + 0.1f);
-				StrandPoint p;
-				const Vec3 d = n * std::cos(angle) + axis.Cross(n) * std::sin(angle);
-				p.position = d * (kRadius + (k == 0 ? 0.0f : 0.1f));
-				p.normal = d;
-				p.t = static_cast<float>(k) / 15.0f;
-				g.points.push_back(p);
-			}
-			g.cardGuide = static_cast<int32_t>(groom.guides.size());
-			groom.guides.push_back(std::move(g));
-		}
-		const uint32_t n = 8;
-		groom.cards = MakeCardHair(points, Sphere());
-		groom.settings.fillVolume = 0.0f;
-		groom.settings.followCards = 0.0f;
+		groom.guides = Cap(2.0f, 0.7f, 15.0f);
+		for (auto& g : groom.guides)
+			g.cardGuide = 0;
+		std::vector<Vec3> shell;
+		for (const auto& g : groom.guides)
+			for (const auto& p : g.points)
+				shell.push_back(p.position + p.normal * 0.4f);
+		groom.cards = MakeCardHair(std::move(shell), Sphere());
+		groom.settings.fillVolume = groom.settings.followCards = 0.0f;
 		const Grown plain = GrowAll(groom, n);
-		groom.settings.fillVolume = 1.0f;
-		const auto height = [](const Vec3& a_p) { return a_p.Length() - kRadius; };
-		// Each strand rooted well under the cards: the most height of its first points, and the most of
-		// any point, under the cards.
-		const auto under = [](const Vec3& a_p) { return a_p.Normalized().z > std::sin(0.65f); };
-		const auto heights = [&](const Grown& a_grown, std::vector<float>& o_near, float& o_most) {
-			o_near.clear();
-			o_most = 0.0f;
-			for (size_t s = 0; s < a_grown.strands.size(); ++s) {
-				const StrandPoint* p = &a_grown.points[s * n];
-				if (p[0].position.z < kRadius * std::sin(0.9f))
-					continue;
-				float near = 0.0f;
-				for (uint32_t k = 1; k < n; ++k) {
-					if (!under(p[k].position))
-						continue;
-					if (k <= 3)
-						near = std::max(near, height(p[k].position));
-					o_most = std::max(o_most, height(p[k].position));
-				}
-				o_near.push_back(near);
-			}
-			std::sort(o_near.begin(), o_near.end());
-		};
-		std::vector<float> before, lifted;
-		float mostBefore = 0.0f, mostLifted = 0.0f;
-		heights(plain, before, mostBefore);
-		groom.settings.followCards = 0.0f;
-		const Grown volume = GrowAll(groom, n);
-		heights(volume, lifted, mostLifted);
-		const float medianBefore = before.empty() ? 0.0f : before[before.size() / 2], medianLifted = lifted.empty() ? 0.0f : lifted[lifted.size() / 2];
-		Expect(volume.strands.size() == plain.strands.size() && medianLifted > medianBefore + 0.25f, "hair under the cards rises into their volume (median height near the root)", medianLifted);
-		Expect(medianBefore < 0.5f, "without the cards it lies low", medianBefore);
-		Expect(mostLifted <= kCardHeight + 0.05f, "and under them no higher than the outermost card", mostLifted);
-		// Some at every depth: the lowest tenth still low, the highest near the cards.
-		Expect(!lifted.empty() && lifted[lifted.size() / 10] < medianLifted - 0.1f && lifted[lifted.size() * 9 / 10] > 0.7f * kCardHeight, "each strand at a depth of its own",
-			lifted.empty() ? 0.0 : lifted[lifted.size() * 9 / 10] - lifted[lifted.size() / 10]);
-
-		// Drawn onto the cards: the points past the root nearer the nearest card.
-		groom.settings.fillVolume = 0.0f;
-		groom.settings.followCards = 1.0f;
-		const Grown drawn = GrowAll(groom, n);
-		const auto offCards = [&](const Grown& a_grown) {
-			double sum = 0.0;
-			size_t count = 0;
-			for (size_t s = 0; s < a_grown.strands.size(); ++s)
-				for (uint32_t k = 2; k < n; ++k) {
-					const Vec3 p = a_grown.points[s * n + k].position;
-					if (p.Normalized().z < std::sin(0.7f) || p.Length() < kRadius)
-						continue;
-					sum += std::abs(p.Length() - r);
-					++count;
-				}
-			return count ? sum / static_cast<double>(count) : 0.0;
-		};
-		// Less the further off: 0.9 off with a reach of 2, about halfway.
-		Expect(offCards(drawn) < 0.6 * offCards(plain), "drawn towards the cards (mean distance off them, past the root, over the top)", offCards(drawn) / offCards(plain));
-		bool lengths = true, roots = true;
-		for (size_t s = 0; s < drawn.strands.size() && s < plain.strands.size(); ++s) {
-			roots = roots && (drawn.points[s * n].position - plain.points[s * n].position).Length() < 1e-5f;
-			for (uint32_t k = 1; k < n; ++k)
-				lengths = lengths && std::abs((drawn.points[s * n + k].position - drawn.points[s * n + k - 1].position).Length() -
-											  (plain.points[s * n + k].position - plain.points[s * n + k - 1].position).Length()) < 1e-3f;
-		}
-		Expect(roots && lengths && drawn.strands.size() == plain.strands.size(), "its root and every segment's length kept", 0.0);
-
-		// Guides not made from cards (drawn or edited by hand) keep their shape.
-		groom.settings.fillVolume = 1.0f;
+		groom.settings.fillVolume = groom.settings.followCards = 1.0f;
+		groom.settings.cardReach = 4.0f;
+		const Grown attraction = GrowAll(groom, n);
+		Expect(!plain.strands.empty() && plain.points.size() == attraction.points.size() &&
+				   std::memcmp(plain.points.data(), attraction.points.data(), plain.points.size() * sizeof(StrandPoint)) == 0,
+			"legacy card attraction settings cannot change the assigned guide path", static_cast<double>(plain.strands.size()));
 		for (auto& g : groom.guides)
 			g.cardGuide = -1;
 		const Grown own = GrowAll(groom, n);
 		groom.cards.reset();
-		const Grown ownWithoutCards = GrowAll(groom, n);
-		Expect(own.points.size() == ownWithoutCards.points.size() && std::memcmp(own.points.data(), ownWithoutCards.points.data(), own.points.size() * sizeof(StrandPoint)) == 0,
-			"hair of guides not made from cards keeps their shape", 0.0);
+		const Grown without = GrowAll(groom, n);
+		Expect(own.points.size() == without.points.size() &&
+				   std::memcmp(own.points.data(), without.points.data(), own.points.size() * sizeof(StrandPoint)) == 0,
+			"edited guides keep their paths with or without source cards");
 	}
 
 	void CheckCardSmoothness()
@@ -825,6 +791,7 @@ int main(int argc, char** argv)
 			CheckStable();
 			CheckAtGuide();
 			CheckAlternatives();
+			CheckSingleOwner();
 			CheckDeterministic();
 			CheckMakeGuides();
 			CheckCardHair();

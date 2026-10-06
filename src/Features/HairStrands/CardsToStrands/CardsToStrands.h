@@ -252,11 +252,12 @@ namespace CardsToStrands
 		float lengthVariation = 0.15f;  // strands end up to this share short
 		float frizz = 0.0f;             // units of waviness at the tip
 		float flyaways = 0.0f;          // share of strands that stray
-		float fillVolume = 1.0f;        // 0 to 1: hair near the surface lifted into the cards' hair (Groom::cards), each strand to a depth of its own
-		float followCards = 1.0f;       // 0 to 1: how far each strand is drawn onto the painted cards near it
-		float cardReach = 2.0f;         // units: cards this near draw it
-		bool keepOutside = true;        // strands kept out of the surface (or the collider given)
-		float clearance = 0.15f;        // that far out
+		// Legacy saved fields: retained for compatibility, ignored by single-guide growth.
+		float fillVolume = 1.0f;   // ignored (legacy volume attraction)
+		float followCards = 1.0f;  // ignored (legacy card attraction)
+		float cardReach = 2.0f;    // ignored (legacy card attraction reach)
+		bool keepOutside = true;   // strands kept out of the surface (or the collider given)
+		float clearance = 0.15f;   // that far out
 		uint32_t seed = 1;
 	};
 
@@ -452,8 +453,7 @@ namespace CardsToStrands
 	};
 
 	/**
-	 * The hair the cards show, for hair grown from guides to keep to (GroomSettings::fillVolume,
-	 * followCards): points over the painted cards converted to strands, and how far the outermost
+	 * Source support for automatic scalp roots: points over the painted cards, and how far the outermost
 	 * of them lies off the surface hair grows from, by direction. Made by MakeCardHair.
 	 */
 	struct CardHair
@@ -520,7 +520,7 @@ namespace CardsToStrands
 		std::vector<Guide> groomGuides;
 		std::vector<PartingLine> partings;
 		GroomSettings groom;
-		// The cards' hair it kept to (GroomSettings::fillVolume, followCards), over the fitted scalp;
+		// The source cards supporting automatic roots over the fitted scalp;
 		// null if none grew. Its points rebuild it (MakeCardHair).
 		std::shared_ptr<const CardHair> cardHair;
 
@@ -573,8 +573,8 @@ namespace CardsToStrands
 		std::vector<Guide> guides;
 		std::vector<PartingLine> partings;
 		GroomSettings settings;
-		// The cards' hair it keeps to, null for none: the share of a strand's shape from guides made
-		// from cards (Guide::cardGuide set) is lifted into its volume and drawn onto it.
+		// Source cards bound automatic scalp roots (Guide::cardGuide set); they do not redirect
+		// strands away from their assigned guide. Null for no source support.
 		std::shared_ptr<const CardHair> cards;
 		// Per point of the surface: the share of the density that grows there (0 to 1), and a scale
 		// of the strands' length (0 to 2). Empty: 1.
@@ -583,13 +583,11 @@ namespace CardsToStrands
 	};
 
 	/**
-	 * Grows hair from guides as one field over a surface (docs/development/hair-cards-to-strands.md,
-	 * Grow strands). Roots are scattered over the surface by cell, each cell drawing its own random
-	 * numbers, so roots never move when the guides change; a root grows only within
-	 * maxGuideDistance of a guide's root. Each root's strand is blended from the guides nearest it,
-	 * carried to it and turned with the surface; guides that run unlike are alternatives it takes
-	 * one of. Then clumping, frizz, kept out of the surface, and the attributes of the guide it
-	 * takes most after.
+	 * Grows hair from guides over a surface (docs/development/hair-cards-to-strands.md,
+	 * Grow strands). Roots are scattered by cell and stay put when guides change. Each root
+	 * belongs to the nearest valid guide within maxGuideDistance, on its side of the partings;
+	 * ties choose the lower index. Its strand follows only that curve, carried onto its root.
+	 * Optional clumps stay within that owner, followed by length variation, frizz and collision.
 	 *
 	 * The cells come in independent rows: a tool may grow rows on different threads, or regrow only
 	 * the strands an edit changes (Influence says which guides and clumps a strand took after).
@@ -607,14 +605,14 @@ namespace CardsToStrands
 			float keep = 0.0f;  // uniform [0, 1): the cell grows where the thinning near the cutoff keeps more than this
 		};
 
-		static constexpr uint32_t kMaxInfluences = 8;
+		static constexpr uint32_t kMaxInfluences = 1;
 
-		/** What a strand took after: changing any of these guides' shapes may change it. */
+		/** A strand's assigned guide and its optional clump centres. */
 		struct Influence
 		{
-			std::array<uint32_t, kMaxInfluences> guides{};  // the guides it was shaped from (Groom::guides): its nearest, alternatives included
+			std::array<uint32_t, kMaxInfluences> guides{};  // the assigned guide (Groom::guides), exactly one for a grown root
 			uint32_t count = 0;
-			uint32_t main = Strand::kNone;      // the one it takes most after
+			uint32_t main = Strand::kNone;      // the assigned guide
 			float mainStart = 0.0f;             // arclength where this root starts along that guide
 			uint32_t clump = Strand::kNone;     // the cell of its clump's centre, kNone for none
 			uint32_t subClump = Strand::kNone;  // and of its sub-clump's
@@ -658,7 +656,7 @@ namespace CardsToStrands
 		};
 		/**
 		 * @brief The clump centres (a_subClump: the sub-clumps'), in cell order. A strand gathers
-		 * towards the nearest running like it within twice the clump size (sub-clump size) of its root.
+		 * towards the nearest with the same guide owner within twice the clump size of its root.
 		 */
 		void Clumps(bool a_subClump, std::vector<ClumpInfo>& o_clumps) const;
 
@@ -687,16 +685,14 @@ namespace CardsToStrands
 		using Grid = CellGrid;
 
 		/**
-		 * The field's shape at a root, evenly spaced; false if no guide is within the cutoff.
+		 * The assigned guide's shape at a root, evenly spaced; false if no guide is within the cutoff.
 		 * o_nearest: the nearest guide's distance; o_fromCards: the share of the shape from guides
 		 * made from cards.
 		 */
-		bool Shape(const Vec3& a_root, const Vec3& a_normal, float a_choice, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence,
+		bool Shape(const Vec3& a_root, const Vec3& a_normal, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence,
 			float* o_fromCards = nullptr) const;
-		/** A strand (n points, evenly spaced from its root) lifted into the cards' volume and drawn onto them, by a_share of the settings. */
-		void KeepToCards(Vec3* io_points, uint32_t a_count, float a_depth, float a_share) const;
-		/** The nearest centre running like a shape (offsets from its root), within a_parent if given. */
-		const Centre* NearestCentre(const std::vector<Centre>& a_centres, const Grid& a_grid, const Vec3& a_root, float a_radius, const Vec3* a_offsets, float a_length, uint32_t a_parent) const;
+		/** The nearest centre with the same guide owner, within a_parent if given. */
+		const Centre* NearestCentre(const std::vector<Centre>& a_centres, const Grid& a_grid, const Vec3& a_root, float a_radius, uint32_t a_owner, uint32_t a_parent) const;
 
 		Groom groom;
 		HeadShape surface;

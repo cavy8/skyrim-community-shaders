@@ -275,8 +275,10 @@ do, in place of a clump round each card guide (which kept the cards' layout: roo
 each lock a flat ribbon). Good guides are made from the card guides, 2 units apart over where
 the cards' hair lies on the scalp and inside its edge, a set per layer, with parting lines where
 the hair either side runs apart. Roots are scattered evenly over the scalp, within 2 units of a
-guide, and each strand takes its shape from the guides nearest it; then clumping, and the hair
-keeps to the cards: lifted into the volume they show and drawn onto the painted cards near it.
+guide. Each root follows its nearest eligible guide on the same side of the partings;
+clumps stay within that guide's strands. Neighboring curves are not averaged. Card samples
+bound automatic roots without attracting generated hair away from its guide. Legacy
+`fillVolume`, `followCards` and `cardReach` settings remain readable but no longer affect growth.
 Tied hair (a ponytail's tail, a braid's tuft) and area seeding grow as before. New style keys:
 `scalpDensity`, `guideSpacing`, `maxGuideDistance`, `fillVolume`, `followCards`, `subClumpSize`,
 `subClumpStrength`, `lengthVariation`; `clumpSize`, `clumpStrength` and `clumpTwist` now shape the field's clumps
