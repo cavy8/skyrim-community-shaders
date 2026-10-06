@@ -19,6 +19,8 @@
 // the cards the hair keeps in the same way. A strand point found on the other side of a card from
 // its target, near it, is put back on its target's side: it has no history to tell how it got
 // there, and a strand styled over a bun belongs over it.
+//
+// CardsToStrands::StrandSimulator::Follow is a CPU port of the follow and the head field: keep it in step.
 
 #include "HairStrands/CardField.hlsli"
 #include "HairStrands/Skinning.hlsli"

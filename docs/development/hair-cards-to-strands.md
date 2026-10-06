@@ -415,6 +415,33 @@ simulator, which damped world velocity and pulled only the lower end of each seg
 all but rest: braids rose up to 50 units above their styled place (above the head), stretched
 segments by up to 88% on a snap turn, and were still swinging two seconds after a run stopped.
 
+### Strands in motion, for previews (`StrandSimulator`)
+
+The game simulates guide strands on the GPU (`StrandSim.cs.hlsl`, see `hair-strands.md`,
+Physics). `StrandSimulator` is a CPU port of it for tools that preview what the game will do with
+a hairstyle (the Skyrim Hair Designer): the shader's integration with gravity, damping and the
+global pull, velocity shock propagation, local shape constraints, wind, length constraints, the
+stretch limit and the position clamp, on fixed 1/60 s steps across each frame with the targets
+interpolated (`SimClock` is `StrandRenderer::BeginFrame`'s clock), and the head field's collision
+(`HeadShape`: the head's surface per direction from a centre, no point pushed shallower than its
+target lies). `Follow` draws a strand as `StrandSkin.cs.hlsl` does: its own target moved by its
+guide's drawn offset at the same distance from the root, spread by the tip separation, out of the
+head. `StrandMotion` holds a style's motion fields. Left out: the body's distance field, the
+bone capsules, the cards' field, and skinning other than the head bone (the game's Guidance 0).
+
+`tools/hair_cards_to_strands/sim_check.cpp` replays the head poses and frame times the shader's
+NumPy port (`tools/hair_strands_sim_check.py --reference FILE`) recorded for 31 cases (hanging,
+level and rising locks, a scalp lock and a fringe on an ellipsoid head; still, turning,
+sprinting, bowing, walking; every preset; 30 to 144 fps with uneven frames; wind; tip separation)
+and compares the guide as drawn, its simulated points and a follower, every frame: the C++ (in
+single precision, as the shader) stays within 0.007 units of the port (double), the limit is 0.1.
+Hair sliding over the head after a sprint stops is not compared: contact makes it chaotic, and
+a 1e-5 nudge to its rest shape parts the port from itself by 3 units within a second. Measured
+with it, head still for 4 s (straight unless named): a 20-unit lock styled level ends with its
+tip 16.6 units from where it was styled (wavy 16.4, curly 11.1, coily 1.1, locs 21.2); a 10-unit
+one 5.5; a 4-unit one 0.02; a 20-unit one styled rising at 45 degrees 21.6 (it falls past level);
+one styled hanging 1.2. The global pull holds only the first 40% of a strand to its style.
+
 ## Results
 
 Measured with `0-15-0` on seven real meshes (vanilla remake female 01, 02, 05, 19; Apachii 01, 03,
@@ -509,6 +536,11 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
 - `ctsio.py`: writes meshes (`.ctsm`) and reads results (`.ctsr`); the formats are in its
   docstring.
 - `synth.py`: the synthetic hairstyles.
+- `chain_check.cpp`: checks `ChainSimulator` (see Chains in motion).
+- `sim_check.cpp`: checks `StrandSimulator` against the shader's NumPy port (see Strands in
+  motion): `python tools/hair_strands_sim_check.py --reference build/sim_reference.bin`, then
+  `g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands tools/hair_cards_to_strands/sim_check.cpp src/Features/HairStrands/CardsToStrands/CardsToStrands.cpp -o sim_check`
+  and `sim_check build/sim_reference.bin`.
 - `check.py`: builds the converter, runs every case and fails on a missed limit: loose styles
   must keep (almost) nothing as cards, and the untextured ponytail must find its tie and grow its
   tail from it. `--render DIR` draws each style from the side, back and top; `--compare EXE` runs

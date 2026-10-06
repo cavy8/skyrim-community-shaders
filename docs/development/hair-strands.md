@@ -1151,7 +1151,10 @@ permutation bit.
     must stay out of an ellipsoid head field walking and sprinting. Wind, extreme settings
     (every slider at either end) and followers beside and longer than a 3.8-unit guide are
     checked too. A follower may not stray further than its guide, nor change length by more
-    than 10% (15% in snap turns). Port solver and follow changes to it first, then tune.
+    than 10% (15% in snap turns). Port solver and follow changes to it first, then tune, then
+    to `CardsToStrands::StrandSimulator`, the CPU port tools preview hair with:
+    `--reference FILE` writes trajectories that `tools/hair_cards_to_strands/sim_check.cpp`
+    replays against it (see [Hair cards to strands](hair-cards-to-strands.md#tools)).
 -   Converter: `python tools/hair_cards_to_strands/check.py` (needs numpy and scipy; a few
     seconds) builds the `CardsToStrands` module with the host compiler and converts synthetic
     hairstyles: layered long hair, a ponytail, a bob and a buzz cut, with presets, no texture,

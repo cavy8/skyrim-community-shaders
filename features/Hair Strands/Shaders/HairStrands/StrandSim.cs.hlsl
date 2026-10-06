@@ -41,7 +41,9 @@
 //     point inside is put back on the surface. TressFX runs it after the simulation on every point
 //     but the first two, followers included; StrandSkin.cs.hlsl does the followers.
 // TressFX runs these as separate dispatches over every vertex or strand; one thread runs a whole
-// strand here, and each pass is a loop with the same result.
+// strand here, and each pass is a loop with the same result. CardsToStrands::StrandSimulator is a
+// CPU port of stages 1 to 4 and the head field, for tools that preview hair: keep it in step
+// (tools/hair_cards_to_strands/sim_check.cpp checks it against tools/hair_strands_sim_check.py).
 //
 // Where this differs from TressFX:
 //  - TressFX runs one pass per frame of whatever length, so its motion changes with frame rate.

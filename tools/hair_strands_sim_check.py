@@ -19,6 +19,12 @@ StrandSkin.cs.hlsl, StrandRenderer::BeginFrame and PrepareSimulation, and the pr
 Strands::MakePresetStyle. Exit code 1 on failure.
 
     python tools/hair_strands_sim_check.py
+
+With --reference FILE it writes the guide and follower trajectories of a set of locks and head
+motions instead, for tools/hair_cards_to_strands/sim_check.cpp to check the C++ port
+(CardsToStrands::StrandSimulator) against:
+
+    python tools/hair_strands_sim_check.py --reference build/sim_reference.bin
 """
 
 import math
@@ -1066,16 +1072,22 @@ def stretch(row):
     return drawn / rest
 
 
-def follow(guide, guide_length, target, length, tip_separation, guide_target):
-    """StrandSkin.cs.hlsl: a follower sits off the guide's drawn position by its rest offset from it."""
+def follow(guide, guide_length, target, length, tip_separation, guide_target, head_field=None, head=None):
+    """StrandSkin.cs.hlsl: a follower sits off the guide's drawn position by its rest offset from it,
+    and out of the head (head_field on pose head) no deeper than its own target."""
     n = len(guide.offset)
-    along = np.clip(np.linspace(0.0, 1.0, len(target)) * length / guide_length, 0.0, 1.0) * (n - 1)
+    # RestPoint.T: each point's arclength fraction, 0 at the root.
+    arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(target, axis=0), axis=1))]
+    t = arc / arc[-1] if arc[-1] > 0.0 else np.zeros(len(target))
+    along = np.clip(t * length / guide_length, 0.0, 1.0) * (n - 1)
     j = np.minimum(along.astype(int), n - 2)
     w = (along - j)[:, None]
     followed = target + guide.offset[j] * (1.0 - w) + guide.offset[j + 1] * w
     if tip_separation > 0.0:
         guide_at = guide_target[j] * (1.0 - w) + guide_target[j + 1] * w
-        followed += (tip_separation * np.linspace(0.0, 1.0, len(target)) * (n - 1) / n)[:, None] * (target - guide_at)
+        followed += (tip_separation * t * (n - 1) / n)[:, None] * (target - guide_at)
+    if head_field is not None:
+        followed = np.array([head_field.collide(p, head_field.depth(q, head), head) for p, q in zip(followed, target)])
     return followed
 
 
@@ -1602,6 +1614,102 @@ def check_followers():
     return results
 
 
+# --- Reference trajectories for the C++ port (tools/hair_cards_to_strands/sim_check.cpp) --------
+
+
+def level(length=20.0, points=20, rise=0.0):
+    """A lock styled straight out from the back of the head, rising at rise degrees: hair a style
+    holds out rather than letting hang."""
+    t = np.linspace(0.0, 1.0, points)[:, None]
+    return np.array([0.0, -3.0, 120.0]) + t * length * np.array([0.0, -math.cos(math.radians(rise)), math.sin(math.radians(rise))])
+
+
+MOTION_FIELDS = ("vsp", "vsp_threshold", "local", "local_iterations", "global_stiffness", "global_range", "length_iterations", "damping", "gravity",
+                 "tip_separation", "clamp", "wind")  # CardsToStrands::StrandMotion's order
+
+
+def reference_cases():
+    """(name, rest, follower rest or None, preset name or motion fields, head motion, seconds, fps, jitter, wind speed,
+    head field or None)."""
+    field = HeadField()
+    beside = hanging(15.0, 20) + np.array([1.5, -0.5, -1.0])
+    cases = []
+    for motion_name, motion, seconds in (("still", still, 4.0), ("turn", turn, 3.5), ("sprint", sprint, 3.0), ("bow", bow, 3.0)):
+        cases.append((f"hanging 20-unit, {motion_name}", hanging(20.0, 20), beside, "straight", motion, seconds, 60, 0.0, 0.0, None))
+        cases.append((f"hanging 40-unit, {motion_name}", hanging(40.0, 32), None, "straight", motion, seconds, 60, 0.0, 0.0, None))
+        cases.append((f"level 20-unit, {motion_name}", level(20.0, 20), None, "straight", motion, seconds, 60, 0.0, 0.0, None))
+        cases.append((f"scalp lock, {motion_name}", scalp_lock(), None, "straight", motion, seconds, 60, 0.0, 0.0, None))
+    for preset in ("wavy", "curly", "coily", "locs"):
+        cases.append((f"level 20-unit, {preset}, still", level(20.0, 20), None, preset, still, 4.0, 60, 0.0, 0.0, None))
+    cases.append(("level 10-unit, still", level(10.0, 14), None, "straight", still, 4.0, 60, 0.0, 0.0, None))
+    cases.append(("level 4-unit, still", level(4.0, 14), None, "straight", still, 4.0, 60, 0.0, 0.0, None))
+    cases.append(("rising 20-unit, still", level(20.0, 20, rise=45.0), None, "straight", still, 4.0, 60, 0.0, 0.0, None))
+    cases.append(("hanging 20-unit, sprint at 144 fps, uneven frames", hanging(20.0, 20), beside, "straight", sprint, 3.0, 144, 0.3, 0.0, None))
+    cases.append(("hanging 20-unit, turn at 30 fps", hanging(20.0, 20), None, "straight", turn, 3.0, 30, 0.0, 0.0, None))
+    cases.append(("hanging 20-unit, turn, tip separation", hanging(20.0, 20), beside, dict(DEFAULT, tip_separation=0.5), turn, 2.0, 60, 0.0, 0.0, None))
+    cases.append(("hanging 20-unit, wind", hanging(20.0, 20), None, "straight", still, 4.0, 60, 0.0, 1.0, None))
+    fringe_rest = fringe(field)
+    cases.append(("fringe, head field, walk", fringe_rest, fringe_rest + np.array([0.8, -0.3, -0.2]), "straight", walk, 3.0, 60, 0.0, 0.0, field))
+    cases.append(("fringe, head field, still, locs", fringe_rest, None, "locs", still, 3.0, 60, 0.0, 0.0, field))
+    cases.append(("fringe, head field, bow", fringe_rest, None, "straight", bow, 3.0, 60, 0.0, 0.0, field))
+    cases.append(("fringe, head field, turn, locs", fringe_rest, None, "locs", turn, 3.0, 60, 0.0, 0.0, field))
+    # Not compared: hair sliding over the head after a sprint stops. Contact makes it chaotic: a
+    # 1e-5 nudge to the rest shape parts the port from itself by 3 units within a second.
+    return cases
+
+
+def write_reference(path):
+    """Writes reference_cases' trajectories for sim_check.cpp (little-endian):
+    "HSIMREF1", uint32 case count; per case: uint32 name length and the name, float32 x 12 motion
+    (MOTION_FIELDS), float32 wind speed, uint32 head field and with it float32 x 9 (centre, axes,
+    offset), uint32 points and float32 x 3 per rest point, uint32 follower and with it its rest
+    points, float32 x 12 first head pose (3x4 rows), uint32 frames; per frame: float32 frame time,
+    float32 x 12 head pose, then float32 x 3 per point: drawn, simulated, and the follower drawn."""
+    import struct
+
+    def floats(values):
+        values = np.asarray(values, dtype="<f4").reshape(-1)
+        return values.tobytes()
+
+    out = [b"HSIMREF1"]
+    cases = reference_cases()
+    out.append(struct.pack("<I", len(cases)))
+    for name, rest, follower_rest, preset, motion, seconds, fps, jitter, wind_speed, field in cases:
+        style = PRESETS[preset] if isinstance(preset, str) else preset
+        out.append(struct.pack("<I", len(name)) + name.encode())
+        out.append(floats([style[k] for k in MOTION_FIELDS]) + floats([wind_speed]))
+        out.append(struct.pack("<I", field is not None))
+        if field is not None:
+            out.append(floats([*field.centre, *field.axes, *field.offset]))
+        out.append(struct.pack("<I", len(rest)) + floats(rest))
+        out.append(struct.pack("<I", follower_rest is not None))
+        if follower_rest is not None:
+            out.append(floats(follower_rest))
+        guide, clock, rng = Guide(rest), Clock(), np.random.default_rng(1)
+        guide_length = guide.length
+        follower_length = np.linalg.norm(np.diff(follower_rest, axis=0), axis=1).sum() if follower_rest is not None else 0.0
+        previous = motion(0.0)
+        guide.frame(previous, previous, clock.frame(0.0), style)
+        out.append(floats(previous))
+        frames, s = [], 0.0
+        while s < seconds - 1e-9:
+            dt = (1.0 / fps) * (1.0 + jitter * (rng.random() * 2.0 - 1.0))
+            s += dt
+            current = motion(s)
+            guide.frame(current, previous, clock.frame(dt, wind_speed), style, head_field=field)
+            record = [floats([dt]), floats(current), floats(guide.shown), floats(guide.position)]
+            if follower_rest is not None:
+                target = np.c_[follower_rest, np.ones(len(follower_rest))] @ current.T
+                record.append(floats(follow(guide, guide_length, target, follower_length, style["tip_separation"], guide.target, field, current)))
+            frames.append(b"".join(record))
+            previous = current
+        out.append(struct.pack("<I", len(frames)))
+        out.extend(frames)
+    with open(path, "wb") as file:
+        file.write(b"".join(out))
+    print(f"wrote {len(cases)} cases to {path}")
+
+
 def job(task):
     kind, arg = task
     if kind == "rest":
@@ -1620,6 +1728,9 @@ def job(task):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--reference":
+        write_reference(sys.argv[2])
+        return 0
     # The bodies' fields, once, before the workers fork (about half a minute each).
     for name in SCENE_MAKERS:
         scene(name)

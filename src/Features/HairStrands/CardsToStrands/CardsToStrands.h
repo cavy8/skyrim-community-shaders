@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -513,5 +514,133 @@ namespace CardsToStrands
 		std::vector<Vec3> offset;      // position - target, at the last step
 		std::vector<Vec3> previousOffset;
 		bool moved = false;  // targetMove is known (a step since the reset)
+	};
+
+	/**
+	 * How guide strands move: TressFX 4.1's simulation settings as a Hair Strands style carries them
+	 * (Strands::StrandStyle's motion fields, with its defaults). Per 1/60 s step; lengths in units.
+	 */
+	struct StrandMotion
+	{
+		float vspCoeff = 0.4f;             // share of the root segment's motion each step passes rigidly to the strand
+		float vspAccelThreshold = 1.208f;  // root pseudo-acceleration (units per step^2) past which that share is 1
+		float localStiffness = 0.5f;       // how firmly each segment keeps its rest angle to the one before it
+		uint32_t localIterations = 3;
+		float globalStiffness = 0.408f;  // pull towards the styled shape per step, within the global range
+		float globalRange = 0.4f;        // fraction of the strand, from the root, the global pull holds
+		uint32_t lengthIterations = 16;
+		float damping = 0.107f;            // velocity lost per step
+		float gravity = 250.0f;            // units/s^2 for long locks; short strands take a reduced load
+		float tipSeparation = 0.0f;        // how far followers spread from their guide towards the tip
+		float clampPositionDelta = 20.0f;  // largest move of a point in a step
+		float windResponse = 1.0f;
+	};
+
+	/** @brief One frame of the simulation clock: which fixed steps end in it, and where. */
+	struct SimFrame
+	{
+		uint32_t steps = 0;
+		float firstStep = 0.0f;      // the first step's end, as a fraction of the way through the frame
+		float stepFraction = 0.0f;   // a step's length, as a fraction of the frame
+		float displayAlpha = 0.0f;   // how far the frame's end lies past the last step, in steps
+		float deltaTime = 0.0f;      // the frame's length, seconds (clamped)
+		std::array<Vec3, 4> wind{};  // TressFX's four wind vectors, units/s^2, before a style's windResponse
+	};
+
+	/**
+	 * The clock StrandRenderer::BeginFrame keeps: steps of kStepTime, at most kMaxSteps a frame,
+	 * frames no longer than kMaxFrameTime, the remainder carried to the next frame; and the
+	 * weather's wind as TressFX's SetWind makes it.
+	 */
+	class SimClock
+	{
+	public:
+		static constexpr float kStepTime = 1.0f / 60.0f;
+		static constexpr float kMaxFrameTime = 0.05f;
+		static constexpr uint32_t kMaxSteps = 4;
+
+		/**
+		 * @brief The next frame, a_deltaTime seconds long; a_windSpeed (0 to 1, the weather's) blows
+		 * along (sin a_windAngle, cos a_windAngle).
+		 */
+		SimFrame Advance(float a_deltaTime, float a_windSpeed = 0.0f, float a_windAngle = 0.0f);
+		void Reset() { *this = {}; }
+
+	private:
+		float accumulator = 0.0f;
+		uint64_t step = 0;
+	};
+
+	/**
+	 * The head the strands collide with, as the game's head field holds it: per unit direction from
+	 * a centre in the head bone's space (skin space), the distance to the head's surface (0 or less:
+	 * open, as at the neck).
+	 */
+	struct HeadShape
+	{
+		Vec3 centre;
+		std::function<float(const Vec3&)> surface;
+	};
+
+	/**
+	 * A CPU port of the game's guide strand simulation (features/Hair Strands/Shaders/HairStrands/
+	 * StrandSim.cs.hlsl, TressFX 4.1), for tools that preview what the game will do with a
+	 * hairstyle: stages 1 to 4 of the shader (integration with gravity, damping and the global pull;
+	 * velocity shock propagation; local shape constraints; wind, length constraints and the position
+	 * clamp), on fixed steps across each frame with the targets interpolated as the shader does, and
+	 * its collision with the head field (no deeper than each point's target lies); followers as
+	 * StrandSkin.cs.hlsl moves them. Left out: the body's distance field, the bone capsules and the
+	 * cards' field. The targets are rigid on the head bone (the game's Guidance 0).
+	 *
+	 * Keep it in step with the shader and with tools/hair_strands_sim_check.py, the shader's NumPy
+	 * port; tools/hair_cards_to_strands/sim_check.cpp checks it against the latter. Guides are
+	 * independent: Frame may run disjoint ranges of them on different threads.
+	 */
+	class StrandSimulator
+	{
+	public:
+		/**
+		 * @brief Takes the guides' rest shapes, in the head bone's space, strand-major,
+		 * a_pointsPerStrand each (3 to Limits::kMaxPointsPerStrand), and puts them at rest on a_head
+		 * (the head bone's skin-to-world transform).
+		 */
+		void Reset(std::vector<Vec3> a_rest, uint32_t a_pointsPerStrand, const Affine& a_head);
+		/**
+		 * @brief Simulates one frame of guides [a_first, a_last): the head moved from a_headPrevious
+		 * (last frame) to a_head. A guide whose root moved further than the teleport distance
+		 * restarts at rest.
+		 */
+		void Frame(const Affine& a_head, const Affine& a_headPrevious, const SimFrame& a_frame, const StrandMotion& a_motion, const HeadShape* a_headShape,
+			uint32_t a_first = 0, uint32_t a_last = UINT32_MAX);
+
+		uint32_t GuideCount() const { return pointsPerStrand ? static_cast<uint32_t>(rest.size() / pointsPerStrand) : 0; }
+		uint32_t PointsPerStrand() const { return pointsPerStrand; }
+		bool Started() const { return !position.empty(); }
+
+		/** @brief A guide as drawn: this frame's targets plus its offset interpolated between the last two steps. */
+		void Drawn(uint32_t a_guide, Vec3* o_points) const;
+		/** @brief A guide's points at the last step. */
+		const Vec3* Positions(uint32_t a_guide) const { return position.data() + static_cast<size_t>(a_guide) * pointsPerStrand; }
+		/**
+		 * @brief A strand following a guide, as drawn (StrandSkin.cs.hlsl): each point is its own
+		 * target, on a_head, moved by the guide's drawn offset at the same distance from the root,
+		 * spread by the tip separation, and kept out of the head no deeper than its target.
+		 * a_rest: the strand's PointsPerStrand() points in the head bone's space.
+		 */
+		void Follow(const Vec3* a_rest, uint32_t a_guide, const Affine& a_head, const StrandMotion& a_motion, const HeadShape* a_headShape, Vec3* o_points) const;
+
+	private:
+		void ResetGuide(uint32_t a_guide, const Vec3* a_targets);
+
+		uint32_t pointsPerStrand = 0;
+		std::vector<Vec3> rest;
+		std::vector<float> lengths;  // per guide
+		std::vector<Vec3> position;
+		std::vector<Vec3> previous;
+		std::vector<Vec3> previousPrevious1;   // per guide: the second point's position two steps back
+		std::vector<Vec3> stepOffset;          // position - target, at the last step
+		std::vector<Vec3> previousStepOffset;  // and at the step before
+		std::vector<Vec3> offset;              // drawn: interpolated between those
+		std::vector<Vec3> target;              // this frame's targets
 	};
 }

@@ -4513,4 +4513,429 @@ namespace CardsToStrands
 				bone.rows[row][3] = translation[row];
 		}
 	}
+
+	SimFrame SimClock::Advance(float a_deltaTime, float a_windSpeed, float a_windAngle)
+	{
+		SimFrame frame;
+		frame.deltaTime = std::clamp(a_deltaTime, 0.0f, kMaxFrameTime);
+		const float elapsed = accumulator + frame.deltaTime;
+		frame.steps = std::min(static_cast<uint32_t>(elapsed / kStepTime + 1e-4f), kMaxSteps);
+		frame.firstStep = frame.deltaTime > 0.0f ? (kStepTime - accumulator) / frame.deltaTime : 0.0f;
+		frame.stepFraction = frame.deltaTime > 0.0f ? kStepTime / frame.deltaTime : 0.0f;
+		accumulator = std::clamp(elapsed - frame.steps * kStepTime, 0.0f, kStepTime * 0.999f);
+		frame.displayAlpha = accumulator / kStepTime;
+		step += frame.steps;
+
+		// TressFX's SetWind: the magnitude swells and fades with sin^2(step x 0.01) + 0.5, and four
+		// vectors 40 degrees off the wind form a cone each strand mixes its own wind from. The
+		// weather's wind is level, so the turn from TressFX's X axis to it is about Z.
+		if (a_windSpeed > 0.0f) {
+			const double swell = std::sin(static_cast<double>(step) * 0.01);
+			const float magnitude = std::min(a_windSpeed, 1.0f) * 125.0f * static_cast<float>(swell * swell + 0.5);
+			const float cone = 40.0f * 3.14159265f / 180.0f;
+			const float c = std::cos(cone), s = std::sin(cone);
+			const Vec3 corners[4] = { { c, 0.0f, -s }, { c, 0.0f, s }, { c, s, 0.0f }, { c, -s, 0.0f } };
+			const float heading = 3.14159265f * 0.5f - a_windAngle;
+			const float ch = std::cos(heading), sh = std::sin(heading);
+			for (size_t k = 0; k < 4; ++k) {
+				const Vec3& v = corners[k];
+				frame.wind[k] = Vec3(v.x * ch - v.y * sh, v.x * sh + v.y * ch, v.z) * magnitude;
+			}
+		}
+		return frame;
+	}
+
+	namespace
+	{
+		namespace StrandSim
+		{
+			// StrandSim.cs.hlsl's constants.
+			constexpr float kMaxStretch = 1.2f;          // longest a segment may end a step, of its rest length
+			constexpr float kShortStrandLength = 10.0f;  // a shorter strand has the global range of one this long, and VSP by its length over it
+			constexpr float kFullGravityLength = 20.0f;  // longer locks take the full gravity load
+			constexpr float kMinColliderDepth = 0.5f;    // HairStrandsSkin::MinColliderDepth
+			constexpr float kTeleportDistance = 40.0f;   // StrandRenderer's: a root moving further in a frame restarts its strand,
+			constexpr float kTeleportSpeed = 4000.0f;    // or, in a long frame, faster than this (units/s)
+			constexpr uint32_t kMaxPoints = Limits::kMaxPointsPerStrand;
+
+			Vec3 SafeNormalize(const Vec3& a_v, const Vec3& a_fallback)
+			{
+				const float lengthSquared = a_v.LengthSquared();
+				return lengthSquared > 1e-12f ? a_v / std::sqrt(lengthSquared) : a_fallback;
+			}
+
+			/** TressFX's quaternion maths (QuatFromTwoUnitVectors, MultQuaternionAndVector). */
+			struct TfxQuat
+			{
+				Vec3 v;
+				float w = 1.0f;
+
+				Vec3 Rotate(const Vec3& a_p) const
+				{
+					const Vec3 uv = v.Cross(a_p);
+					const Vec3 uuv = v.Cross(uv);
+					return a_p + uv * (2.0f * w) + uuv * 2.0f;
+				}
+
+				static TfxQuat FromTwoUnitVectors(const Vec3& a_u, const Vec3& a_v)
+				{
+					float r = 1.0f + a_u.Dot(a_v);
+					Vec3 n;
+					if (r < 1e-7f) {
+						// opposite
+						r = 0.0f;
+						n = std::abs(a_u.x) > std::abs(a_u.z) ? Vec3(-a_u.y, a_u.x, 0.0f) : Vec3(0.0f, -a_u.z, a_u.y);
+					} else {
+						n = a_u.Cross(a_v);
+					}
+					TfxQuat q{ n, r };
+					const float lengthSquared = n.LengthSquared() + r * r;
+					if (lengthSquared < 1e-10f) {
+						q.w = 1.0f;
+						return q;
+					}
+					const float scale = 1.0f / std::sqrt(lengthSquared);
+					q.v *= scale;
+					q.w *= scale;
+					return q;
+				}
+			};
+
+			Affine Lerp(const Affine& a_a, const Affine& a_b, float a_t)
+			{
+				Affine out;
+				for (int r = 0; r < 3; ++r)
+					for (int c = 0; c < 4; ++c)
+						out.rows[r][c] = a_a.rows[r][c] + (a_b.rows[r][c] - a_a.rows[r][c]) * a_t;
+				return out;
+			}
+
+			/** HairStrandsSkin::HeadFrame: the head bone's frame, skin space to world and back. */
+			struct HeadFrame
+			{
+				Affine fromSkin;
+				std::array<Vec3, 3> toSkin;  // rows of the inverse of fromSkin's linear part
+				Vec3 origin;
+
+				explicit HeadFrame(const Affine& a_head) :
+					fromSkin(a_head), origin(a_head.rows[0][3], a_head.rows[1][3], a_head.rows[2][3])
+				{
+					const Vec3 c0(a_head.rows[0][0], a_head.rows[1][0], a_head.rows[2][0]);
+					const Vec3 c1(a_head.rows[0][1], a_head.rows[1][1], a_head.rows[2][1]);
+					const Vec3 c2(a_head.rows[0][2], a_head.rows[1][2], a_head.rows[2][2]);
+					const Vec3 r0 = c1.Cross(c2), r1 = c2.Cross(c0), r2 = c0.Cross(c1);
+					const float determinant = c0.Dot(r0);
+					const float inverse = std::abs(determinant) > 1e-20f ? 1.0f / determinant : 0.0f;
+					toSkin = { r0 * inverse, r1 * inverse, r2 * inverse };
+				}
+
+				Vec3 ToSkin(const Vec3& a_p) const
+				{
+					const Vec3 d = a_p - origin;
+					return { toSkin[0].Dot(d), toSkin[1].Dot(d), toSkin[2].Dot(d) };
+				}
+			};
+
+			/** HairStrandsSkin::HeadDepth: how far a point lies inside the head (0 outside). */
+			float HeadDepth(const HeadShape& a_shape, const HeadFrame& a_head, const Vec3& a_p)
+			{
+				const Vec3 q = a_head.ToSkin(a_p) - a_shape.centre;
+				const float distance = q.Length();
+				return distance > 1e-6f ? std::max(a_shape.surface(q / distance) - distance, 0.0f) : 0.0f;
+			}
+
+			/** HairStrandsSkin::CollideHead: out of the head along the direction from its centre, to no less depth than a_targetDepth. */
+			Vec3 CollideHead(const HeadShape& a_shape, const HeadFrame& a_head, const Vec3& a_p, float a_targetDepth)
+			{
+				const Vec3 q = a_head.ToSkin(a_p) - a_shape.centre;
+				const float distance = q.Length();
+				const Vec3 direction = SafeNormalize(q, Vec3(0.0f, 0.0f, 1.0f));
+				const float surface = a_shape.surface(direction);
+				const float allowed = std::max(surface - a_targetDepth, surface * kMinColliderDepth);
+				if (!(surface > 0.0f) || distance >= allowed)
+					return a_p;
+				return a_head.fromSkin.Apply(a_shape.centre + direction * allowed);
+			}
+
+			/** TressFX ApplyDistanceConstraint; the first two points are immovable. */
+			void ApplyDistanceConstraint(Vec3& io_a, Vec3& io_b, uint32_t a_indexA, float a_target)
+			{
+				Vec3 delta = io_b - io_a;
+				const float distance = std::max(delta.Length(), 1e-7f);
+				delta *= 1.0f - a_target / distance;
+				const bool movableA = a_indexA >= 2;
+				const bool movableB = a_indexA + 1 >= 2;
+				const float shareA = movableA ? (movableB ? 0.5f : 1.0f) : 0.0f;
+				const float shareB = movableA ? (movableB ? 0.5f : 0.0f) : (movableB ? 1.0f : 0.0f);
+				io_a += delta * shareA;
+				io_b -= delta * shareB;
+			}
+
+			bool Finite(const Vec3& a_v) { return std::isfinite(a_v.x) && std::isfinite(a_v.y) && std::isfinite(a_v.z); }
+		}
+	}
+
+	void StrandSimulator::Reset(std::vector<Vec3> a_rest, uint32_t a_pointsPerStrand, const Affine& a_head)
+	{
+		pointsPerStrand = a_pointsPerStrand >= 3 && a_pointsPerStrand <= Limits::kMaxPointsPerStrand ? a_pointsPerStrand : 0;
+		rest = pointsPerStrand ? std::move(a_rest) : std::vector<Vec3>{};
+		rest.resize(rest.size() - rest.size() % std::max(pointsPerStrand, 1u));
+		const uint32_t guides = GuideCount();
+		lengths.assign(guides, 0.0f);
+		const size_t points = rest.size();
+		for (auto* state : { &position, &previous, &stepOffset, &previousStepOffset, &offset, &target })
+			state->assign(points, Vec3{});
+		previousPrevious1.assign(guides, Vec3{});
+		std::array<Vec3, StrandSim::kMaxPoints> targets;
+		for (uint32_t g = 0; g < guides; ++g) {
+			const Vec3* r = rest.data() + static_cast<size_t>(g) * pointsPerStrand;
+			for (uint32_t i = 0; i < pointsPerStrand; ++i) {
+				if (i > 0)
+					lengths[g] += (r[i] - r[i - 1]).Length();
+				targets[i] = a_head.Apply(r[i]);
+			}
+			ResetGuide(g, targets.data());
+		}
+	}
+
+	void StrandSimulator::ResetGuide(uint32_t a_guide, const Vec3* a_targets)
+	{
+		const size_t base = static_cast<size_t>(a_guide) * pointsPerStrand;
+		for (uint32_t i = 0; i < pointsPerStrand; ++i) {
+			position[base + i] = previous[base + i] = target[base + i] = a_targets[i];
+			stepOffset[base + i] = previousStepOffset[base + i] = offset[base + i] = Vec3{};
+		}
+		previousPrevious1[a_guide] = a_targets[1];
+	}
+
+	void StrandSimulator::Frame(const Affine& a_head, const Affine& a_headPrevious, const SimFrame& a_frame, const StrandMotion& a_motion, const HeadShape* a_headShape, uint32_t a_first, uint32_t a_last)
+	{
+		using namespace StrandSim;
+		const uint32_t n = pointsPerStrand;
+		const uint32_t last = std::min(a_last, GuideCount());
+		if (n == 0 || a_first >= last)
+			return;
+		const bool collideHead = a_headShape && a_headShape->surface;
+		const float teleport = std::max(kTeleportDistance, kTeleportSpeed * a_frame.deltaTime);
+		const float h = SimClock::kStepTime;
+		const float decay = std::exp(-a_motion.damping * h * 60.0f);
+		// TressFX: 1.0 for stiffness makes things unstable sometimes.
+		const float localStiffness = 0.5f * std::min(a_motion.localStiffness, 0.95f);
+		const std::array<Vec3, 4> wind = { a_frame.wind[0] * a_motion.windResponse, a_frame.wind[1] * a_motion.windResponse,
+			a_frame.wind[2] * a_motion.windResponse, a_frame.wind[3] * a_motion.windResponse };
+
+		std::array<Vec3, kMaxPoints> targetStart, targetEnd, t, pos, prev, stepOff, prevStepOff;
+		for (uint32_t g = a_first; g < last; ++g) {
+			const size_t base = static_cast<size_t>(g) * pointsPerStrand;
+			const Vec3* r = rest.data() + base;
+			for (uint32_t i = 0; i < n; ++i) {
+				targetEnd[i] = a_head.Apply(r[i]);
+				targetStart[i] = a_headPrevious.Apply(r[i]);
+			}
+
+			// A root that jumped (teleport, load, animation snap) restarts the whole strand.
+			if (!((targetEnd[0] - position[base]).Length() <= teleport)) {
+				ResetGuide(g, targetEnd.data());
+				continue;
+			}
+			for (uint32_t i = 0; i < n; ++i) {
+				pos[i] = position[base + i];
+				prev[i] = previous[base + i];
+				stepOff[i] = stepOffset[base + i];
+				prevStepOff[i] = previousStepOffset[base + i];
+			}
+			Vec3 previousPrevious = previousPrevious1[g];
+
+			// A vertical jump of the root in one frame (stairs) is a change of origin, not motion.
+			Vec3 snapMove;
+			if (a_frame.stepFraction > 0.0f) {
+				const float frameMove = targetEnd[0].z - targetStart[0].z;
+				const float expectedMove = (pos[0].z - prev[0].z) / a_frame.stepFraction;
+				const float excess = frameMove - expectedMove;
+				if (excess * frameMove > 0.0f && std::abs(excess) * a_frame.stepFraction > a_motion.vspAccelThreshold) {
+					snapMove.z = (frameMove > 0.0f ? 1.0f : -1.0f) * std::min(std::abs(excess), std::abs(frameMove));
+					for (uint32_t i = 0; i < n; ++i) {
+						pos[i] += snapMove;
+						prev[i] += snapMove;
+						targetStart[i] += snapMove;
+					}
+					previousPrevious += snapMove;
+				}
+			}
+
+			const float length = lengths[g];
+			// Stronger gravity for long locks; scalp strands keep a lighter load, ramping over 4-20 units.
+			const float gravityScale = std::lerp(0.25f, 1.0f, std::clamp((length - 4.0f) / (kFullGravityLength - 4.0f), 0.0f, 1.0f));
+			const Vec3 gravity = Vec3(0.0f, 0.0f, -a_motion.gravity) * (gravityScale * h * h);
+			const float lengthScale = std::clamp(length / kShortStrandLength, 0.0f, 1.0f);
+			const float globalCount = a_motion.globalRange * static_cast<float>(n) / std::max(lengthScale, 1e-4f);
+			// TressFX mixes its four wind vectors per strand, so neighbouring strands blow apart.
+			const float a = static_cast<float>(g % 20) / 20.0f;
+			const Vec3 guideWind = wind[0] * a + wind[1] * (1.0f - a) + wind[2] * a + wind[3] * (1.0f - a);
+			const bool haveWind = guideWind.LengthSquared() > 0.0f;
+
+			for (uint32_t step = 0; step < a_frame.steps; ++step) {
+				const float f = std::clamp(a_frame.firstStep + static_cast<float>(step) * a_frame.stepFraction, 0.0f, 1.0f);
+				for (uint32_t i = 0; i < n; ++i)
+					t[i] = Vec3::Lerp(targetStart[i], targetEnd[i], f);
+
+				// IntegrationAndGlobalShapeConstraints.
+				for (uint32_t i = 0; i < n; ++i) {
+					Vec3 next = t[i];
+					if (i >= 2) {
+						next = pos[i] + (pos[i] - prev[i]) * decay + gravity;
+						if (a_motion.globalStiffness > 0.0f && static_cast<float>(i) < globalCount)
+							next += (t[i] - next) * a_motion.globalStiffness;
+					}
+					if (i == 1)
+						previousPrevious = prev[1];
+					prev[i] = pos[i];
+					pos[i] = next;
+				}
+
+				// CalculateStrandLevelData, then VelocityShockPropagation.
+				const Vec3 u = SafeNormalize(prev[1] - prev[0], Vec3(0.0f, 0.0f, -1.0f));
+				const Vec3 v = SafeNormalize(pos[1] - pos[0], u);
+				const TfxQuat rotation = TfxQuat::FromTwoUnitVectors(u, v);
+				const Vec3 translation = pos[0] - rotation.Rotate(prev[0]);
+				const float accel = (pos[1] - prev[1] * 2.0f + previousPrevious).Length();
+				const float vsp = accel > a_motion.vspAccelThreshold ? 1.0f : a_motion.vspCoeff * lengthScale;
+				for (uint32_t i = 2; i < n; ++i) {
+					pos[i] = Vec3::Lerp(pos[i], rotation.Rotate(pos[i]) + translation, vsp);
+					prev[i] = Vec3::Lerp(prev[i], rotation.Rotate(prev[i]) + translation, vsp);
+				}
+
+				// LocalShapeConstraints.
+				for (uint32_t iteration = 0; iteration < a_motion.localIterations; ++iteration) {
+					for (uint32_t i = 1; i + 1 < n; ++i) {
+						const Vec3 lastVecBindPose = SafeNormalize(t[i] - t[i - 1], Vec3(0.0f, 0.0f, -1.0f));
+						const Vec3 lastVec = SafeNormalize(pos[i] - pos[i - 1], lastVecBindPose);
+						const TfxQuat rotGlobal = TfxQuat::FromTwoUnitVectors(lastVecBindPose, lastVec);
+						const Vec3 orgPos = rotGlobal.Rotate(t[i + 1] - t[i]) + pos[i];
+						const Vec3 del = (orgPos - pos[i + 1]) * localStiffness;
+						if (i >= 2)
+							pos[i] -= del;
+						pos[i + 1] += del;
+					}
+				}
+
+				// Wind across each segment at its rest length, from the third point to the one before the tip.
+				if (haveWind) {
+					for (uint32_t i = 2; i + 1 < n; ++i) {
+						const Vec3 segment = SafeNormalize(pos[i] - pos[i + 1], Vec3{}) * (t[i + 1] - t[i]).Length();
+						pos[i] -= segment.Cross(guideWind).Cross(segment) * (h * h);
+					}
+				}
+
+				// Length constraints: even pairs, then odd pairs.
+				for (uint32_t iteration = 0; iteration < a_motion.lengthIterations; ++iteration) {
+					for (uint32_t i = 0; i + 1 < n; i += 2)
+						ApplyDistanceConstraint(pos[i], pos[i + 1], i, (t[i + 1] - t[i]).Length());
+					for (uint32_t i = 1; i + 1 < n; i += 2)
+						ApplyDistanceConstraint(pos[i], pos[i + 1], i, (t[i + 1] - t[i]).Length());
+				}
+
+				// No segment longer than kMaxStretch of its rest length, from the root.
+				for (uint32_t i = 2; i < n; ++i) {
+					const float maxLength = kMaxStretch * (t[i] - t[i - 1]).Length();
+					const Vec3 segment = pos[i] - pos[i - 1];
+					const float segmentLength = segment.Length();
+					if (segmentLength > maxLength)
+						pos[i] = pos[i - 1] + segment * (maxLength / segmentLength);
+				}
+
+				// TressFX's clamp of the move since the last step, on the movable points.
+				const float clamp = a_motion.clampPositionDelta;
+				for (uint32_t i = 2; i < n; ++i) {
+					Vec3 delta = pos[i] - prev[i];
+					const float speedSquared = delta.LengthSquared();
+					if (speedSquared > clamp * clamp) {
+						delta *= clamp * clamp / speedSquared;
+						prev[i] = pos[i] - delta;
+					}
+				}
+
+				// The head field, on the head's pose at the step.
+				if (collideHead) {
+					HeadFrame head(Lerp(a_headPrevious, a_head, f));
+					head.origin += snapMove * (1.0f - f);
+					for (int row = 0; row < 3; ++row)
+						head.fromSkin.rows[row][3] = head.origin[row];
+					for (uint32_t i = 2; i < n; ++i) {
+						const Vec3 pushed = CollideHead(*a_headShape, head, pos[i], HeadDepth(*a_headShape, head, t[i]));
+						if (!(pushed == pos[i]))
+							pos[i] = prev[i] = pushed;
+					}
+				}
+
+				for (uint32_t i = 0; i < n; ++i) {
+					prevStepOff[i] = stepOff[i];
+					stepOff[i] = pos[i] - t[i];
+				}
+			}
+
+			bool finite = Finite(previousPrevious);
+			for (uint32_t i = 0; i < n && finite; ++i)
+				finite = Finite(pos[i]) && Finite(prev[i]) && Finite(stepOff[i]) && Finite(prevStepOff[i]);
+			if (!finite) {
+				ResetGuide(g, targetEnd.data());
+				continue;
+			}
+			for (uint32_t i = 0; i < n; ++i) {
+				position[base + i] = pos[i];
+				previous[base + i] = prev[i];
+				stepOffset[base + i] = stepOff[i];
+				previousStepOffset[base + i] = prevStepOff[i];
+				offset[base + i] = Vec3::Lerp(prevStepOff[i], stepOff[i], a_frame.displayAlpha);
+				target[base + i] = targetEnd[i];
+			}
+			previousPrevious1[g] = previousPrevious;
+		}
+	}
+
+	void StrandSimulator::Drawn(uint32_t a_guide, Vec3* o_points) const
+	{
+		const size_t base = static_cast<size_t>(a_guide) * pointsPerStrand;
+		for (uint32_t i = 0; i < pointsPerStrand; ++i)
+			o_points[i] = target[base + i] + offset[base + i];
+	}
+
+	void StrandSimulator::Follow(const Vec3* a_rest, uint32_t a_guide, const Affine& a_head, const StrandMotion& a_motion, const HeadShape* a_headShape, Vec3* o_points) const
+	{
+		using namespace StrandSim;
+		const uint32_t n = pointsPerStrand;
+		if (n == 0 || a_guide >= GuideCount()) {
+			for (uint32_t i = 0; i < n; ++i)
+				o_points[i] = a_head.Apply(a_rest[i]);
+			return;
+		}
+		// Each point's arclength fraction (StrandPoint::t) and the strand's length.
+		std::array<float, kMaxPoints> along{};
+		for (uint32_t i = 1; i < n; ++i)
+			along[i] = along[i - 1] + (a_rest[i] - a_rest[i - 1]).Length();
+		const float length = along[n - 1];
+		const float guideLength = std::max(lengths[a_guide], 1e-4f);
+		const size_t base = static_cast<size_t>(a_guide) * pointsPerStrand;
+		const Vec3* guideRest = rest.data() + base;
+		const bool collideHead = a_headShape && a_headShape->surface;
+		const HeadFrame head(a_head);
+		for (uint32_t i = 0; i < n; ++i) {
+			const float t = length > 0.0f ? along[i] / length : 0.0f;
+			const Vec3 own = a_head.Apply(a_rest[i]);
+			const float at = std::clamp(t * length / guideLength, 0.0f, 1.0f) * static_cast<float>(n - 1);
+			const uint32_t j = std::min(static_cast<uint32_t>(at), n - 2);
+			const float w = at - static_cast<float>(j);
+			Vec3 followed = own + Vec3::Lerp(offset[base + j], offset[base + j + 1], w);
+			if (a_motion.tipSeparation > 0.0f) {
+				// TressFX's factor, TipSeparation x vertex / vertex count, on the rest offset from the
+				// guide's target at the same distance from the root.
+				const Vec3 guideTarget = Vec3::Lerp(a_head.Apply(guideRest[j]), a_head.Apply(guideRest[j + 1]), w);
+				const float separation = a_motion.tipSeparation * t * static_cast<float>(n - 1) / static_cast<float>(n);
+				followed += (own - guideTarget) * separation;
+			}
+			if (collideHead)
+				followed = CollideHead(*a_headShape, head, followed, HeadDepth(*a_headShape, head, own));
+			o_points[i] = followed;
+		}
+	}
 }
