@@ -47,7 +47,8 @@ RWStructuredBuffer<HairStrands::SkinnedPoint> Skinned : register(u0);
 	result.Pad1 = 0;
 	result.Pad2 = 0;
 
-	if ((Flags & HAIR_STRANDS_FLAG_FOLLOW) && SimWeight > 0.0 && PointsPerStrand > 1) {
+	// A follower's two root points are pinned in its own skinning, irrespective of guide length.
+	if ((Flags & HAIR_STRANDS_FLAG_FOLLOW) && SimWeight > 0.0 && PointsPerStrand > 1 && id % PointsPerStrand >= 2) {
 		float3x4 targetCurrent, targetPrevious;
 		HairStrandsSkin::TargetSkin(rest, current, previous, targetCurrent, targetPrevious);
 		const float3 target = mul(targetCurrent, position);

@@ -517,6 +517,102 @@ namespace
 			"hand-styled guides can grow outside the original footprint and keep their shape");
 	}
 
+	void CheckScalpAndCardWidth()
+	{
+		std::printf("automatic scalp and card width:\n");
+		constexpr uint32_t n = 32;
+		Groom groom;
+		groom.settings = Plain();
+		groom.settings.fillVolume = 0.0f;
+		groom.settings.followCards = 1.0f;
+		Guide guide;
+		guide.cardGuide = 0;
+		for (uint32_t k = 0; k < n; ++k) {
+			StrandPoint p;
+			p.position = Vec3(0.3f * k, 0.0f, kRadius);
+			p.normal = Vec3(0.0f, 0.0f, 1.0f);
+			p.uv = Vec2(static_cast<float>(k) / (n - 1), 0.0f);
+			guide.points.push_back(p);
+		}
+		groom.guides = { guide };
+		std::vector<Vec3> samples;
+		// A broad card with a gap between discrete painted rows. The gap is texture coverage,
+		// not a groove for every strand to gather into.
+		for (float x = -1.0f; x < 11.0f; x += 0.2f)
+			for (float y : { -0.8f, -0.4f, 0.4f, 0.8f })
+				samples.emplace_back(x, y, kRadius + 0.3f);
+		groom.cards = MakeCardHair(samples, Sphere());
+		std::vector<StrandPoint> a(n), b(n);
+		Strand strand;
+		Grower::Root root;
+		root.normal = Vec3(0.0f, 0.0f, 1.0f);
+		root.position = Vec3(0.0f, -0.15f, kRadius);
+		const Grower grower(groom, Sphere(), n);
+		bool width = grower.Grow(root, a.data(), strand);
+		root.position.y = 0.15f;
+		width = grower.Grow(root, b.data(), strand) && width;
+		float error = 0.0f;
+		for (uint32_t k = 8; k < n; ++k)
+			error = std::max(error, std::abs(b[k].position.y - a[k].position.y - 0.3f));
+		Expect(width && error < 0.03f, "a flat painted card preserves transverse spacing", error);
+		groom.settings.followCards = 0.0f;
+		root.position = Vec3(1.8f, 0.0f, kRadius);
+		const Grower shifted(groom, Sphere(), n);
+		bool forward = shifted.Grow(root, a.data(), strand);
+		float least = 1.0f;
+		for (uint32_t k = 1; k < n; ++k)
+			least = std::min(least, a[k].position.x - a[k - 1].position.x);
+		Expect(forward && least > 0.0f, "a root farther along a card does not double back to its start", least);
+		Expect(forward && std::abs(a.back().position.x - guide.points.back().position.x) < 0.03f,
+			"phase-aligned roots keep the source tip", a.back().position.x);
+		Expect(forward && std::abs(a.front().uv.x - 1.8f / 9.3f) < 0.01f && std::abs(a.back().uv.x - 1.0f) < 1e-5f,
+			"texture sampling starts at the root's phase and keeps the source tip", a.front().uv.x);
+
+		// Hanging cards near a spherical fit must not authorize roots on an ear or forehead.
+		for (const Vec3 d : { Vec3(1.0f, 0.0f, -0.2f).Normalized(), Vec3(0.0f, 1.0f, 0.2f).Normalized() }) {
+			root.position = d * kRadius;
+			root.normal = d;
+			groom.guides = { MakeGuide(root.position, Vec3(0.0f, 0.0f, -1.0f), 10.0f, n) };
+			groom.guides[0].cardGuide = 0;
+			groom.cards = MakeCardHair({ root.position, root.position + d * 0.2f }, Sphere());
+			const Grower automatic(groom, Sphere(), n);
+			Expect(!automatic.Grow(root, a.data(), strand), "hanging cards do not plant automatic face or ear roots");
+			groom.guides[0].cardGuide = -1;
+			const Grower edited(groom, Sphere(), n);
+			Expect(edited.Grow(root, a.data(), strand), "edited guides retain explicit root placement");
+		}
+		Guide low;
+		low.cardGuide = 0;
+		for (uint32_t k = 0; k < n; ++k) {
+			StrandPoint p;
+			p.position = Vec3(8.6f, 0.0f, -10.0f * static_cast<float>(k) / (n - 1));
+			p.normal = Vec3(1.0f, 0.0f, 0.0f);
+			low.points.push_back(p);
+		}
+		std::vector<Guide> made;
+		std::vector<PartingLine> partings;
+		const HeadShape cap{ Vec3(), [](const Vec3& d) { return d.z >= -0.2f ? kRadius : 0.0f; } };
+		GroomSettings settings = Plain();
+		settings.keepOutside = true;
+		MakeGuides({ low }, Sphere(), settings, made, partings, &cap);
+		const bool rebound = !made.empty() && made[0].points[0].position.z > 1.0f;
+		Expect(rebound, "a low card is rebound to the scalp edge rather than discarded");
+		Expect(rebound && (made[0].points.back().position - low.points.back().position).Length() < 0.03f,
+			"local scalp contact keeps the hanging source tail in place");
+		Guide shortLock = guide;
+		shortLock.cardGuide = 1;
+		shortLock.points.resize(n - 5);
+		settings.keepOutside = false;
+		settings.guideSpacing = 1.0f;
+		MakeGuides({ guide, shortLock }, Sphere(), settings, made, partings);
+		bool longTip = false, shortTip = false;
+		for (const auto& g : made) {
+			longTip = longTip || (g.points.back().position - guide.points.back().position).Length() < 0.03f;
+			shortTip = shortTip || (g.points.back().position - shortLock.points.back().position).Length() < 0.03f;
+		}
+		Expect(longTip && shortTip, "similar locks with distinct source tips retain guides for both layers");
+	}
+
 	void CheckTime()
 	{
 		std::printf("time:\n");
@@ -561,7 +657,10 @@ namespace
 			inset += std::abs(ra.y) <= 4.0f - 0.5f * settings.maxGuideDistance ? 1 : 0;
 			for (size_t b = a + 1; b < guides.size(); ++b) {
 				const Vec3 rb = guides[b].points[0].position;
-				if ((ra.x > 0.0f) == (rb.x > 0.0f))
+				// Being on one side of a parting alone does not make two locks the same hair:
+				// different source tips now retain separate guides even when their roots are close.
+				if ((ra.x > 0.0f) == (rb.x > 0.0f) &&
+					(guides[a].points.back().position - guides[b].points.back().position).Length() <= settings.guideSpacing)
 					closest = std::min(closest, (ra - rb).Length());
 			}
 		}
@@ -730,6 +829,7 @@ int main(int argc, char** argv)
 			CheckMakeGuides();
 			CheckCardHair();
 			CheckCardSmoothness();
+			CheckScalpAndCardWidth();
 			CheckTime();
 		}
 	} catch (const std::exception& e) {

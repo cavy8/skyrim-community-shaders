@@ -913,8 +913,11 @@ takes the guide's previous drawn offset, so motion vectors carry the simulated m
 guide's tip, a longer strand takes the tip's offset. The guide's rotation there (shortest arc
 from the target's tangent to the drawn one) turns only the normal. Turning the offset from the
 guide too (the `0-2-0` follow) made the offset a lever that amplified every bend of a short
-guide (see the `0-2-1` notes at the top). After following, every point is kept out of the head
-field, and all but the first two off the body's distance field.
+guide (see the `0-2-1` notes at the top). After following, free points are kept out of the head
+field and the body's distance field. The first two follower points
+are pinned to their own skinning and skip following, tip separation and collision. A longer
+follower's second point previously sampled a movable point on its shorter guide, creating a
+downward root bend during movement. The CPU preview and NumPy port use the same pinning.
 
 ### Settings
 

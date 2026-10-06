@@ -187,6 +187,10 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       length): hair rooted under a card carries on as the card does. Each sample's shape is the
       card guide from there, from a root on the scalp under it, eased onto the card guide over
       the first 2 units (at most 30% of it), with the cards' normals, UVs and skinning.
+      Automatic roots are limited to the crown, temples and nape (+Y forward). For a unit
+      direction `d` from the fitted skull centre, the lower edge is
+      `d.z >= 0.12 + 0.48 max(d.y,0)^2 - 0.32 max(-d.y,0)^2`. A card beginning below this
+      edge is rebound to it, keeping its hanging curve; further scalp samples stop at the edge.
     - Fragments are left out: a sample shorter than 0.35 of a longer one within the cutoff that
       runs like it over its length (a piece traced between gaps in the texture would grow stubs).
     - Guide roots are Poisson-disc sampled from the samples, in an order keyed by where they lie,
@@ -198,6 +202,8 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       before its root or past its tip), measured from 0.1 of the way along to the tip. A layer
       over or under other hair (an under-layer hanging inside the hair over it, a shorter layer,
       the top layer standing off the hair under it at a parting) gets guides of its own.
+      Tips farther apart than `guideSpacing` also keep separate guides: similar root-relative
+      shapes with different ends must not erase a source lock when rebinding compresses its roots.
     - The outermost guides stay inside the cards' edge, so the hairline stays where the cards
       put it: the first pass takes only samples that card hair surrounds (in each of 8
       directions round them some lies 0.8 x 1.5 to 3 units away), 1.5 units being where hair
@@ -224,7 +230,8 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
     - A root grows only within `maxGuideDistance` of a guide's root, thinning out over the last
       quarter of that distance. Card-made hair also stays within the painted scalp footprint:
       card samples between -0.5 and 3 units above the scalp are projected onto it, with root
-      density fading from 0.3 to 0.6 units from that support. Hand-styled guides release this bound.
+      density fading from 0.3 to 0.6 units from that support. Projection clamps to the scalp edge,
+      and automatic roots cannot lie below it. Hand-styled guides release these bounds.
     - Shape: from its 8 nearest guides by root, on its side of every parting, weighted by Franke
       and Little's weights (falling to nothing at the 9th), so a guide's own root gets exactly the
       guide's shape and the field is smooth between guides. Guides whose shapes part by more than
@@ -232,12 +239,15 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       of the longer, or which lie more than 0.5 units apart over the first 0.45 of it (a layer
       standing off the hair under it), do not blend: they are alternatives (either side of a
       parting, a layer and the layer over it, a shorter layer), and a root takes one group of them, with odds of the
-      group's weight squared, by its own random number. Each guide is carried to the root and
+      group's interpolation weight, by its own random number; squaring it starved nearby layers.
+      Each guide is carried to the root and
       turned with the surface near it (fully up to 0.5 units along, not at all past 2.5), blended
-      point by point at the same share of the length, and each segment rescaled so the strand
-      keeps the weighted length. With source cards, a scattered root rejoins the source curve
+      point by point at the same share of the length. With source cards, a root starts at the
+      closest position along the guide's scalp stretch and takes its remaining length. Pulling
+      a root farther along the guide back to its start created a reverse bend. A scattered root rejoins the source curve
       over 0.5 to 2.5 units; its transverse spread turns with the curve. The resulting curve's
-      length is used so length normalization does not shift the tips again. This avoids carrying
+      length is used, then uniform chords walk forward along it instead of independently
+      rescaling each original segment. This avoids carrying
       the root displacement through the whole curtain, widening it and moving it over the face.
     - Length: the length mask, and up to `lengthVariation` short at random, by trimming.
     - Clumping: clump centres scattered `clumpSize` apart like roots, each shaped by the field. A
@@ -255,17 +265,21 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
         share is a uniform random number of the strand's cell to the power 0.5, so more lie
         near the outside. The hair fills the volume the cards show, standing off the scalp at
         a parting and over the crown, rather than lying on the scalp where the guides do.
-      - Following (`followCards`): each point past the root is drawn towards the nearest
-        painted card point within `cardReach`, by `followCards` x (1 - distance / reach),
-        fully from 2 units along. Attraction is perpendicular to the strand tangent so the
-        sampling phase along a card cannot shorten individual segments. Corrections, rather than
+      - Following (`followCards`): find the nearest painted sample within `cardReach`, then fit
+        a local cross-section from samples within 0.75 units of it, perpendicular to the strand's
+        tangent. Project onto that plane by `followCards` x (1 - distance / reach), rising
+        smoothly over 2 units. Transverse spacing survives gaps between painted rows, instead
+        of collapsing onto individual samples. A line of samples or an ambiguous mix of layers
+        is left alone. Corrections, rather than
         guide curvature, are filtered over 0.8 units for lift and 1.5 for attraction, easing from
         the root. Fixed segment lengths are restored by walking forward along the corrected
         polyline, preventing alternating bends when a target is closer than one segment.
     - Frizz and flyaways (the Skyrim Hair Designer's), then kept out of the scalp where it was
       fitted (above 0.2 under its centre's horizon; not down the neck, where hair hangs free).
+      Card-made hair corrects scalp contact locally, keeping its hanging tail in place; moving
+      the whole tail with a rebound root loses an under-layer.
     - UVs, normals, bones and weights from the guide it takes most after, at the same share of
-      its length; UVs jittered up to 0.03 across the guide's line in the texture, so strands do
+      its remaining length after the root's start; UVs jittered up to 0.03 across the guide's line in the texture, so strands do
       not all read one line of it. `Strand::cardGuide` is that guide's card guide.
     - At most 40,000 strands with the tied hair: if more grow, the density is lowered and all
       grow again.
@@ -554,7 +568,9 @@ interpolated (`SimClock` is `StrandRenderer::BeginFrame`'s clock), and the head 
 (`HeadShape`: the head's surface per direction from a centre, no point pushed shallower than its
 target lies). `Follow` draws a strand as `StrandSkin.cs.hlsl` does: its own target moved by its
 guide's drawn offset at the same distance from the root, spread by the tip separation, out of the
-head. `StrandMotion` holds a style's motion fields. `SetRest` changes the guides' rest shapes
+head. Both follower root points remain at their own targets, irrespective of guide length or
+tip separation; otherwise a longer follower samples movable guide points at its root.
+`StrandMotion` holds a style's motion fields. `SetRest` changes the guides' rest shapes
 without restarting them, for a tool that lets guides hang under the simulation while they are
 styled. Left out: the body's distance field, the
 bone capsules, the cards' field, and skinning other than the head bone (the game's Guidance 0).
@@ -754,7 +770,7 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   them about 1.5 units inside the cards' hair, but where that hair is narrower (a lock, a
   corner, a row of roots along the nape) a guide lies nearer its edge and its hair reaches up to
   2 units past it. Check the hairline from the front; the cutoff may want tuning.
-- Choosing between unlike guides is a heuristic: the 0.3 thresholds, the squared weights and the
+- Choosing between unlike guides is a heuristic: the 0.3 thresholds, the interpolation weights and the
   0.5-unit layer gap trade layers against partings, tuned on vanilla remake 01 and the synthetic
   styles. Partings are found from hair running apart at its roots; crossing braids (vanilla 19)
   lay spurious ones.
@@ -762,7 +778,7 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   against 2.5%; see Results).
 - Keeping to the cards draws the hair back towards sheets: `followCards` trades the cards' locks
   against hair that fills between them. Over a parting the hair lies a little lower than the
-  cards. It costs about 40% of a conversion's time (a nearest-card search per point). The volume
+  cards. Following searches and fits the local card surface per point. The volume
   is the outermost card's height by direction from the scalp's centre, so hair under an
   overhang (a fringe standing out over the brow) rises towards it too.
 - Making guides from the card guides needs them to be good: the regions chosen by hand, the

@@ -5100,6 +5100,12 @@ namespace CardsToStrands
 		for (uint32_t i = 0; i < n; ++i) {
 			const float t = length > 0.0f ? along[i] / length : 0.0f;
 			const Vec3 own = a_head.Apply(a_rest[i]);
+			// Followers pin their own two root points too. A longer follower's second point
+			// otherwise samples a movable point on a shorter guide and bends at the scalp.
+			if (i < 2) {
+				o_points[i] = own;
+				continue;
+			}
 			const float at = std::clamp(t * length / guideLength, 0.0f, 1.0f) * static_cast<float>(n - 1);
 			const uint32_t j = std::min(static_cast<uint32_t>(at), n - 2);
 			const float w = at - static_cast<float>(j);

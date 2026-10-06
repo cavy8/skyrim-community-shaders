@@ -1088,6 +1088,8 @@ def follow(guide, guide_length, target, length, tip_separation, guide_target, he
         followed += (tip_separation * t * (n - 1) / n)[:, None] * (target - guide_at)
     if head_field is not None:
         followed = np.array([head_field.collide(p, head_field.depth(q, head), head) for p, q in zip(followed, target)])
+    # The follower owns its two pinned root points, even when its guide is shorter.
+    followed[:2] = target[:2]
     return followed
 
 
@@ -1587,16 +1589,18 @@ def run_follower(motion, fps, seconds, length, offset, tip_separation=0.0):
     previous = motion(0.0)
     guide.frame(previous, previous, clock.frame(0.0), style)
     worst_guide, worst_follower, lengths = 0.0, 0.0, []
+    root_error = 0.0
     for k in range(1, int(seconds * fps) + 1):
         current = motion(k / fps)
         guide.frame(current, previous, clock.frame(1.0 / fps), style)
         previous = current
         target = rest @ current.T
         x = follow(guide, 3.8, target, length, tip_separation, guide_rest @ current.T)
+        root_error = max(root_error, np.linalg.norm(x[:2] - target[:2], axis=1).max())
         worst_guide = max(worst_guide, np.linalg.norm(guide.offset, axis=1).max())
         worst_follower = max(worst_follower, np.linalg.norm(x - target, axis=1).max())
         lengths.append(np.linalg.norm(np.diff(x, axis=0), axis=1).sum() / np.linalg.norm(np.diff(target, axis=0), axis=1).sum())
-    return worst_guide, worst_follower, min(lengths), max(lengths)
+    return worst_guide, worst_follower, min(lengths), max(lengths), root_error
 
 
 def check_followers():
@@ -1604,13 +1608,14 @@ def check_followers():
     # A snap turn (90 degrees in 0.05 s) stretches TressFX's strands for a moment; idle sway must not.
     for motion_name, motion, stretch_limit in (("idle", idle, 1.1), ("snap turn", snap, 1.15)):
         for length, offset in ((3.8, (0, 2.5, 0)), (8.0, (1.5, 0, 0))):
-            guide_dev, follower_dev, shortest, longest = run_follower(motion, 60, 3.0, length, offset)
-            ok = follower_dev <= guide_dev + 1e-3 and 0.9 <= shortest and longest <= stretch_limit
+            guide_dev, follower_dev, shortest, longest, root_error = run_follower(motion, 60, 3.0, length, offset)
+            ok = follower_dev <= guide_dev + 1e-3 and 0.9 <= shortest and longest <= stretch_limit and root_error < 1e-8
             results.append((f"{motion_name}: {length}-unit follower tracks its 3.8-unit guide", ok,
-                            f"guide {guide_dev:.2f}, follower {follower_dev:.2f} off target, length x{shortest:.2f}-{longest:.2f}"))
+                            f"guide {guide_dev:.2f}, follower {follower_dev:.2f} off target, length x{shortest:.2f}-{longest:.2f}, roots {root_error:.4f}"))
     # TressFX's tip separation fans a follower out from its guide towards the tip, and only there.
-    _, spread_dev, _, _ = run_follower(still, 60, 1.0, 3.8, (0, 2.5, 0), tip_separation=1.0)
-    results.append(("tip separation fans followers out towards the tip", spread_dev > 1.0, f"follower {spread_dev:.2f} off its own target at separation 1"))
+    _, spread_dev, _, _, root_error = run_follower(still, 60, 1.0, 3.8, (0, 2.5, 0), tip_separation=1.0)
+    results.append(("tip separation fans followers out towards the tip", spread_dev > 1.0 and root_error < 1e-8,
+                    f"follower {spread_dev:.2f} off its own target at separation 1, roots {root_error:.4f}"))
     return results
 
 

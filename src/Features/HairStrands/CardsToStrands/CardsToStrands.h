@@ -615,6 +615,7 @@ namespace CardsToStrands
 			std::array<uint32_t, kMaxInfluences> guides{};  // the guides it was shaped from (Groom::guides): its nearest, alternatives included
 			uint32_t count = 0;
 			uint32_t main = Strand::kNone;      // the one it takes most after
+			float mainStart = 0.0f;             // arclength where this root starts along that guide
 			uint32_t clump = Strand::kNone;     // the cell of its clump's centre, kNone for none
 			uint32_t subClump = Strand::kNone;  // and of its sub-clump's
 		};
