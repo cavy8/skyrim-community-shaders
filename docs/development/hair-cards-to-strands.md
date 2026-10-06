@@ -114,9 +114,10 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
   Designer's guides).
 - `groomGuides` and `partings`: the guides hair on the scalp grew from (`Guide`: points from
   root to tip carrying normal, uv, bones and weights; the card guide it came from) and the
-  parting lines laid between them. A tool regrows the hair from them with a `Grower`; each
-  strand grown from guides has its `cell` (stable whatever the guides) and `groomGuide` (the
-  guide it takes most after).
+  parting lines laid between them, and `groom`, the settings it grew with (the density lowered
+  if it would have grown more than 40,000 strands). A tool regrows the same hair from them with a
+  `Grower` over the fitted scalp; each strand grown from guides has its `cell` (stable whatever
+  the guides) and `groomGuide` (the guide it takes most after).
 - `scalp`: the fitted scalp (centre, sphere radius, a radius per direction). `Height(p)`
   and `Project(p)` work against it.
 - `headBone`, `headCentre`, `headRadius`: the head collider.

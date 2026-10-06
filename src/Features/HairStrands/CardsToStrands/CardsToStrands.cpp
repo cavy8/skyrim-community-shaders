@@ -4096,6 +4096,7 @@ namespace CardsToStrands
 			GroomSettings groomSettings = settings.groom;
 			groomSettings.seed = settings.seed;
 			groomSettings.clearance = 0.0f;
+			o_result.groom = groomSettings;
 			MakeGuides(cards, surface, groomSettings, o_result.groomGuides, o_result.partings, &collider);
 			o_result.stats.groomGuides = static_cast<uint32_t>(o_result.groomGuides.size());
 			o_result.stats.partings = static_cast<uint32_t>(o_result.partings.size());
@@ -4121,6 +4122,7 @@ namespace CardsToStrands
 					break;
 				groom.settings.density *= 0.97f * static_cast<float>(budget) / static_cast<float>(strands.size());
 			}
+			o_result.groom = groom.settings;
 			const uint32_t keep = std::min(static_cast<uint32_t>(strands.size()), budget);
 			o_result.points.insert(o_result.points.end(), points.begin(), points.begin() + static_cast<ptrdiff_t>(keep) * o_result.pointsPerStrand);
 			o_result.strands.insert(o_result.strands.end(), strands.begin(), strands.begin() + keep);
