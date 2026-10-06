@@ -18,7 +18,10 @@ Fails (exit 1) if a limit is missed. With --render DIR it also draws each style 
 back and top. With --compare EXE it runs a second converter (same CLI, for example a build of
 the previous generator) and prints its numbers beside these.
 
-    python tools/hair_cards_to_strands/check.py [--render DIR] [--compare EXE]
+    python tools/hair_cards_to_strands/check.py [--render DIR] [--compare EXE] [--exe EXE]
+
+--exe uses a converter already built (cards_to_strands_cli from the Skyrim Hair Designer's build,
+for example) instead of building one with $CXX (default g++).
 
 Needs numpy and scipy (and matplotlib for --render).
 """
@@ -219,11 +222,12 @@ def main():
     parser.add_argument("--render", help="directory for PNG renders of the default cases")
     parser.add_argument("--compare", help="another converter executable to report beside this one on the default cases")
     parser.add_argument("--keep", help="directory to keep the meshes and results in")
+    parser.add_argument("--exe", help="a converter already built (same CLI) to check instead of building one")
     args = parser.parse_args()
 
     work = args.keep or tempfile.mkdtemp(prefix="cards_to_strands_")
     os.makedirs(work, exist_ok=True)
-    exe = build(work)
+    exe = os.path.abspath(args.exe) if args.exe else build(work)
     failed = False
     built = {}
     for name, label, extra, textured, compare in CASES:

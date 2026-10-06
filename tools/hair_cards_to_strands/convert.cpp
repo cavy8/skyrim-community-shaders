@@ -14,7 +14,8 @@
 // byte per mesh triangle, a CardsToStrands::RegionChoice (0 Auto, 1 Strands, 2 Cards, 3 Chain),
 // as Settings::triangleRegions; flow=<file>: one byte per mesh triangle, a FlowChoice (0 Auto,
 // 1 Reverse), as Settings::triangleFlow; and attach=x,y,z[,radius] (more than once for more), as
-// Settings::attachPoints. The file formats are
+// Settings::attachPoints; and groom.<key>=value for Settings::groom (groom.density,
+// groom.guideSpacing, groom.maxGuideDistance, groom.clumpSize, ...). The file formats are
 // written and read by tools/hair_cards_to_strands/ctsio.py; see that file for the layout.
 
 #include "CardsToStrands.h"
@@ -139,7 +140,40 @@ namespace
 			io_settings.tipVariation = number();
 		else if (a_key == "seed")
 			io_settings.seed = static_cast<uint32_t>(std::stoul(a_value));
-		else if (a_key == "keepWoven")
+		else if (a_key.starts_with("groom.")) {
+			GroomSettings& g = io_settings.groom;
+			const std::string key = a_key.substr(6);
+			if (key == "density")
+				g.density = number();
+			else if (key == "guideSpacing")
+				g.guideSpacing = number();
+			else if (key == "guidePoints")
+				g.guidePoints = static_cast<uint32_t>(std::stoul(a_value));
+			else if (key == "maxGuideDistance")
+				g.maxGuideDistance = number();
+			else if (key == "clumpSize")
+				g.clumpSize = number();
+			else if (key == "clumpStrength")
+				g.clumpStrength = number();
+			else if (key == "clumpProfile")
+				g.clumpProfile = number();
+			else if (key == "subClumpSize")
+				g.subClumpSize = number();
+			else if (key == "subClumpStrength")
+				g.subClumpStrength = number();
+			else if (key == "twist")
+				g.twist = number();
+			else if (key == "lengthVariation")
+				g.lengthVariation = number();
+			else if (key == "frizz")
+				g.frizz = number();
+			else if (key == "flyaways")
+				g.flyaways = number();
+			else if (key == "keepOutside")
+				g.keepOutside = a_value != "0";
+			else
+				throw std::runtime_error("unknown setting " + a_key);
+		} else if (a_key == "keepWoven")
 			io_settings.keepWoven = a_value != "0";
 		else if (a_key == "regions") {
 			std::ifstream in(a_value, std::ios::binary);
@@ -189,7 +223,7 @@ namespace
 		if (!out)
 			throw std::runtime_error(std::string("cannot write ") + a_path);
 		Put(out, 0x52535443u);  // "CTSR"
-		Put(out, 2u);
+		Put(out, 3u);
 		Put(out, a_result.pointsPerStrand);
 		Put(out, a_result.StrandCount());
 		Put(out, a_result.guideCount);
@@ -269,6 +303,23 @@ namespace
 		Put(out, static_cast<uint32_t>(a_result.cardIndices.size()));
 		for (uint32_t i : a_result.cardIndices)
 			Put(out, i);
+		Put(out, static_cast<uint32_t>(a_result.groomGuides.size()));
+		for (const auto& guide : a_result.groomGuides) {
+			Put(out, guide.cardGuide);
+			Put(out, static_cast<uint32_t>(guide.points.size()));
+			for (const auto& p : guide.points)
+				Put(out, p.position);
+		}
+		Put(out, static_cast<uint32_t>(a_result.partings.size()));
+		for (const auto& line : a_result.partings) {
+			Put(out, static_cast<uint32_t>(line.points.size()));
+			for (const auto& p : line.points)
+				Put(out, p);
+		}
+		for (const auto& s : a_result.strands)
+			Put(out, s.cell);
+		for (const auto& s : a_result.strands)
+			Put(out, s.groomGuide);
 	}
 }
 
@@ -297,9 +348,9 @@ int main(int argc, char** argv)
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		WriteResult(argv[2], result);
 		const auto& st = result.stats;
-		std::printf("%u strands x %u points, avg length %.1f, %u card guides (%u redundant, %u rooted, %u continued, %u merged, %u bridged, %u dropped, %u gathered, %u tied); %u woven pieces, %zu chains, %zu ties; kept as cards: %u + %u on chains of %u triangles; %.0f ms\n",
+		std::printf("%u strands x %u points, avg length %.1f, %u card guides (%u redundant, %u rooted, %u continued, %u merged, %u bridged, %u dropped, %u gathered, %u tied); %u guides, %u partings; %u woven pieces, %zu chains, %zu ties; kept as cards: %u + %u on chains of %u triangles; %.0f ms\n",
 			result.StrandCount(), result.pointsPerStrand, result.averageLength, st.cardGuides, st.redundantGuides, st.rootedGuides, st.continuedGuides, st.mergedGuides, st.bridgedGuides, st.droppedGuides,
-			st.gatheredGuides, st.tiedGuides, st.wovenPieces, result.chains.size(), result.ties.size(), st.cardTriangles, st.chainTriangles, st.totalTriangles, ms);
+			st.gatheredGuides, st.tiedGuides, st.groomGuides, st.partings, st.wovenPieces, result.chains.size(), result.ties.size(), st.cardTriangles, st.chainTriangles, st.totalTriangles, ms);
 	} catch (const std::exception& e) {
 		std::cerr << e.what() << "\n";
 		return 1;

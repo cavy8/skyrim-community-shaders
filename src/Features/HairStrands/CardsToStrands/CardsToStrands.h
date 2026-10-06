@@ -232,6 +232,30 @@ namespace CardsToStrands
 		float radius = 1.5f;
 	};
 
+	/**
+	 * How hair grows from guides as one field over the scalp (Grower, MakeGuides; see
+	 * docs/development/hair-cards-to-strands.md, Grow strands). Units are Skyrim units.
+	 */
+	struct GroomSettings
+	{
+		float density = 60.0f;          // strands per square unit of the surface
+		float guideSpacing = 1.5f;      // MakeGuides: guides' roots this far apart
+		uint32_t guidePoints = 16;      // MakeGuides: points a guide
+		float maxGuideDistance = 2.0f;  // hair grows only this near a guide's root, thinning out over the last quarter
+		float clumpSize = 1.0f;         // units between the centres of the clumps strands gather into
+		float clumpStrength = 0.25f;    // 0 to 1: how far a strand gathers towards its clump at the tip
+		float clumpProfile = 0.84f;     // the pull along the strand: strength x (distance along / length)^profile
+		float subClumpSize = 0.35f;     // units between the centres of the sub-clumps within a clump
+		float subClumpStrength = 0.0f;  // 0 to 1, as clumpStrength
+		float twist = 0.0f;             // turns per unit round the clump (locs, twists)
+		float lengthVariation = 0.15f;  // strands end up to this share short
+		float frizz = 0.0f;             // units of waviness at the tip
+		float flyaways = 0.0f;          // share of strands that stray
+		bool keepOutside = true;        // strands kept out of the surface (or the collider given)
+		float clearance = 0.15f;        // that far out
+		uint32_t seed = 1;
+	};
+
 	struct Settings
 	{
 		Seeding seeding = Seeding::Auto;
@@ -261,6 +285,11 @@ namespace CardsToStrands
 		std::vector<FlowChoice> triangleFlow;
 		// Points card guides are attached to by hand (Scalp seeding).
 		std::vector<AttachPoint> attachPoints;
+		// Hair rooted on the scalp grows from guides made from the card guides (MakeGuides), as one
+		// field (Grower). density, volume, layerJitter, clumpStrength, clumpTwist, tipVariation and
+		// fill above are for hair growing from a tie or a braid's end (round its own card guides,
+		// as clumps), and for area seeding; clumpSize also spaces the card guides traced.
+		GroomSettings groom;
 	};
 
 	namespace Limits
@@ -295,8 +324,14 @@ namespace CardsToStrands
 		float random = 0.0f;       // uniform [0, 1), stable per strand
 		uint32_t guide = 0;        // the simulated strand this one follows (itself for a guide)
 		float clumpRandom = 0.0f;  // uniform [0, 1), shared by a clump
-		uint32_t cardGuide = 0;    // the card guide (clump) it was grown around
+		uint32_t cardGuide = 0;    // the card guide it was grown around, or (grown from guides) its guide was made from
 		bool scalpRooted = false;  // its root lies on the fitted scalp
+		// Grown from guides (Grower): the cell of the surface it grew from, stable whatever the
+		// guides, and the guide it takes most after (Result::groomGuides). kNone otherwise.
+		uint32_t cell = kNone;
+		uint32_t groomGuide = kNone;
+
+		static constexpr uint32_t kNone = 0xFFFFFFFFu;
 	};
 
 	/**
@@ -387,6 +422,23 @@ namespace CardsToStrands
 		uint32_t source = 0;  // the mesh vertex it copies
 	};
 
+	/**
+	 * A guide hair grows from (Grower): a curve from a root on the surface, sparse samples of one
+	 * field of hair. Its points carry what the strands taking after it take at the same share of
+	 * their length: normal, uv, bones and weights; t is the share of its length.
+	 */
+	struct Guide
+	{
+		std::vector<StrandPoint> points;  // root to tip
+		int32_t cardGuide = -1;           // made by MakeGuides: the card guide (Result::guides) it took its shape from
+	};
+
+	/** A parting: hair does not blend across it. A line over the surface, through its points. */
+	struct PartingLine
+	{
+		std::vector<Vec3> points;
+	};
+
 	struct Stats
 	{
 		uint32_t totalTriangles = 0;
@@ -404,6 +456,8 @@ namespace CardsToStrands
 		uint32_t cardTriangles = 0;    // kept as cards on their own bones (Region::Cards)
 		uint32_t chainTriangles = 0;   // kept as cards on a chain (Region::Chain)
 		uint32_t wovenPieces = 0;      // braids, twists, ties and buns found
+		uint32_t groomGuides = 0;      // guides made from the card guides rooted on the scalp
+		uint32_t partings = 0;         // parting lines laid between them
 		Seeding seedingUsed = Seeding::Scalp;
 	};
 
@@ -420,6 +474,10 @@ namespace CardsToStrands
 		float averageLength = 0.0f;
 		Scalp scalp;
 		std::vector<GuideCurve> guides;  // the card guides left after dropping repeats; Strand::cardGuide indexes these
+		// The guides hair rooted on the scalp grew from (MakeGuides), and the parting lines between
+		// them: a tool regrows the hair from these with a Grower (Strand::groomGuide indexes them).
+		std::vector<Guide> groomGuides;
+		std::vector<PartingLine> partings;
 
 		// What each mesh triangle became. Strand points grown from a chain's end are skinned to its
 		// joints, so with chains the bone palette runs past the mesh's bones: bones chainBoneBase to
@@ -445,6 +503,161 @@ namespace CardsToStrands
 	 * @return false with o_error set if the mesh has no usable flow, or nothing could be traced or kept.
 	 */
 	bool Convert(const CardMesh& a_mesh, const Settings& a_settings, Result& o_result, std::string& o_error);
+
+	/**
+	 * A star-shaped surface: per unit direction from a centre, the distance to it (0 or less: open,
+	 * none there). The head the strands collide with, as the game's head field holds it (in the
+	 * head bone's space), or the fitted Scalp hair grows from.
+	 */
+	struct HeadShape
+	{
+		Vec3 centre;
+		std::function<float(const Vec3&)> surface;
+	};
+
+	/** @brief What hair grows from: guides, how, where (the masks) and the partings it does not blend across. */
+	struct Groom
+	{
+		std::vector<Guide> guides;
+		std::vector<PartingLine> partings;
+		GroomSettings settings;
+		// Per point of the surface: the share of the density that grows there (0 to 1), and a scale
+		// of the strands' length (0 to 2). Empty: 1.
+		std::function<float(const Vec3&)> densityMask;
+		std::function<float(const Vec3&)> lengthMask;
+	};
+
+	/**
+	 * Grows hair from guides as one field over a surface (docs/development/hair-cards-to-strands.md,
+	 * Grow strands). Roots are scattered over the surface by cell, each cell drawing its own random
+	 * numbers, so roots never move when the guides change; a root grows only within
+	 * maxGuideDistance of a guide's root. Each root's strand is blended from the guides nearest it,
+	 * carried to it and turned with the surface; guides that run unlike are alternatives it takes
+	 * one of. Then clumping, frizz, kept out of the surface, and the attributes of the guide it
+	 * takes most after.
+	 *
+	 * The cells come in independent rows: a tool may grow rows on different threads, or regrow only
+	 * the strands an edit changes (Influence says which guides and clumps a strand took after).
+	 * Pure CPU, no global state; a const Grower is safe to use from several threads.
+	 */
+	class Grower
+	{
+	public:
+		/** A cell of the surface that grows a strand if a guide is near enough. */
+		struct Root
+		{
+			Vec3 position;
+			Vec3 normal;  // the surface's, outwards
+			uint32_t cell = 0;
+			float keep = 0.0f;  // uniform [0, 1): the cell grows where the thinning near the cutoff keeps more than this
+		};
+
+		static constexpr uint32_t kMaxInfluences = 8;
+
+		/** What a strand took after. */
+		struct Influence
+		{
+			std::array<uint32_t, kMaxInfluences> guides{};  // the guides blended (Groom::guides)
+			uint32_t count = 0;
+			uint32_t main = Strand::kNone;      // the one it takes most after
+			uint32_t clump = Strand::kNone;     // the cell of its clump's centre, kNone for none
+			uint32_t subClump = Strand::kNone;  // and of its sub-clump's
+		};
+
+		/**
+		 * @param a_surface what the hair grows over.
+		 * @param a_pointsPerStrand points each strand gets (2 to Limits::kMaxPointsPerStrand).
+		 * @param a_collider what the strands are kept out of (GroomSettings::keepOutside); null: a_surface.
+		 */
+		Grower(Groom a_groom, HeadShape a_surface, uint32_t a_pointsPerStrand, const HeadShape* a_collider = nullptr);
+
+		uint32_t PointsPerStrand() const { return points; }
+		/** @brief The rows of cells, each independent of the others. */
+		uint32_t Rows() const { return 6 * perSide; }
+		/** @brief The row a cell lies in. */
+		uint32_t RowOf(uint32_t a_cell) const { return a_cell >> 14; }
+		/** @brief The roots of a row that might grow (a guide near enough to them), in cell order. */
+		void Roots(uint32_t a_row, std::vector<Root>& o_roots) const;
+		/** @brief One cell's root; false if the cell grows none. */
+		bool RootOf(uint32_t a_cell, Root& o_root) const;
+		/**
+		 * @brief The strand a root grows: PointsPerStrand() points into o_points, and its Strand
+		 * (length, random, clumpRandom, cardGuide, cell, groomGuide; scalpRooted). False if none
+		 * grows there (no guide near enough).
+		 */
+		bool Grow(const Root& a_root, StrandPoint* o_points, Strand& o_strand, Influence* o_influence = nullptr) const;
+		/** @brief The guides a root takes after, without growing it; false if none grows there. */
+		bool Influences(const Root& a_root, Influence& o_influence) const;
+		/** @brief Every strand of a row, appended in cell order. */
+		void GrowRow(uint32_t a_row, std::vector<StrandPoint>& o_points, std::vector<Strand>& o_strands) const;
+		/** @brief Every strand, row by row, on this thread. */
+		void GrowAll(std::vector<StrandPoint>& o_points, std::vector<Strand>& o_strands) const;
+		/** @brief The guides a clump's centre took after (its cell from Influence::clump or subClump); false if there is none. */
+		bool ClumpInfluence(uint32_t a_cell, bool a_subClump, Influence& o_influence) const;
+
+	private:
+		/** A guide made ready: resampled evenly to the strands' point count. */
+		struct Prepared
+		{
+			Vec3 root;
+			Vec3 normal;  // the surface's at the root
+			float length = 0.0f;
+			std::vector<Vec3> offsets;          // points from the root, evenly spaced
+			std::vector<StrandPoint> features;  // the attributes at those points
+			bool valid = false;
+		};
+		/** A clump's (or sub-clump's) centre: a strand of the field that strands gather towards. */
+		struct Centre
+		{
+			Vec3 root;
+			uint32_t cell = 0;
+			float length = 0.0f;
+			std::vector<Vec3> points;  // evenly spaced, root first
+			Influence influence;
+			uint32_t parent = Strand::kNone;  // a sub-clump: the cell of the clump it lies in
+		};
+
+		struct Grid
+		{
+			Vec3 origin;
+			float cell = 1.0f;
+			int32_t nx = 0, ny = 0, nz = 0;
+			std::vector<uint32_t> start;  // per cell, into items; one more than the cells
+			std::vector<uint32_t> items;
+			void Build(const std::vector<Vec3>& a_points, float a_cell);
+			template <class F>
+			void Query(const Vec3& a_p, float a_radius, F&& a_f) const;
+		};
+
+		/** The field's shape at a root, evenly spaced; false if no guide is within the cutoff. o_nearest: the nearest guide's distance. */
+		bool Shape(const Vec3& a_root, const Vec3& a_normal, float a_choice, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence) const;
+		/** The nearest centre running like a shape (offsets from its root), within a_parent if given. */
+		const Centre* NearestCentre(const std::vector<Centre>& a_centres, const Grid& a_grid, const Vec3& a_root, float a_radius, const Vec3* a_offsets, float a_length, uint32_t a_parent) const;
+
+		Groom groom;
+		HeadShape surface;
+		HeadShape collider;
+		uint32_t points = 0;
+		uint32_t perSide = 0;
+		std::vector<Prepared> guides;
+		std::vector<uint8_t> nearGuide;  // per coarse cell of the cube: a guide's root is near enough for roots there
+		Grid guideGrid;
+		std::vector<Centre> clumps;
+		std::vector<Centre> subClumps;
+		Grid clumpGrid;
+		Grid subClumpGrid;
+	};
+
+	/**
+	 * Makes good guides from card guides (Result::guides as Guides, rooted on the surface: their
+	 * points from the cards, cardGuide their index): roots spaced GroomSettings::guideSpacing apart
+	 * over where the cards' hair lies on the surface, the outermost kept inside its edge; each
+	 * shaped as the card guide (or the hair rooted under it, along the stretch it lies on the
+	 * surface) at its root, resampled to guidePoints points, smoothed lightly and kept out of
+	 * a_collider (null: a_surface). Parting lines are laid where neighbouring guides run apart.
+	 */
+	void MakeGuides(const std::vector<Guide>& a_cardGuides, const HeadShape& a_surface, const GroomSettings& a_settings, std::vector<Guide>& o_guides,
+		std::vector<PartingLine>& o_partings, const HeadShape* a_collider = nullptr);
 
 	/**
 	 * An affine transform as the three rows of its 3x4 matrix: a point maps to
@@ -575,17 +788,6 @@ namespace CardsToStrands
 	private:
 		float accumulator = 0.0f;
 		uint64_t step = 0;
-	};
-
-	/**
-	 * The head the strands collide with, as the game's head field holds it: per unit direction from
-	 * a centre in the head bone's space (skin space), the distance to the head's surface (0 or less:
-	 * open, as at the neck).
-	 */
-	struct HeadShape
-	{
-		Vec3 centre;
-		std::function<float(const Vec3&)> surface;
 	};
 
 	/**

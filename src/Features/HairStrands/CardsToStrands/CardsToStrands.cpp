@@ -113,6 +113,8 @@ namespace CardsToStrands
 		constexpr float kHangingFull = 1.8f;
 		constexpr float kGuideSearchCell = 2.0f;        // grid cell for finding a strand's simulated guide
 		constexpr int32_t kGuideSearchRings = 4;        // widest grid search before trying every guide
+		constexpr size_t kGuideCandidates = 64;         // of the guides found, the most compared (those nearest at the root)
+		constexpr float kGuidesPerCell = 6.0f;          // denser than this a cell (on average), the grid's cells shrink
 		constexpr float kHeadRadiusPercentile = 0.02f;  // share of strand points allowed inside the head collider
 		constexpr float kMinHeadRadius = 2.0f;
 		constexpr float kMaxHeadRadius = 10.0f;
@@ -684,7 +686,12 @@ namespace CardsToStrands
 			// Strands.
 			PointAttributes Attributes(uint32_t a_tri, const Vec3& a_pos) const;
 			Vec3 LiftNormal(uint32_t a_tri, const Vec3& a_pos) const;
+			/** @brief The point count every strand gets: enough for all but the longest. 0 if no card guide grows hair. */
+			uint32_t PointCount() const;
+			/** @brief Strands grown round card guides as clumps: tied hair (a tail, a tuft), and with area seeding every strand. */
 			void BuildStrands(const Scalp& a_scalp, Result& o_result);
+			/** @brief Hair rooted on the scalp: guides made from its card guides (MakeGuides), the hair grown from them as one field (Grower). */
+			void GrowFromGuides(const Scalp& a_scalp, Result& o_result);
 			void Shuffle(Result& o_result);
 			/** @brief Picks the simulated guide strands (a prefix of the shuffled list) and the guide each strand follows. */
 			void AssignGuides(Result& o_result) const;
@@ -3592,20 +3599,40 @@ namespace CardsToStrands
 			return out;
 		}
 
+		bool GrowsHair(const CardGuide& a_guide)
+		{
+			return a_guide.kind != GuideKind::Dropped && a_guide.kind != GuideKind::Continued && a_guide.kind != GuideKind::Gathered && a_guide.path.size() >= 2 &&
+			       a_guide.path.back().s >= Limits::kMinStrandLength;
+		}
+
+		uint32_t Generator::PointCount() const
+		{
+			std::vector<float> lengths;
+			for (const auto& guide : guides)
+				if (GrowsHair(guide))
+					lengths.push_back(guide.path.back().s * settings.lengthScale);
+			if (lengths.empty())
+				return 0;
+			const size_t p95 = std::min(lengths.size() * 95 / 100, lengths.size() - 1);
+			std::nth_element(lengths.begin(), lengths.begin() + p95, lengths.end());
+			return std::clamp(static_cast<uint32_t>(std::ceil(lengths[p95] / settings.segmentLength)) + 1, Limits::kMinPointsPerStrand, Limits::kMaxPointsPerStrand);
+		}
+
 		void Generator::BuildStrands(const Scalp& a_scalp, Result& o_result)
 		{
 			// Each kept card guide is one clump, as in HairCS's wrappers and in TressFX's or
 			// Unreal's guide-and-follower hair: rooted round the guide's scalp root, spread across
 			// its share of the card at `density` strands per unit of that width, then drawn
-			// towards the guide by `clumpStrength` towards the tip.
+			// towards the guide by `clumpStrength` towards the tip. Hair rooted on the scalp grows
+			// from guides instead (GrowFromGuides): here only tied hair, or everything with area seeding.
+			const bool area = o_result.stats.seedingUsed == Seeding::Area;
 			std::vector<uint32_t> kept;
 			for (uint32_t g = 0; g < guides.size(); ++g)
-				if (guides[g].kind != GuideKind::Dropped && guides[g].kind != GuideKind::Continued && guides[g].kind != GuideKind::Gathered && guides[g].path.size() >= 2 && guides[g].path.back().s >= Limits::kMinStrandLength)
+				if (GrowsHair(guides[g]) && (area || guides[g].kind == GuideKind::Tied))
 					kept.push_back(g);
-			if (kept.empty())
+			if (kept.empty() || o_result.pointsPerStrand == 0)
 				return;
 
-			const bool area = o_result.stats.seedingUsed == Seeding::Area;
 			const auto guideCount = static_cast<uint32_t>(guides.size());
 
 			// A frame along each kept guide: tangent, lift (the card normal facing away from the
@@ -3873,23 +3900,13 @@ namespace CardsToStrands
 				return found;
 			};
 
-			// One point count for the whole asset, enough for all but the longest strands.
-			std::vector<float> lengths;
-			for (uint32_t g : kept)
-				if (counts[g] > 0)
-					lengths.push_back(guides[g].path.back().s * settings.lengthScale);
-			if (lengths.empty())
-				return;
-			const size_t p95 = std::min(lengths.size() * 95 / 100, lengths.size() - 1);
-			std::nth_element(lengths.begin(), lengths.begin() + p95, lengths.end());
-			const uint32_t points = std::clamp(static_cast<uint32_t>(std::ceil(lengths[p95] / settings.segmentLength)) + 1, Limits::kMinPointsPerStrand, Limits::kMaxPointsPerStrand);
-			o_result.pointsPerStrand = points;
+			// One point count for the whole asset (PointCount).
+			const uint32_t points = o_result.pointsPerStrand;
 			o_result.points.reserve(static_cast<size_t>(strandTotal) * points);
 			o_result.strands.reserve(strandTotal);
 
 			const float exponent = 0.35f + 0.65f * (1.0f - settings.clumpStrength);
 			std::vector<PointAttributes> attributes;
-			double lengthSum = 0.0;
 			for (uint32_t g : kept) {
 				if (counts[g] == 0)
 					continue;
@@ -4040,10 +4057,76 @@ namespace CardsToStrands
 					strand.cardGuide = g;
 					strand.scalpRooted = guides[g].kind != GuideKind::Free && !tied;
 					o_result.strands.push_back(strand);
-					lengthSum += length;
 				}
 			}
-			o_result.averageLength = o_result.strands.empty() ? 0.0f : static_cast<float>(lengthSum / static_cast<double>(o_result.strands.size()));
+		}
+
+		void Generator::GrowFromGuides(const Scalp& a_scalp, Result& o_result)
+		{
+			// The card guides growing from the scalp, with what their hair takes from the cards.
+			std::vector<Guide> cards;
+			for (uint32_t g = 0; g < guides.size(); ++g) {
+				const auto& guide = guides[g];
+				if (!GrowsHair(guide) || (guide.kind != GuideKind::Rooted && guide.kind != GuideKind::Merged && guide.kind != GuideKind::Bridged))
+					continue;
+				Guide card;
+				card.cardGuide = static_cast<int32_t>(g);
+				const float length = guide.path.back().s;
+				for (const auto& sample : guide.path) {
+					const PointAttributes a = Attributes(sample.tri, sample.position);
+					StrandPoint p;
+					p.position = sample.position;
+					p.normal = a.normal;
+					p.uv = a.uv;
+					p.bones = a.bones;
+					p.weights = a.weights;
+					p.t = sample.s / length;
+					card.points.push_back(p);
+				}
+				cards.push_back(std::move(card));
+			}
+			if (cards.empty() || o_result.pointsPerStrand == 0)
+				return;
+
+			// It grows over the fitted scalp, and keeps out of it only where the scalp was fitted (over
+			// the top of the head), not down the neck where hair hangs free. The scalp lies on the
+			// innermost hair, not the skull, so with no clearance: one would lift that hair.
+			const HeadShape surface{ a_scalp.centre, [&a_scalp](const Vec3& a_d) { return a_scalp.Radius(a_d); } };
+			const HeadShape collider{ a_scalp.centre, [&a_scalp](const Vec3& a_d) { return a_d.z < kCapMinZ ? 0.0f : a_scalp.Radius(a_d); } };
+			GroomSettings groomSettings = settings.groom;
+			groomSettings.seed = settings.seed;
+			groomSettings.clearance = 0.0f;
+			MakeGuides(cards, surface, groomSettings, o_result.groomGuides, o_result.partings, &collider);
+			o_result.stats.groomGuides = static_cast<uint32_t>(o_result.groomGuides.size());
+			o_result.stats.partings = static_cast<uint32_t>(o_result.partings.size());
+			if (o_result.groomGuides.empty())
+				return;
+
+			Groom groom;
+			groom.guides = o_result.groomGuides;
+			groom.partings = o_result.partings;
+			groom.settings = groomSettings;
+			if (settings.lengthScale != 1.0f)
+				groom.lengthMask = [scale = settings.lengthScale](const Vec3&) { return scale; };
+			// At most Limits::kMaxStrands with the tied hair: thinner, if need be.
+			const uint32_t budget = Limits::kMaxStrands - std::min(o_result.StrandCount(), Limits::kMaxStrands);
+			std::vector<StrandPoint> points;
+			std::vector<Strand> strands;
+			for (int attempt = 0; attempt < 4; ++attempt) {
+				points.clear();
+				strands.clear();
+				const Grower grower(groom, surface, o_result.pointsPerStrand, &collider);
+				grower.GrowAll(points, strands);
+				if (strands.size() <= budget)
+					break;
+				groom.settings.density *= 0.97f * static_cast<float>(budget) / static_cast<float>(strands.size());
+			}
+			const uint32_t keep = std::min(static_cast<uint32_t>(strands.size()), budget);
+			o_result.points.insert(o_result.points.end(), points.begin(), points.begin() + static_cast<ptrdiff_t>(keep) * o_result.pointsPerStrand);
+			o_result.strands.insert(o_result.strands.end(), strands.begin(), strands.begin() + keep);
+			for (uint32_t s = 0; s < keep; ++s)
+				if (strands[s].cardGuide < o_result.guides.size())
+					++o_result.guides[strands[s].cardGuide].strands;
 		}
 
 		void Generator::Shuffle(Result& o_result)
@@ -4080,13 +4163,24 @@ namespace CardsToStrands
 				const StrandPoint* p = &o_result.points[static_cast<size_t>(a_strand) * points];
 				return Vec3::Lerp(p[i].position, p[i + 1].position, x - i);
 			};
-			const auto cellOf = [](float a_value) { return static_cast<int32_t>(std::floor(a_value / kGuideSearchCell)); };
+			float cell = kGuideSearchCell;
+			const auto cellOf = [&](float a_value) { return static_cast<int32_t>(std::floor(a_value / cell)); };
 			std::unordered_map<uint64_t, std::vector<uint32_t>> grid;
-			for (uint32_t g = 0; g < guideCount; ++g) {
-				const Vec3& root = o_result.points[static_cast<size_t>(g) * points].position;
-				grid[CellKey(cellOf(root.x), cellOf(root.y), cellOf(root.z))].push_back(g);
+			const auto fill = [&] {
+				grid.clear();
+				for (uint32_t g = 0; g < guideCount; ++g) {
+					const Vec3& root = o_result.points[static_cast<size_t>(g) * points].position;
+					grid[CellKey(cellOf(root.x), cellOf(root.y), cellOf(root.z))].push_back(g);
+				}
+			};
+			fill();
+			// Hair grown from guides roots densely: smaller cells, as few guides a cell as card hair has.
+			if (const float perCell = static_cast<float>(guideCount) / static_cast<float>(std::max<size_t>(grid.size(), 1)); perCell > kGuidesPerCell) {
+				cell *= std::sqrt(kGuidesPerCell / perCell);
+				fill();
 			}
 
+			std::vector<std::pair<float, uint32_t>> candidates;
 			// A strand follows the nearby guide that runs most like it: closest at its root,
 			// middle and tip, each compared with the guide's point at the same distance from
 			// the root. Guides shorter than the strand lose on the tip, and guides of another
@@ -4108,19 +4202,29 @@ namespace CardsToStrands
 				float bestCost = FLT_MAX;
 				const int32_t cx = cellOf(probes[0].x), cy = cellOf(probes[0].y), cz = cellOf(probes[0].z);
 				for (int32_t ring = 1; ring <= kGuideSearchRings && bestCost == FLT_MAX; ring *= 2) {
+					candidates.clear();
 					for (int32_t dz = -ring; dz <= ring; ++dz) {
 						for (int32_t dy = -ring; dy <= ring; ++dy) {
 							for (int32_t dx = -ring; dx <= ring; ++dx) {
 								const auto it = grid.find(CellKey(cx + dx, cy + dy, cz + dz));
 								if (it == grid.end())
 									continue;
-								for (uint32_t g : it->second) {
-									if (const float c = cost(g); c < bestCost) {
-										bestCost = c;
-										best = g;
-									}
-								}
+								for (uint32_t g : it->second)
+									candidates.emplace_back((o_result.points[static_cast<size_t>(g) * points].position - probes[0]).LengthSquared(), g);
 							}
+						}
+					}
+					// Dense hair (hair grown from guides) has many guides a cell: only those nearest at the root.
+					// (Distance, index) is a total order: the same ones in the same order on any library.
+					if (candidates.size() > kGuideCandidates) {
+						std::nth_element(candidates.begin(), candidates.begin() + kGuideCandidates, candidates.end());
+						candidates.resize(kGuideCandidates);
+						std::sort(candidates.begin(), candidates.end());
+					}
+					for (const auto& [unused, g] : candidates) {
+						if (const float c = cost(g); c < bestCost) {
+							bestCost = c;
+							best = g;
 						}
 					}
 				}
@@ -4258,7 +4362,14 @@ namespace CardsToStrands
 					out.path.push_back(sample.position);
 			}
 
+			o_result.pointsPerStrand = PointCount();
 			BuildStrands(o_result.scalp, o_result);
+			if (mode != Seeding::Area)
+				GrowFromGuides(o_result.scalp, o_result);
+			double lengthSum = 0.0;
+			for (const auto& strand : o_result.strands)
+				lengthSum += strand.length;
+			o_result.averageLength = o_result.strands.empty() ? 0.0f : static_cast<float>(lengthSum / static_cast<double>(o_result.strands.size()));
 			BuildCards(o_result);
 			o_result.chains = chains;
 			o_result.ties = ties;

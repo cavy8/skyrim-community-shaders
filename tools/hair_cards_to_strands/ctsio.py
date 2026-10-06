@@ -10,7 +10,7 @@ CTSM (a hair-card mesh), little-endian:
     u32 width, u32 height, u8 alpha[w*h], u8 shade[w*h]             (coverage; 0x0 for none)
     u32 width, u32 height, u8 rg[w*h*2]                             (flow map; 0x0 for none)
 
-CTSR (the converted strands), version 2 (version 1 lacks the parts marked v2):
+CTSR (the converted strands), version 3 (version 1 lacks the parts marked v2, 2 those marked v3):
     u32 magic "CTSR", u32 version, u32 pointsPerStrand, u32 strandCount, u32 guideCount
     per point: f32[3] position, f32[3] normal, f32[2] uv, f32 t, u16[4] bones, f32[4] weights
     per strand: f32 length, f32 random, u32 guide, f32 clumpRandom, u32 cardGuide, u32 scalpRooted
@@ -28,6 +28,9 @@ CTSR (the converted strands), version 2 (version 1 lacks the parts marked v2):
     v2: u32 chainBoneBase, u32 chainBoneCount
     v2: u32 cardVertexCount; per vertex: f32[3] position, normal, tangent, bitangent, f32[2] uv,
         u16[4] bones, f32[4] weights, u32 source; u32 cardIndexCount, u32 indices[]
+    v3: u32 groomGuideCount; per guide: i32 cardGuide, u32 pointCount, f32[3] points[pointCount]
+    v3: u32 partingCount; per parting line: u32 pointCount, f32[3] points[pointCount]
+    v3: per strand: u32 cell, u32 groomGuide (0xFFFFFFFF: not grown from guides)
 """
 
 GUIDE_KINDS = ("free", "rooted", "merged", "bridged", "continued", "dropped", "gathered", "tied")
@@ -80,7 +83,7 @@ def read_result(path):
     with open(path, "rb") as f:
         data = f.read()
     magic, version, points, strands, guides = struct.unpack_from("<5I", data, 0)
-    assert magic == 0x52535443 and version in (1, 2)
+    assert magic == 0x52535443 and version in (1, 2, 3)
     off = 20
     point_dtype = np.dtype([("position", "<f4", 3), ("normal", "<f4", 3), ("uv", "<f4", 2), ("t", "<f4"),
                             ("bones", "<u2", 4), ("weights", "<f4", 4)])
@@ -158,6 +161,28 @@ def read_result(path):
         indices = np.frombuffer(data, "<u4", count, off)
         off += indices.nbytes
         cards = {"vertices": vertices, "indices": indices}
+    groom_guides, partings, cells, groom_guide_of = [], [], None, None
+    if version >= 3:
+        count, = struct.unpack_from("<I", data, off)
+        off += 4
+        for _ in range(count):
+            card, n = struct.unpack_from("<iI", data, off)
+            off += 8
+            path = np.frombuffer(data, "<f4", n * 3, off).reshape(n, 3)
+            off += path.nbytes
+            groom_guides.append({"cardGuide": card, "points": path})
+        count, = struct.unpack_from("<I", data, off)
+        off += 4
+        for _ in range(count):
+            n, = struct.unpack_from("<I", data, off)
+            off += 4
+            line = np.frombuffer(data, "<f4", n * 3, off).reshape(n, 3)
+            off += line.nbytes
+            partings.append(line)
+        cells = np.frombuffer(data, "<u4", strands, off)
+        off += cells.nbytes
+        groom_guide_of = np.frombuffer(data, "<u4", strands, off)
+        off += groom_guide_of.nbytes
     return {
         "pointsPerStrand": points,
         "positions": pts["position"].reshape(strands, points, 3),
@@ -178,4 +203,8 @@ def read_result(path):
         "chainBoneBase": chain_bone_base,
         "chainBoneCount": chain_bone_count,
         "cards": cards,
+        "groomGuides": groom_guides,
+        "partings": partings,
+        "cells": cells,
+        "groomGuideOf": groom_guide_of,
     }

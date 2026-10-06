@@ -1,0 +1,1388 @@
+#include "CardsToStrands.h"
+
+#include <cfloat>
+#include <numeric>
+#include <unordered_map>
+#include <unordered_set>
+
+// Hair grown from guides as one field over a surface (Grower), and good guides made from card
+// guides (MakeGuides). See docs/development/hair-cards-to-strands.md, Grow strands.
+
+namespace CardsToStrands
+{
+	namespace
+	{
+		constexpr float kPi = 3.14159265358979f;
+		constexpr float kMinLength = 0.25f;  // Limits::kMinStrandLength
+
+		// Growing (Grower).
+		constexpr uint32_t kNeighbours = Grower::kMaxInfluences;      // guides a root takes its shape from
+		constexpr std::array<float, 3> kQueries{ 2.5f, 4.0f, 8.0f };  // looked for this near, then further until enough are found
+		constexpr float kInfluence = kQueries.back();                 // at most this near
+		constexpr float kAlikeShape = 0.3f;                           // guides parting by less than this share of their common length blend
+		constexpr float kChoiceSharpness = 2.0f;                      // between alternatives, a root takes one with odds of its weight to this power
+		constexpr float kRegionFade = 0.25f;                          // hair thins out over the last share of maxGuideDistance
+		constexpr float kTurnNear = 0.5f;                             // a guide carried to a root turns with the surface fully up to this far along it...
+		constexpr float kTurnFar = 2.5f;                              // ...and not at all from here on
+		constexpr float kUVJitter = 0.03f;                            // strands sample the texture up to this far either side of their guide's line
+		constexpr float kRootClearance = 1.0f;                        // the clearance grows to its full over this length from the root
+		constexpr uint32_t kCoarseCells = 64;                         // a side of a cube face, for finding the cells near a guide
+		constexpr float kMaxOblique = 2.0f;                           // a cell's area counts the surface's slant up to this
+		constexpr uint32_t kMaxPerSide = 16383;                       // cells a side: what a cell key holds
+		constexpr float kNormalStep = 0.03f;                          // radians, for the surface's normal
+		constexpr uint32_t kRootStream = 0x6A09E667u;
+		constexpr uint32_t kClumpStream = 0xBB67AE85u;
+		constexpr uint32_t kSubClumpStream = 0x3C6EF372u;
+		constexpr uint32_t kGuideStream = 0xA54FF53Au;
+
+		// Making guides (MakeGuides).
+		constexpr float kSampleStep = 0.5f;        // card hair is sampled this often along the stretch a card guide lies on the surface
+		constexpr float kOnSurface = 1.25f;        // a card guide lies on the surface this close above it (BindToScalp's kAttachHeight)
+		constexpr float kMaxStretch = 0.6f;        // and no further along than this share of its length (BuildStrands' kMaxRootAlong)
+		constexpr float kRootBlend = 2.0f;         // a sample eases from the surface onto its card guide over this length
+		constexpr uint32_t kSectors = 8;           // directions round a guide's root that must all hold cards' hair, for it to lie inside their edge
+		constexpr float kInsetShare = 0.75f;       // x maxGuideDistance: how far inside, where hair growing from it is still at full density
+		constexpr float kSectorReach = 1.5f;       // that hair may lie this much further out
+		constexpr uint32_t kSmoothing = 2;         // 1-2-1 passes over a made guide's points
+		constexpr float kPartingApart = 0.7f;      // neighbouring card hair whose roots run apart at least this squarely (cosine) has a parting between
+		constexpr float kPartingReach = 1.0f;      // x guideSpacing: parting points this near join one line
+		constexpr float kPartingLead = 1.0f;       // card hair's way at its root: from the root to this far along it
+		constexpr float kPartingFollow = 0.5f;     // parting points join only along the way the parting runs at both (cosine)
+		constexpr uint32_t kMinPartingPoints = 5;  // a parting line joins at least this many (half a spacing apart)
+		constexpr float kFragmentShare = 0.35f;    // card hair shorter than this share of longer card hair it runs along, near it, is a fragment of it (BuildStrands' kFragmentLength)
+		constexpr float kLayerGap = 0.5f;          // card hair lying this far over or under other hair running alike (along its cards' normal) is a layer of its own
+		constexpr float kOnHair = 0.5f;            // card hair this near other card hair all along lies on it: the same hair
+
+		uint32_t Mix(uint32_t a_x)
+		{
+			a_x ^= a_x >> 16;
+			a_x *= 0x7FEB352Du;
+			a_x ^= a_x >> 15;
+			a_x *= 0x846CA68Bu;
+			a_x ^= a_x >> 16;
+			return a_x;
+		}
+
+		float Hash01(uint32_t a_x) { return (Mix(a_x) >> 8) * (1.0f / 16777216.0f); }
+
+		/** Uniform numbers in [0, 1) for one thing (a cell, a guide) from its own key (as CardsToStrands.cpp's KeyedRandom). */
+		class KeyedRandom
+		{
+		public:
+			KeyedRandom(uint32_t a_stream, uint32_t a_key, uint32_t a_seed) :
+				state(Mix(Mix(a_key ^ Mix(a_stream * 0x9E3779B9u)) ^ a_seed)) {}
+			float operator()()
+			{
+				state = Mix(state + 0x9E3779B9u);
+				return (state >> 8) * (1.0f / 16777216.0f);
+			}
+
+		private:
+			uint32_t state;
+		};
+
+		float Smoothstep(float a_x)
+		{
+			a_x = std::clamp(a_x, 0.0f, 1.0f);
+			return a_x * a_x * (3.0f - 2.0f * a_x);
+		}
+
+		float SmoothBetween(float a_edge0, float a_edge1, float a_x)
+		{
+			if (a_edge1 <= a_edge0)
+				return a_x >= a_edge1 ? 1.0f : 0.0f;
+			return Smoothstep((a_x - a_edge0) / (a_edge1 - a_edge0));
+		}
+
+		Vec3 NormalizedOr(const Vec3& a_v, const Vec3& a_fallback)
+		{
+			const float l = a_v.Length();
+			return l > 1e-8f ? a_v / l : a_fallback;
+		}
+
+		Vec3 AnyPerpendicular(const Vec3& a_v)
+		{
+			const Vec3 other = std::abs(a_v.x) < 0.9f ? Vec3(1.0f, 0.0f, 0.0f) : Vec3(0.0f, 1.0f, 0.0f);
+			return a_v.Cross(other).Normalized();
+		}
+
+		/** Rodrigues' rotation of a_v about a unit axis. */
+		Vec3 Rotate(const Vec3& a_v, const Vec3& a_axis, float a_cos, float a_sin)
+		{
+			return a_v * a_cos + a_axis.Cross(a_v) * a_sin + a_axis * (a_axis.Dot(a_v) * (1.0f - a_cos));
+		}
+
+		/** A turn from one unit vector to another, as an axis and the angle's cosine and sine. */
+		struct Turn
+		{
+			Vec3 axis;
+			float cos = 1.0f;
+			float sin = 0.0f;
+			bool none = true;
+
+			Turn() = default;
+			Turn(const Vec3& a_from, const Vec3& a_to)
+			{
+				const Vec3 c = a_from.Cross(a_to);
+				const float s = c.Length();
+				if (s < 1e-7f)
+					return;
+				axis = c / s;
+				sin = s;
+				cos = std::clamp(a_from.Dot(a_to), -1.0f, 1.0f);
+				none = false;
+			}
+			Vec3 Apply(const Vec3& a_v) const { return none ? a_v : Rotate(a_v, axis, cos, sin); }
+		};
+
+		Vec3 Hash3(float a_n)
+		{
+			const auto f = [](float x) { return x - std::floor(x); };
+			return { f(std::sin(a_n) * 43758.5453f), f(std::sin(a_n + 1.31f) * 43758.5453f), f(std::sin(a_n + 2.77f) * 43758.5453f) };
+		}
+
+		/** Smooth value noise along a strand, in [-1, 1] (the game's frizz noise, as the Skyrim Hair Designer draws it). */
+		Vec3 Noise3(float a_x, float a_seed)
+		{
+			const float i = std::floor(a_x), f = a_x - i, u = f * f * (3.0f - 2.0f * f);
+			return Vec3::Lerp(Hash3(i + a_seed), Hash3(i + 1.0f + a_seed), u) * 2.0f - Vec3(1.0f);
+		}
+
+		/** Arclength from the first point to each point. */
+		void ArcLengths(const Vec3* a_points, size_t a_count, std::vector<float>& o_arc)
+		{
+			o_arc.resize(a_count);
+			if (a_count == 0)
+				return;
+			o_arc[0] = 0.0f;
+			for (size_t i = 1; i < a_count; ++i)
+				o_arc[i] = o_arc[i - 1] + (a_points[i] - a_points[i - 1]).Length();
+		}
+
+		/** Where along a polyline arclength a_s falls: the segment and the share of it. */
+		uint32_t Locate(const std::vector<float>& a_arc, float a_s, float& o_f)
+		{
+			const auto n = static_cast<uint32_t>(a_arc.size());
+			if (n < 2) {
+				o_f = 0.0f;
+				return 0;
+			}
+			const auto it = std::upper_bound(a_arc.begin(), a_arc.end(), a_s);
+			uint32_t i = it == a_arc.begin() ? 0u : static_cast<uint32_t>(it - a_arc.begin()) - 1u;
+			i = std::min(i, n - 2);
+			const float span = a_arc[i + 1] - a_arc[i];
+			o_f = span > 1e-8f ? std::clamp((a_s - a_arc[i]) / span, 0.0f, 1.0f) : 0.0f;
+			return i;
+		}
+
+		/** A curve's attributes (normal, uv, bones, weights) at arclength a_s; t left to the caller. */
+		StrandPoint FeatureAt(const std::vector<StrandPoint>& a_points, const std::vector<float>& a_arc, float a_s)
+		{
+			float f = 0.0f;
+			const uint32_t i = Locate(a_arc, a_s, f);
+			const StrandPoint& a = a_points[i];
+			const StrandPoint& b = a_points[std::min<size_t>(i + 1, a_points.size() - 1)];
+			StrandPoint out = f < 0.5f ? a : b;
+			out.position = Vec3::Lerp(a.position, b.position, f);
+			out.normal = NormalizedOr(Vec3::Lerp(a.normal, b.normal, f), out.normal);
+			out.uv = a.uv + (b.uv - a.uv) * f;
+			return out;
+		}
+
+		/** A point at arclength a_s along evenly spaced points (a_length long in all), clamped to its ends. */
+		Vec3 EvenAt(const Vec3* a_points, uint32_t a_count, float a_length, float a_s)
+		{
+			const float x = std::clamp(a_length > 1e-6f ? a_s / a_length : 0.0f, 0.0f, 1.0f) * static_cast<float>(a_count - 1);
+			const uint32_t i = std::min(static_cast<uint32_t>(x), a_count - 2);
+			return Vec3::Lerp(a_points[i], a_points[i + 1], x - static_cast<float>(i));
+		}
+
+		/**
+		 * Whether two shapes (offsets from their roots, evenly spaced) run alike: never further apart
+		 * than kAlikeShape of the length they share, nor one ending more than that share of the
+		 * longer before the other (a shorter layer over a longer one: blended, both would end between),
+		 * unless a_overCommon (the shape only).
+		 */
+		bool Alike(const Vec3* a_a, float a_lengthA, const Vec3* a_b, float a_lengthB, uint32_t a_count, bool a_overCommon = false)
+		{
+			if (!a_overCommon && std::abs(a_lengthA - a_lengthB) > kAlikeShape * std::max(a_lengthA, a_lengthB))
+				return false;
+			const float common = std::min(a_lengthA, a_lengthB);
+			const float limit = kAlikeShape * std::max(common, 1.0f);
+			for (const float f : { 0.15f, 0.4f, 0.7f, 1.0f })
+				if ((EvenAt(a_a, a_count, a_lengthA, f * common) - EvenAt(a_b, a_count, a_lengthB, f * common)).LengthSquared() > limit * limit)
+					return false;
+			return true;
+		}
+
+		// ---- The surface ----
+
+		float SurfaceRadius(const HeadShape& a_shape, const Vec3& a_direction)
+		{
+			return a_shape.surface ? a_shape.surface(a_direction) : 0.0f;
+		}
+
+		/** The surface's outward normal towards a unit direction from its centre, from the radii around it. */
+		Vec3 SurfaceNormal(const HeadShape& a_shape, const Vec3& a_direction, float a_radius)
+		{
+			const Vec3 t1 = AnyPerpendicular(a_direction), t2 = a_direction.Cross(t1);
+			const auto point = [&](const Vec3& a_d) {
+				const Vec3 d = a_d.Normalized();
+				const float r = SurfaceRadius(a_shape, d);
+				return d * (r > 0.0f ? r : a_radius);
+			};
+			Vec3 n = (point(a_direction + t1 * kNormalStep) - point(a_direction - t1 * kNormalStep)).Cross(point(a_direction + t2 * kNormalStep) - point(a_direction - t2 * kNormalStep));
+			n = NormalizedOr(n, a_direction);
+			return n.Dot(a_direction) < 0.0f ? -n : n;
+		}
+
+		/** Where a point lies over the surface: its direction from the centre, the surface's radius there (0 or less: none). */
+		float Under(const HeadShape& a_shape, const Vec3& a_point, Vec3& o_direction)
+		{
+			o_direction = NormalizedOr(a_point - a_shape.centre, Vec3(0.0f, 0.0f, 1.0f));
+			return SurfaceRadius(a_shape, o_direction);
+		}
+
+		/** Keeps a strand out of a surface, its root where it is: the Skyrim Hair Designer's KeepOutside. */
+		void KeepOutside(Vec3* io_points, uint32_t a_count, const HeadShape& a_shape, float a_clearance)
+		{
+			const auto inside = [&](const Vec3& a_p, float a_c, Vec3& o_out) {
+				const Vec3 d = a_p - a_shape.centre;
+				const float r = d.Length();
+				if (r < 1e-5f)
+					return false;
+				const Vec3 dir = d / r;
+				const float s = SurfaceRadius(a_shape, dir);
+				if (s <= 0.0f || r >= s + a_c)
+					return false;
+				o_out = a_shape.centre + dir * (s + a_c);
+				return true;
+			};
+			float along = 0.0f;
+			for (uint32_t j = 1; j < a_count; ++j) {
+				const float length = (io_points[j] - io_points[j - 1]).Length();
+				along += length;
+				const float clearance = a_clearance * Smoothstep(along / kRootClearance);
+				Vec3 out;
+				if (!inside(io_points[j], clearance, out))
+					continue;
+				// Turn the segment about the point before it, outwards, just far enough that its end
+				// lies outside; unless no turn reaches outside (the point before lies against the
+				// surface too), when the point is simply pushed out.
+				Vec3 target = out;
+				const Vec3 previous = io_points[j - 1];
+				const Vec3 segment = io_points[j] - previous;
+				const Vec3 outward = NormalizedOr(out - io_points[j], NormalizedOr(out - previous, Vec3(0.0f, 0.0f, 1.0f)));
+				const auto turned = [&](float a_turn) { return previous + NormalizedOr(segment + outward * (a_turn * length), outward) * length; };
+				Vec3 unused;
+				if (length > 1e-5f && !inside(turned(4.0f), clearance * 0.99f, unused)) {
+					float lo = 0.0f, hi = 4.0f;
+					for (int k = 0; k < 14; ++k) {
+						const float mid = 0.5f * (lo + hi);
+						(inside(turned(mid), clearance * 0.99f, unused) ? lo : hi) = mid;
+					}
+					target = turned(hi);
+				}
+				const Vec3 delta = target - io_points[j];
+				for (uint32_t k = j; k < a_count; ++k)
+					io_points[k] += delta;
+			}
+		}
+
+		// ---- Cells: the six faces of a cube round the centre, each an equal-angle grid ----
+
+		// Per face: the axis it faces, and its u and v axes.
+		constexpr std::array<std::array<Vec3, 3>, 6> kFaces{ { { Vec3{ 1, 0, 0 }, Vec3{ 0, 1, 0 }, Vec3{ 0, 0, 1 } },
+			{ Vec3{ -1, 0, 0 }, Vec3{ 0, -1, 0 }, Vec3{ 0, 0, 1 } }, { Vec3{ 0, 1, 0 }, Vec3{ -1, 0, 0 }, Vec3{ 0, 0, 1 } },
+			{ Vec3{ 0, -1, 0 }, Vec3{ 1, 0, 0 }, Vec3{ 0, 0, 1 } }, { Vec3{ 0, 0, 1 }, Vec3{ 1, 0, 0 }, Vec3{ 0, 1, 0 } },
+			{ Vec3{ 0, 0, -1 }, Vec3{ 1, 0, 0 }, Vec3{ 0, -1, 0 } } } };
+
+		/** A cell's number: its row (face x perSide + i) and its place j along the row. */
+		uint32_t CellKey(uint32_t a_row, uint32_t a_j) { return a_row << 14 | (a_j & 0x3FFFu); }
+
+		/** The direction through (a_u, a_v) cells across a face, and the solid angle a cell spans there. */
+		Vec3 CellDirection(uint32_t a_perSide, uint32_t a_face, float a_u, float a_v, float& o_solidAngle)
+		{
+			const float h = 2.0f / static_cast<float>(a_perSide);
+			const float a = std::tan((a_u * h - 1.0f) * 0.25f * kPi), b = std::tan((a_v * h - 1.0f) * 0.25f * kPi);
+			const auto& f = kFaces[a_face];
+			const float q = 1.0f + a * a + b * b;
+			o_solidAngle = 0.0625f * kPi * kPi * (1.0f + a * a) * (1.0f + b * b) / (q * std::sqrt(q)) * h * h;
+			return (f[0] + f[1] * a + f[2] * b).Normalized();
+		}
+
+		/** The face a direction falls on and where across it, in cells (0 to a_perSide). */
+		void CellAt(const Vec3& a_direction, uint32_t a_perSide, uint32_t& o_face, float& o_u, float& o_v)
+		{
+			float best = -FLT_MAX;
+			for (uint32_t f = 0; f < 6; ++f) {
+				if (const float d = a_direction.Dot(kFaces[f][0]); d > best) {
+					best = d;
+					o_face = f;
+				}
+			}
+			const auto& f = kFaces[o_face];
+			const float a = a_direction.Dot(f[1]) / best, b = a_direction.Dot(f[2]) / best;
+			const float h = 2.0f / static_cast<float>(a_perSide);
+			o_u = (std::atan(a) / (0.25f * kPi) + 1.0f) / h;
+			o_v = (std::atan(b) / (0.25f * kPi) + 1.0f) / h;
+		}
+
+		/** Cells a side for a_count roots a square unit at most over a surface reaching a_radius from its centre. */
+		uint32_t CellsPerSide(float a_count, float a_radius)
+		{
+			// A cell spans (pi / 2 / perSide)^2 steradians at most (a face's centre), times r^2 and
+			// the slant (up to kMaxOblique): at most one root a cell.
+			const float n = std::ceil(0.5f * kPi * a_radius * std::sqrt(kMaxOblique * std::max(a_count, 1e-4f)));
+			return static_cast<uint32_t>(std::clamp(n, 8.0f, static_cast<float>(kMaxPerSide)));
+		}
+
+		/** The random numbers a cell draws, in a fixed order. */
+		struct CellRandom
+		{
+			float u, v, accept, choice, length, random, flyaway, frizz, uvJitter;
+
+			CellRandom(uint32_t a_stream, uint32_t a_cell, uint32_t a_seed)
+			{
+				KeyedRandom draw(a_stream, a_cell, a_seed);
+				u = draw();
+				v = draw();
+				accept = draw();
+				choice = draw();
+				length = draw();
+				random = draw();
+				flyaway = draw();
+				frizz = draw() * 97.0f;
+				uvJitter = draw() * 2.0f - 1.0f;
+			}
+		};
+
+		/** A cell's root if its random numbers grow one at a_density (a square unit) times the mask there. */
+		bool CellRoot(const HeadShape& a_surface, uint32_t a_perSide, uint32_t a_stream, uint32_t a_seed, float a_density,
+			const std::function<float(const Vec3&)>* a_mask, uint32_t a_cell, Grower::Root& o_root)
+		{
+			const uint32_t row = a_cell >> 14, j = a_cell & 0x3FFFu;
+			const uint32_t face = row / a_perSide, i = row % a_perSide;
+			const CellRandom random(a_stream, a_cell, a_seed);
+			float solidAngle = 0.0f;
+			const Vec3 d = CellDirection(a_perSide, face, static_cast<float>(i) + random.u, static_cast<float>(j) + random.v, solidAngle);
+			const float r = SurfaceRadius(a_surface, d);
+			if (r <= 0.0f || random.accept >= a_density * solidAngle * r * r * kMaxOblique)
+				return false;
+			const Vec3 normal = SurfaceNormal(a_surface, d, r);
+			const float area = solidAngle * r * r / std::max(normal.Dot(d), 1.0f / kMaxOblique);
+			const Vec3 p = a_surface.centre + d * r;
+			const float expected = a_density * area * (a_mask && *a_mask ? std::clamp((*a_mask)(p), 0.0f, 1.0f) : 1.0f);
+			if (random.accept >= expected)
+				return false;
+			o_root.position = p;
+			o_root.normal = normal;
+			o_root.cell = a_cell;
+			o_root.keep = random.accept / expected;
+			return true;
+		}
+
+		/** The reach of a surface: its largest radius over a fixed set of directions. */
+		float Reach(const HeadShape& a_surface)
+		{
+			float reach = 0.0f;
+			for (int e = 0; e <= 16; ++e) {
+				const float elevation = (static_cast<float>(e) / 16.0f - 0.5f) * kPi;
+				for (int a = 0; a < 32; ++a) {
+					const float azimuth = static_cast<float>(a) / 32.0f * 2.0f * kPi;
+					reach = std::max(reach, SurfaceRadius(a_surface, Vec3(std::cos(elevation) * std::cos(azimuth), std::cos(elevation) * std::sin(azimuth), std::sin(elevation))));
+				}
+			}
+			return reach;
+		}
+
+		// ---- Parting lines ----
+
+		/** The partings near a root, as segments in its gnomonic plane (great circles are straight lines there). */
+		class PartingTest
+		{
+		public:
+			PartingTest(const std::vector<PartingLine>& a_partings, const Vec3& a_centre, const Vec3& a_root, float a_radius) :
+				centre(a_centre)
+			{
+				if (a_partings.empty())
+					return;
+				axis = NormalizedOr(a_root - a_centre, Vec3(0.0f, 0.0f, 1.0f));
+				e1 = AnyPerpendicular(axis);
+				e2 = axis.Cross(e1);
+				root = Project(a_root);
+				for (const auto& line : a_partings) {
+					for (size_t k = 0; k + 1 < line.points.size(); ++k) {
+						const Vec3& a = line.points[k];
+						const Vec3& b = line.points[k + 1];
+						const Vec3 mid = (a + b) * 0.5f;
+						if ((mid - a_root).Length() > 0.5f * (b - a).Length() + a_radius)
+							continue;
+						Vec2 pa, pb;
+						if (Project(a, pa) && Project(b, pb))
+							segments.push_back({ pa, pb });
+					}
+				}
+			}
+			bool Empty() const { return segments.empty(); }
+			/** @brief Whether a parting lies between the root and a point. */
+			bool Across(const Vec3& a_point) const
+			{
+				Vec2 p;
+				if (segments.empty() || !Project(a_point, p))
+					return false;
+				for (const auto& [a, b] : segments)
+					if (Cross(root, p, a, b))
+						return true;
+				return false;
+			}
+
+		private:
+			Vec2 Project(const Vec3& a_point) const
+			{
+				Vec2 p;
+				Project(a_point, p);
+				return p;
+			}
+			bool Project(const Vec3& a_point, Vec2& o_p) const
+			{
+				const Vec3 d = a_point - centre;
+				const float w = d.Dot(axis);
+				if (w <= 1e-4f)
+					return false;
+				o_p = { d.Dot(e1) / w, d.Dot(e2) / w };
+				return true;
+			}
+			static float Side(const Vec2& a_a, const Vec2& a_b, const Vec2& a_p) { return (a_b.x - a_a.x) * (a_p.y - a_a.y) - (a_b.y - a_a.y) * (a_p.x - a_a.x); }
+			static bool Cross(const Vec2& a_p, const Vec2& a_q, const Vec2& a_a, const Vec2& a_b)
+			{
+				const float d1 = Side(a_a, a_b, a_p), d2 = Side(a_a, a_b, a_q), d3 = Side(a_p, a_q, a_a), d4 = Side(a_p, a_q, a_b);
+				return ((d1 > 0.0f) != (d2 > 0.0f)) && ((d3 > 0.0f) != (d4 > 0.0f));
+			}
+
+			Vec3 centre, axis, e1, e2;
+			Vec2 root;
+			std::vector<std::pair<Vec2, Vec2>> segments;
+		};
+
+		/** Points in a hashed grid that grows, for MakeGuides. */
+		class GrowingGrid
+		{
+		public:
+			explicit GrowingGrid(float a_cell) :
+				cell(a_cell) {}
+			void Insert(const Vec3& a_p, uint32_t a_value) { cells[Key(Coord(a_p.x), Coord(a_p.y), Coord(a_p.z))].push_back({ a_p, a_value }); }
+			/** @brief Whether any point lies within a_radius of a_p. */
+			bool Any(const Vec3& a_p, float a_radius) const
+			{
+				bool found = false;
+				Query(a_p, a_radius, [&](const Vec3&, uint32_t, float) { found = true; });
+				return found;
+			}
+			template <class F>
+			void Query(const Vec3& a_p, float a_radius, F&& a_f) const
+			{
+				const int32_t r = static_cast<int32_t>(std::ceil(a_radius / cell));
+				const int32_t cx = Coord(a_p.x), cy = Coord(a_p.y), cz = Coord(a_p.z);
+				for (int32_t dz = -r; dz <= r; ++dz)
+					for (int32_t dy = -r; dy <= r; ++dy)
+						for (int32_t dx = -r; dx <= r; ++dx)
+							if (const auto it = cells.find(Key(cx + dx, cy + dy, cz + dz)); it != cells.end())
+								for (const auto& [p, value] : it->second)
+									if (const float d2 = (p - a_p).LengthSquared(); d2 <= a_radius * a_radius)
+										a_f(p, value, d2);
+			}
+
+		private:
+			int32_t Coord(float a_v) const { return static_cast<int32_t>(std::floor(a_v / cell)); }
+			static uint64_t Key(int32_t a_x, int32_t a_y, int32_t a_z)
+			{
+				return (static_cast<uint64_t>(a_x) & 0x1FFFFF) | ((static_cast<uint64_t>(a_y) & 0x1FFFFF) << 21) | ((static_cast<uint64_t>(a_z) & 0x1FFFFF) << 42);
+			}
+			float cell;
+			std::unordered_map<uint64_t, std::vector<std::pair<Vec3, uint32_t>>> cells;
+		};
+	}
+
+	// ---- Grower ----
+
+	void Grower::Grid::Build(const std::vector<Vec3>& a_points, float a_cell)
+	{
+		*this = {};
+		cell = std::max(a_cell, 0.05f);
+		if (a_points.empty())
+			return;
+		Vec3 lo(FLT_MAX), hi(-FLT_MAX);
+		for (const auto& p : a_points) {
+			lo = Vec3::Min(lo, p);
+			hi = Vec3::Max(hi, p);
+		}
+		// At most about a million cells, however spread out the points are.
+		const Vec3 extent = hi - lo;
+		while ((extent.x / cell + 1.0f) * (extent.y / cell + 1.0f) * (extent.z / cell + 1.0f) > 1.0e6f)
+			cell *= 2.0f;
+		origin = lo;
+		nx = static_cast<int32_t>(extent.x / cell) + 1;
+		ny = static_cast<int32_t>(extent.y / cell) + 1;
+		nz = static_cast<int32_t>(extent.z / cell) + 1;
+		const auto index = [&](const Vec3& a_p) {
+			const int32_t x = std::clamp(static_cast<int32_t>((a_p.x - origin.x) / cell), 0, nx - 1);
+			const int32_t y = std::clamp(static_cast<int32_t>((a_p.y - origin.y) / cell), 0, ny - 1);
+			const int32_t z = std::clamp(static_cast<int32_t>((a_p.z - origin.z) / cell), 0, nz - 1);
+			return static_cast<size_t>((z * ny + y) * nx + x);
+		};
+		start.assign(static_cast<size_t>(nx) * ny * nz + 1, 0);
+		for (const auto& p : a_points)
+			++start[index(p) + 1];
+		std::partial_sum(start.begin(), start.end(), start.begin());
+		items.resize(a_points.size());
+		std::vector<uint32_t> fill(start.begin(), start.end() - 1);
+		for (uint32_t i = 0; i < a_points.size(); ++i)
+			items[fill[index(a_points[i])]++] = i;
+	}
+
+	template <class F>
+	void Grower::Grid::Query(const Vec3& a_p, float a_radius, F&& a_f) const
+	{
+		if (items.empty())
+			return;
+		const auto range = [&](float a_v, float a_o, int32_t a_n, int32_t& o_lo, int32_t& o_hi) {
+			o_lo = std::max(static_cast<int32_t>(std::floor((a_v - a_radius - a_o) / cell)), 0);
+			o_hi = std::min(static_cast<int32_t>(std::floor((a_v + a_radius - a_o) / cell)), a_n - 1);
+		};
+		int32_t x0, x1, y0, y1, z0, z1;
+		range(a_p.x, origin.x, nx, x0, x1);
+		range(a_p.y, origin.y, ny, y0, y1);
+		range(a_p.z, origin.z, nz, z0, z1);
+		for (int32_t z = z0; z <= z1; ++z)
+			for (int32_t y = y0; y <= y1; ++y)
+				for (int32_t x = x0; x <= x1; ++x) {
+					const size_t c = static_cast<size_t>((z * ny + y) * nx + x);
+					for (uint32_t k = start[c]; k < start[c + 1]; ++k)
+						a_f(items[k]);
+				}
+	}
+
+	Grower::Grower(Groom a_groom, HeadShape a_surface, uint32_t a_pointsPerStrand, const HeadShape* a_collider) :
+		groom(std::move(a_groom)), surface(std::move(a_surface)), collider(a_collider ? *a_collider : surface),
+		points(std::clamp(a_pointsPerStrand, 2u, Limits::kMaxPointsPerStrand))
+	{
+		const GroomSettings& settings = groom.settings;
+		const float reach = Reach(surface);
+		if (reach <= 0.0f)
+			return;
+		perSide = CellsPerSide(settings.density, reach);
+		const float maxDistance = std::max(settings.maxGuideDistance, 0.05f);
+
+		// The guides, resampled evenly to the strands' point count.
+		guides.resize(groom.guides.size());
+		std::vector<Vec3> roots(groom.guides.size());
+		std::vector<float> arc;
+		std::vector<Vec3> path;
+		for (size_t g = 0; g < groom.guides.size(); ++g) {
+			const auto& in = groom.guides[g].points;
+			Prepared& out = guides[g];
+			roots[g] = in.empty() ? surface.centre : in.front().position;
+			if (in.size() < 2)
+				continue;
+			path.resize(in.size());
+			for (size_t k = 0; k < in.size(); ++k)
+				path[k] = in[k].position;
+			ArcLengths(path.data(), path.size(), arc);
+			Vec3 direction;
+			const float r = Under(surface, path[0], direction);
+			if (arc.back() < kMinLength || r <= 0.0f)
+				continue;
+			out.root = surface.centre + direction * r;
+			out.normal = SurfaceNormal(surface, direction, r);
+			out.length = arc.back();
+			out.offsets.resize(points);
+			out.features.resize(points);
+			for (uint32_t k = 0; k < points; ++k) {
+				const float s = out.length * static_cast<float>(k) / static_cast<float>(points - 1);
+				out.features[k] = FeatureAt(in, arc, s);
+				out.features[k].t = static_cast<float>(k) / static_cast<float>(points - 1);
+				// Carried with its root onto the surface.
+				out.offsets[k] = out.features[k].position - path[0];
+			}
+			out.offsets[0] = {};
+			out.valid = true;
+			roots[g] = out.root;
+		}
+		guideGrid.Build(roots, 1.25f);
+
+		// The coarse cells a guide's root is near enough to grow roots in.
+		nearGuide.assign(6 * kCoarseCells * kCoarseCells, 0);
+		const float coarse = 0.5f * kPi * reach / static_cast<float>(kCoarseCells) * 1.5f;  // over half a coarse cell's diagonal
+		for (uint32_t face = 0; face < 6; ++face) {
+			for (uint32_t i = 0; i < kCoarseCells; ++i) {
+				for (uint32_t j = 0; j < kCoarseCells; ++j) {
+					float solidAngle = 0.0f;
+					const Vec3 d = CellDirection(kCoarseCells, face, i + 0.5f, j + 0.5f, solidAngle);
+					const float r = SurfaceRadius(surface, d);
+					const Vec3 p = surface.centre + d * (r > 0.0f ? r : reach);
+					bool near = false;
+					guideGrid.Query(p, maxDistance + coarse, [&](uint32_t g) {
+						near = near || (guides[g].valid && (guides[g].root - p).Length() <= maxDistance + coarse);
+					});
+					nearGuide[(face * kCoarseCells + i) * kCoarseCells + j] = near ? 1 : 0;
+				}
+			}
+		}
+
+		// Clumps, then sub-clumps within them: centres scattered like roots, clumpSize apart, wherever
+		// hair grows, each shaped by the field.
+		const auto scatter = [&](float a_size, uint32_t a_stream, std::vector<Centre>& o_centres, Grid& o_grid, bool a_sub) {
+			const uint32_t side = CellsPerSide(1.0f / (a_size * a_size), reach);
+			std::vector<Vec3> at;
+			std::vector<Vec3> offsets(points);
+			for (uint32_t row = 0; row < 6 * side; ++row) {
+				for (uint32_t j = 0; j < side; ++j) {
+					Root root;
+					if (!CellRoot(surface, side, a_stream, settings.seed, 1.0f / (a_size * a_size), nullptr, CellKey(row, j), root))
+						continue;
+					Centre c;
+					c.root = root.position;
+					c.cell = root.cell;
+					c.points.resize(points);
+					const CellRandom random(a_stream, root.cell, settings.seed);
+					float nearest = 0.0f;
+					if (!Shape(root.position, root.normal, random.choice, c.points.data(), c.length, nearest, c.influence))
+						continue;
+					if (a_sub) {
+						// Gathered into its clump as any strand is.
+						for (uint32_t k = 0; k < points; ++k)
+							offsets[k] = c.points[k] - c.root;
+						if (const Centre* parent = NearestCentre(clumps, clumpGrid, c.root, 2.0f * settings.clumpSize, offsets.data(), c.length, Strand::kNone)) {
+							c.parent = parent->cell;
+							const float strength = std::clamp(settings.clumpStrength, 0.0f, 1.0f);
+							for (uint32_t k = 1; k < points; ++k) {
+								const float s = c.length * static_cast<float>(k) / static_cast<float>(points - 1);
+								const Vec3 centre = EvenAt(parent->points.data(), points, parent->length, s);
+								const float pull = strength * std::pow(std::clamp(s / std::max(parent->length, 1e-3f), 0.0f, 1.0f), std::max(settings.clumpProfile, 0.05f));
+								c.points[k] = centre + (c.points[k] - centre) * (1.0f - pull);
+							}
+						}
+					}
+					at.push_back(c.root);
+					o_centres.push_back(std::move(c));
+				}
+			}
+			o_grid.Build(at, a_size);
+		};
+		if (settings.clumpStrength > 0.0f && settings.clumpSize > 0.05f) {
+			scatter(settings.clumpSize, kClumpStream, clumps, clumpGrid, false);
+			if (settings.subClumpStrength > 0.0f && settings.subClumpSize > 0.05f)
+				scatter(settings.subClumpSize, kSubClumpStream, subClumps, subClumpGrid, true);
+		}
+	}
+
+	bool Grower::Shape(const Vec3& a_root, const Vec3& a_normal, float a_choice, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence) const
+	{
+		const float maxDistance = std::max(groom.settings.maxGuideDistance, 0.05f);
+		// The guides nearest the root, nearest first: (distance squared, guide); then those across a
+		// parting from it left out, testing only as many as needed.
+		std::array<std::pair<float, uint32_t>, 64> found;
+		size_t count = 0;
+		const auto query = [&](float a_radius) {
+			count = 0;
+			guideGrid.Query(a_root, a_radius, [&](uint32_t g) {
+				if (!guides[g].valid)
+					return;
+				const float d2 = (guides[g].root - a_root).LengthSquared();
+				if (d2 > a_radius * a_radius)
+					return;
+				if (count < found.size()) {
+					found[count++] = { d2, g };
+				} else {
+					// Keep the nearest: replace the farthest.
+					auto far = std::max_element(found.begin(), found.end());
+					if (d2 < far->first)
+						*far = { d2, g };
+				}
+			});
+		};
+		const PartingTest partings(groom.partings, surface.centre, a_root, kInfluence);
+		size_t keep = 0;
+		for (const float radius : kQueries) {
+			query(radius);
+			std::sort(found.begin(), found.begin() + count);
+			keep = 0;
+			for (size_t i = 0; i < count && keep <= kNeighbours; ++i)
+				if (partings.Empty() || !partings.Across(guides[found[i].second].root))
+					found[keep++] = found[i];
+			if (keep > kNeighbours)
+				break;
+		}
+		if (keep == 0)
+			return false;
+		o_nearest = std::sqrt(found[0].first);
+		if (o_nearest > maxDistance)
+			return false;
+
+		// Weights falling to nothing at the next guide out (Franke and Little's), so a guide's own
+		// root has its shape exactly and the field is smooth between guides.
+		const size_t n = std::min<size_t>(keep, kNeighbours);
+		const float h = keep > kNeighbours ? std::sqrt(found[kNeighbours].first) : std::sqrt(found[keep - 1].first) * 1.5f + 0.5f;
+		std::array<float, kNeighbours> weight{};
+		std::array<uint32_t, kNeighbours> cluster{};
+		std::array<float, kNeighbours> clusterWeight{};
+		std::array<uint32_t, kNeighbours> seedOf{};
+		uint32_t clusters = 0;
+		for (size_t i = 0; i < n; ++i) {
+			const float d = std::max(std::sqrt(found[i].first), 1e-3f);
+			const float w = std::max(h - d, 0.0f) / (h * d);
+			weight[i] = w * w + 1e-12f;
+			// Its group: the first whose heaviest guide (they come nearest first) runs alike.
+			const Prepared& g = guides[found[i].second];
+			uint32_t c = 0;
+			for (; c < clusters; ++c) {
+				const Prepared& seed = guides[found[seedOf[c]].second];
+				if (Alike(g.offsets.data(), g.length, seed.offsets.data(), seed.length, points))
+					break;
+			}
+			if (c == clusters)
+				seedOf[clusters++] = static_cast<uint32_t>(i);
+			cluster[i] = c;
+			clusterWeight[c] += weight[i];
+		}
+		// Unlike groups are alternatives: one of them, the heavier more often.
+		uint32_t chosen = 0;
+		if (clusters > 1) {
+			float total = 0.0f;
+			for (uint32_t c = 0; c < clusters; ++c)
+				total += std::pow(clusterWeight[c], kChoiceSharpness);
+			float pick = a_choice * total;
+			for (chosen = 0; chosen + 1 < clusters; ++chosen) {
+				pick -= std::pow(clusterWeight[chosen], kChoiceSharpness);
+				if (pick < 0.0f)
+					break;
+			}
+		}
+
+		// Its guides carried to the root, turned with the surface near it, and blended point by
+		// point at the same share of their length.
+		o_influence = {};
+		for (uint32_t k = 0; k < points; ++k)
+			o_points[k] = {};
+		float length = 0.0f, best = -1.0f;
+		for (size_t i = 0; i < n; ++i) {
+			if (cluster[i] != chosen)
+				continue;
+			const uint32_t gi = found[i].second;
+			const Prepared& g = guides[gi];
+			const float w = weight[i] / clusterWeight[chosen];
+			o_influence.guides[o_influence.count++] = gi;
+			if (w > best) {
+				best = w;
+				o_influence.main = gi;
+			}
+			length += w * g.length;
+			const Turn turn(g.normal, a_normal);
+			for (uint32_t k = 0; k < points; ++k) {
+				const float along = g.length * static_cast<float>(k) / static_cast<float>(points - 1);
+				const Vec3& o = g.offsets[k];
+				o_points[k] += Vec3::Lerp(turn.Apply(o), o, SmoothBetween(kTurnNear, kTurnFar, along)) * w;
+			}
+		}
+		// As long as they are on average, each segment the same length.
+		const float segment = length / static_cast<float>(points - 1);
+		Vec3 direction = a_normal;
+		Vec3 previous = o_points[0];
+		o_points[0] = a_root;
+		for (uint32_t k = 1; k < points; ++k) {
+			const Vec3 offset = o_points[k];
+			direction = NormalizedOr(offset - previous, direction);
+			previous = offset;
+			o_points[k] = o_points[k - 1] + direction * segment;
+		}
+		o_length = length;
+		return true;
+	}
+
+	const Grower::Centre* Grower::NearestCentre(const std::vector<Centre>& a_centres, const Grid& a_grid, const Vec3& a_root, float a_radius,
+		const Vec3* a_offsets, float a_length, uint32_t a_parent) const
+	{
+		if (a_centres.empty())
+			return nullptr;
+		std::array<std::pair<float, uint32_t>, 32> near;
+		size_t count = 0;
+		a_grid.Query(a_root, a_radius, [&](uint32_t c) {
+			const float d2 = (a_centres[c].root - a_root).LengthSquared();
+			if (d2 > a_radius * a_radius)
+				return;
+			if (count < near.size()) {
+				near[count++] = { d2, c };
+			} else if (auto far = std::max_element(near.begin(), near.end()); d2 < far->first) {
+				*far = { d2, c };
+			}
+		});
+		std::sort(near.begin(), near.begin() + count);
+		std::array<Vec3, Limits::kMaxPointsPerStrand> offsets;
+		for (size_t i = 0; i < count; ++i) {
+			const Centre& c = a_centres[near[i].second];
+			if (a_parent != Strand::kNone && c.parent != a_parent)
+				continue;
+			for (uint32_t k = 0; k < points; ++k)
+				offsets[k] = c.points[k] - c.root;
+			if (Alike(a_offsets, a_length, offsets.data(), c.length, points))
+				return &c;
+		}
+		return nullptr;
+	}
+
+	void Grower::Roots(uint32_t a_row, std::vector<Root>& o_roots) const
+	{
+		o_roots.clear();
+		if (a_row >= Rows())
+			return;
+		const uint32_t face = a_row / perSide, i = a_row % perSide;
+		const uint32_t coarseRow = (face * kCoarseCells + i * kCoarseCells / perSide) * kCoarseCells;
+		for (uint32_t j = 0; j < perSide; ++j) {
+			if (!nearGuide[coarseRow + j * kCoarseCells / perSide])
+				continue;
+			Root root;
+			if (CellRoot(surface, perSide, kRootStream, groom.settings.seed, groom.settings.density, &groom.densityMask, CellKey(a_row, j), root))
+				o_roots.push_back(root);
+		}
+	}
+
+	bool Grower::RootOf(uint32_t a_cell, Root& o_root) const
+	{
+		const uint32_t row = a_cell >> 14, j = a_cell & 0x3FFFu;
+		if (row >= Rows() || j >= perSide)
+			return false;
+		const uint32_t face = row / perSide, i = row % perSide;
+		if (!nearGuide[(face * kCoarseCells + i * kCoarseCells / perSide) * kCoarseCells + j * kCoarseCells / perSide])
+			return false;
+		return CellRoot(surface, perSide, kRootStream, groom.settings.seed, groom.settings.density, &groom.densityMask, a_cell, o_root);
+	}
+
+	bool Grower::Influences(const Root& a_root, Influence& o_influence) const
+	{
+		std::array<StrandPoint, Limits::kMaxPointsPerStrand> unusedPoints;
+		Strand unused;
+		return Grow(a_root, unusedPoints.data(), unused, &o_influence);
+	}
+
+	bool Grower::Grow(const Root& a_root, StrandPoint* o_points, Strand& o_strand, Influence* o_influence) const
+	{
+		const GroomSettings& settings = groom.settings;
+		const CellRandom random(kRootStream, a_root.cell, settings.seed);
+		std::array<Vec3, Limits::kMaxPointsPerStrand> base, own, offsets;
+		float length = 0.0f, nearest = 0.0f;
+		Influence influence;
+		if (!Shape(a_root.position, a_root.normal, random.choice, base.data(), length, nearest, influence))
+			return false;
+		// Only near a guide, thinning out over the last stretch.
+		const float maxDistance = std::max(settings.maxGuideDistance, 0.05f);
+		if (a_root.keep >= 1.0f - SmoothBetween((1.0f - kRegionFade) * maxDistance, maxDistance, nearest))
+			return false;
+
+		// Length: the mask, and a random share short, by trimming.
+		const float mask = groom.lengthMask ? std::clamp(groom.lengthMask(a_root.position), 0.0f, 2.0f) : 1.0f;
+		const float ownLength = std::max(kMinLength, length * mask * (1.0f - std::clamp(settings.lengthVariation, 0.0f, 1.0f) * random.length));
+		const uint32_t n = points;
+		for (uint32_t k = 0; k < n; ++k)
+			own[k] = EvenAt(base.data(), n, length, ownLength * static_cast<float>(k) / static_cast<float>(n - 1));
+		// Mask scales past the guides' length carry on straight.
+		if (ownLength > length) {
+			const Vec3 tip = base[n - 1], way = NormalizedOr(base[n - 1] - base[n - 2], a_root.normal);
+			for (uint32_t k = 0; k < n; ++k) {
+				const float s = ownLength * static_cast<float>(k) / static_cast<float>(n - 1);
+				if (s > length)
+					own[k] = tip + way * (s - length);
+			}
+		}
+
+		// Towards the nearest clump running alike, then within it towards its sub-clump.
+		const auto gather = [&](const Centre& a_c, float a_strength, float a_twist) {
+			for (uint32_t k = 1; k < n; ++k) {
+				const float s = ownLength * static_cast<float>(k) / static_cast<float>(n - 1);
+				const Vec3 centre = EvenAt(a_c.points.data(), n, a_c.length, s);
+				Vec3 offset = own[k] - centre;
+				if (a_twist != 0.0f) {
+					const Vec3 tangent = NormalizedOr(EvenAt(a_c.points.data(), n, a_c.length, s + 0.1f) - EvenAt(a_c.points.data(), n, a_c.length, s - 0.1f), a_root.normal);
+					const float angle = 2.0f * kPi * a_twist * s;
+					offset = Rotate(offset, tangent, std::cos(angle), std::sin(angle));
+				}
+				const float pull = a_strength * std::pow(std::clamp(s / std::max(a_c.length, 1e-3f), 0.0f, 1.0f), std::max(settings.clumpProfile, 0.05f));
+				own[k] = centre + offset * (1.0f - pull);
+			}
+		};
+		const Centre* clump = nullptr;
+		if (!clumps.empty()) {
+			for (uint32_t k = 0; k < n; ++k)
+				offsets[k] = own[k] - own[0];
+			clump = NearestCentre(clumps, clumpGrid, a_root.position, 2.0f * settings.clumpSize, offsets.data(), ownLength, Strand::kNone);
+			if (clump) {
+				influence.clump = clump->cell;
+				gather(*clump, std::clamp(settings.clumpStrength, 0.0f, 1.0f), settings.twist);
+				if (!subClumps.empty()) {
+					for (uint32_t k = 0; k < n; ++k)
+						offsets[k] = own[k] - own[0];
+					if (const Centre* sub = NearestCentre(subClumps, subClumpGrid, a_root.position, 2.0f * settings.subClumpSize, offsets.data(), ownLength, clump->cell)) {
+						influence.subClump = sub->cell;
+						gather(*sub, std::clamp(settings.subClumpStrength, 0.0f, 1.0f), 0.0f);
+					}
+				}
+			}
+		}
+
+		// Frizz and flyaways, in a frame carried along the strand.
+		const bool flyaway = random.flyaway < settings.flyaways;
+		const float frizzAmount = std::max(settings.frizz, 0.0f);
+		if (frizzAmount > 0.0f || flyaway) {
+			Vec3 tangent = NormalizedOr(own[1] - own[0], a_root.normal);
+			Vec3 normal = NormalizedOr(a_root.normal - tangent * a_root.normal.Dot(tangent), AnyPerpendicular(tangent));
+			std::array<Vec3, Limits::kMaxPointsPerStrand> moved;
+			moved[0] = own[0];
+			for (uint32_t k = 1; k < n; ++k) {
+				const Vec3 next = NormalizedOr(own[std::min(k + 1, n - 1)] - own[k - 1], tangent);
+				normal = Turn(tangent, next).Apply(normal);
+				tangent = next;
+				normal = NormalizedOr(normal - tangent * normal.Dot(tangent), AnyPerpendicular(tangent));
+				const Vec3 binormal = tangent.Cross(normal);
+				const float t = static_cast<float>(k) / static_cast<float>(n - 1);
+				const float s = ownLength * t;
+				const float frizz = frizzAmount * t * t + (flyaway ? 0.4f * t : 0.0f);
+				Vec3 offset;
+				if (frizz > 0.0f) {
+					const Vec3 noise = Noise3(s * 1.5f, random.frizz);
+					offset += (normal * noise.x + binormal * noise.y + tangent * (0.5f * noise.z)) * frizz;
+				}
+				if (flyaway)
+					offset += normal * (0.6f * t * t);
+				moved[k] = own[k] + offset;
+			}
+			std::copy_n(moved.begin(), n, own.begin());
+		}
+		if (settings.keepOutside)
+			KeepOutside(own.data(), n, collider, std::max(settings.clearance, 0.0f));
+
+		// What it takes from the guide it takes most after, at the same share of its length.
+		const Prepared& main = guides[influence.main];
+		const Turn turn(main.normal, a_root.normal);
+		float arc = 0.0f;
+		for (uint32_t k = 0; k < n; ++k) {
+			if (k > 0)
+				arc += (own[k] - own[k - 1]).Length();
+			const float t = static_cast<float>(k) / static_cast<float>(n - 1);
+			const StrandPoint& from = main.features[k];
+			StrandPoint& p = o_points[k];
+			p = from;
+			p.position = own[k];
+			p.t = t;
+			p.normal = NormalizedOr(Vec3::Lerp(turn.Apply(from.normal), from.normal, SmoothBetween(kTurnNear, kTurnFar, main.length * t)), from.normal);
+			// Across the guide's line in the texture, a little, so strands do not all read one line of it.
+			const Vec2 along = main.features[std::min(k + 1, n - 1)].uv - main.features[k > 0 && k + 1 >= n ? k - 1 : k].uv;
+			const float l = along.Length();
+			if (l > 1e-6f)
+				p.uv += Vec2(-along.y / l, along.x / l) * (random.uvJitter * kUVJitter);
+		}
+		o_strand = {};
+		o_strand.length = std::max(arc, kMinLength);
+		o_strand.random = random.random;
+		o_strand.clumpRandom = Hash01((clump ? clump->cell : a_root.cell) ^ settings.seed);
+		o_strand.cardGuide = groom.guides[influence.main].cardGuide >= 0 ? static_cast<uint32_t>(groom.guides[influence.main].cardGuide) : 0u;
+		o_strand.scalpRooted = true;
+		o_strand.cell = a_root.cell;
+		o_strand.groomGuide = influence.main;
+		if (o_influence)
+			*o_influence = influence;
+		return true;
+	}
+
+	void Grower::GrowRow(uint32_t a_row, std::vector<StrandPoint>& o_points, std::vector<Strand>& o_strands) const
+	{
+		std::vector<Root> roots;
+		Roots(a_row, roots);
+		std::array<StrandPoint, Limits::kMaxPointsPerStrand> strandPoints;
+		for (const Root& root : roots) {
+			Strand strand;
+			if (!Grow(root, strandPoints.data(), strand))
+				continue;
+			o_points.insert(o_points.end(), strandPoints.begin(), strandPoints.begin() + points);
+			o_strands.push_back(strand);
+		}
+	}
+
+	void Grower::GrowAll(std::vector<StrandPoint>& o_points, std::vector<Strand>& o_strands) const
+	{
+		for (uint32_t row = 0; row < Rows(); ++row)
+			GrowRow(row, o_points, o_strands);
+	}
+
+	bool Grower::ClumpInfluence(uint32_t a_cell, bool a_subClump, Influence& o_influence) const
+	{
+		const auto& centres = a_subClump ? subClumps : clumps;
+		// Scattered row by row, so in cell order.
+		const auto it = std::lower_bound(centres.begin(), centres.end(), a_cell, [](const Centre& a_c, uint32_t a_key) { return a_c.cell < a_key; });
+		if (it == centres.end() || it->cell != a_cell)
+			return false;
+		o_influence = it->influence;
+		return true;
+	}
+
+	// ---- MakeGuides ----
+
+	void MakeGuides(const std::vector<Guide>& a_cardGuides, const HeadShape& a_surface, const GroomSettings& a_settings, std::vector<Guide>& o_guides,
+		std::vector<PartingLine>& o_partings, const HeadShape* a_collider)
+	{
+		o_guides.clear();
+		o_partings.clear();
+		const HeadShape& collider = a_collider ? *a_collider : a_surface;
+		const uint32_t m = std::clamp(a_settings.guidePoints, 4u, Limits::kMaxPointsPerStrand);
+		const float spacing = std::max(a_settings.guideSpacing, 0.1f);
+		const float maxDistance = std::max(a_settings.maxGuideDistance, 0.05f);
+
+		// The cards' hair where it lies on the surface: every card guide's root, and again every
+		// kSampleStep along the stretch it lies on the surface (hair rooted under the card carries
+		// on as the card does), each shaped as the card guide from there.
+		struct Sample
+		{
+			Vec3 root, normal;
+			float length = 0.0f;
+			std::vector<StrandPoint> points;  // m, evenly spaced, the first on the surface
+			std::vector<Vec3> offsets;        // those points from the root
+			int32_t cardGuide = -1;
+		};
+		std::vector<Sample> samples;
+		std::vector<float> arc;
+		std::vector<Vec3> path;
+		for (const Guide& card : a_cardGuides) {
+			if (card.points.size() < 2)
+				continue;
+			path.resize(card.points.size());
+			for (size_t k = 0; k < path.size(); ++k)
+				path[k] = card.points[k].position;
+			ArcLengths(path.data(), path.size(), arc);
+			const float total = arc.back();
+			if (total < kMinLength)
+				continue;
+			float run = 0.0f;
+			for (size_t k = 0; k < path.size(); ++k) {
+				Vec3 d;
+				const float r = Under(a_surface, path[k], d);
+				if (r <= 0.0f || (path[k] - a_surface.centre).Length() - r > kOnSurface)
+					break;
+				run = arc[k];
+			}
+			run = std::min(run, kMaxStretch * total);
+			for (float start = 0.0f; start <= run + 1e-4f; start += kSampleStep) {
+				Sample sample;
+				sample.cardGuide = card.cardGuide;
+				const StrandPoint from = FeatureAt(card.points, arc, start);
+				Vec3 direction;
+				const float r = Under(a_surface, from.position, direction);
+				sample.length = total - start;
+				if (r <= 0.0f || sample.length < kMinLength)
+					break;
+				sample.root = a_surface.centre + direction * r;
+				sample.normal = SurfaceNormal(a_surface, direction, r);
+				// From the root on the surface under the card guide, easing onto it.
+				const Vec3 correction = sample.root - from.position;
+				const float blend = std::min(kRootBlend, 0.3f * sample.length);
+				sample.points.resize(m);
+				for (uint32_t k = 0; k < m; ++k) {
+					const float s = sample.length * static_cast<float>(k) / static_cast<float>(m - 1);
+					StrandPoint p = FeatureAt(card.points, arc, start + s);
+					p.position += correction * (1.0f - Smoothstep(blend > 1e-4f ? s / blend : 1.0f));
+					p.t = static_cast<float>(k) / static_cast<float>(m - 1);
+					sample.points[k] = p;
+				}
+				sample.points[0].position = sample.root;
+				sample.offsets.resize(m);
+				for (uint32_t k = 0; k < m; ++k)
+					sample.offsets[k] = sample.points[k].position - sample.root;
+				samples.push_back(std::move(sample));
+			}
+		}
+		if (samples.empty())
+			return;
+		GrowingGrid sampleGrid(1.0f);
+		for (uint32_t i = 0; i < samples.size(); ++i)
+			sampleGrid.Insert(samples[i].root, i);
+
+		// How far a sample's hair lies from another's: from points along it past its root (where it
+		// eases onto its card) to the nearest point of the other's, the most in all and the most
+		// over or under it (along the other's cards' normal). Hair rooted under a card further along
+		// it lies on the card's own hair; hair beside it lies across from it, not over it.
+		struct Gap
+		{
+			float distance = 0.0f;
+			float depth = 0.0f;
+		};
+		const auto gap = [&](const Sample& a_a, const Sample& a_b) {
+			Gap most;
+			for (const float f : { 0.5f, 0.75f, 1.0f }) {
+				const Vec3 q = a_b.points[std::min(static_cast<uint32_t>(std::lround(f * static_cast<float>(m - 1))), m - 1)].position;
+				float best = FLT_MAX;
+				Vec3 d, normal;
+				for (uint32_t k = 0; k + 1 < m; ++k) {
+					const Vec3 a = a_a.points[k].position, ab = a_a.points[k + 1].position - a;
+					const float l2 = ab.LengthSquared();
+					const float t = l2 > 1e-12f ? std::clamp((q - a).Dot(ab) / l2, 0.0f, 1.0f) : 0.0f;
+					const Vec3 e = q - (a + ab * t);
+					if (const float e2 = e.LengthSquared(); e2 < best) {
+						best = e2;
+						d = e;
+						normal = a_a.points[t < 0.5f ? k : k + 1].normal;
+					}
+				}
+				most.distance = std::max(most.distance, std::sqrt(best));
+				most.depth = std::max(most.depth, std::abs(d.Dot(normal)));
+			}
+			return most;
+		};
+		// The same hair, one guide standing for both: hair lying on the other's (rooted under a card,
+		// further along it: its shape from its root differs, the card turning sooner), or running
+		// alike and neither lying over the other (the next card along). A layer over or under
+		// other hair (an under-layer hanging inside the hair over it) runs alike and blends, but
+		// needs guides of its own for its hair to grow.
+		const auto same = [&](const Sample& a_a, const Sample& a_b) {
+			const Gap ab = gap(a_a, a_b), ba = gap(a_b, a_a);
+			if (ab.distance <= kOnHair || ba.distance <= kOnHair)
+				return true;
+			// Either way round: a sample further along a card lies on the hair of one nearer its
+			// root, not the other way (that one's root part lies under the card, off the other's hair).
+			return Alike(a_a.offsets.data(), a_a.length, a_b.offsets.data(), a_b.length, m) && std::min(ab.depth, ba.depth) <= kLayerGap;
+		};
+		// Whether the cards' hair running like a sample surrounds it: in every one of kSectors
+		// directions round it, some lies at least a_inset away (and not too far beyond). Hair
+		// running otherwise (another layer, the other side of a parting) has an edge of its own.
+		const auto surrounded = [&](const Sample& a_at, float a_inset) {
+			if (a_inset <= 0.0f)
+				return true;
+			const Vec3 e1 = AnyPerpendicular(a_at.normal), e2 = a_at.normal.Cross(e1);
+			uint32_t sectors = 0;
+			sampleGrid.Query(a_at.root, a_inset + kSectorReach, [&](const Vec3& a_p, uint32_t a_i, float a_d2) {
+				if (a_d2 < 0.64f * a_inset * a_inset)
+					return;
+				const Vec3 v = a_p - a_at.root;
+				const float angle = std::atan2(v.Dot(e2), v.Dot(e1));
+				const auto sector = std::min(static_cast<uint32_t>((angle + kPi) / (2.0f * kPi) * kSectors), kSectors - 1);
+				if (sectors & (1u << sector) || !same(a_at, samples[a_i]))
+					return;
+				sectors |= 1u << sector;
+			});
+			return sectors == (1u << kSectors) - 1;
+		};
+
+		// Guide roots, Poisson-disc sampled from the samples in an order of their own (keyed by where
+		// they lie), spaced apart from the guides of the same hair (each layer has guides of its own):
+		// first only where the cards' hair surrounds them far enough
+		// out that the hair grown from them is at full density to the cards' edge, so the hairline
+		// stays where the cards put it; then, where hair is still far from any guide running like
+		// it (a lock narrower than that, a tuft, a row of roots along a hairline), less far
+		// inside, then anywhere.
+		std::vector<uint32_t> order(samples.size());
+		std::iota(order.begin(), order.end(), 0u);
+		std::vector<uint32_t> keys(samples.size());
+		for (uint32_t i = 0; i < samples.size(); ++i) {
+			uint32_t key = 0x2545F491u;
+			for (int c = 0; c < 3; ++c)
+				key = Mix(key ^ static_cast<uint32_t>(static_cast<int32_t>(std::lround(samples[i].root[c] * 100.0f))));
+			keys[i] = Mix(key ^ a_settings.seed);
+		}
+		std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return keys[a] != keys[b] ? keys[a] < keys[b] : a < b; });
+		// No guide from a fragment of longer hair beside it (a piece traced between gaps in the
+		// texture, the end of a lock): a layer of its own, it would grow stubs.
+		std::erase_if(order, [&](uint32_t i) {
+			bool fragment = false;
+			sampleGrid.Query(samples[i].root, maxDistance, [&](const Vec3&, uint32_t j, float) {
+				fragment = fragment || (samples[i].length < kFragmentShare * samples[j].length &&
+										   Alike(samples[i].offsets.data(), samples[i].length, samples[j].offsets.data(), samples[j].length, m, true));
+			});
+			return fragment;
+		});
+		const float inset = kInsetShare * maxDistance;
+		const float covered = inset + 0.5f * spacing;
+		GrowingGrid guideGrid(spacing);
+		std::vector<uint32_t> chosen;
+		for (const float passInset : { inset, 0.5f * inset, 0.0f }) {
+			const bool first = passInset == inset;
+			for (uint32_t i : order) {
+				const Sample& s = samples[i];
+				bool near = false;
+				guideGrid.Query(s.root, first ? spacing : covered, [&](const Vec3&, uint32_t a_g, float) { near = near || same(s, samples[chosen[a_g]]); });
+				if (near || !surrounded(s, passInset))
+					continue;
+				guideGrid.Insert(s.root, static_cast<uint32_t>(chosen.size()));
+				chosen.push_back(i);
+			}
+		}
+
+		// Each guide is the cards' hair at its root (the field of the samples there is the sample
+		// itself), smoothed lightly and kept out of the surface.
+		std::vector<Vec3> smoothed(m);
+		for (uint32_t i : chosen) {
+			const Sample& s = samples[i];
+			Guide guide;
+			guide.cardGuide = s.cardGuide;
+			guide.points = s.points;
+			for (uint32_t pass = 0; pass < kSmoothing; ++pass) {
+				for (uint32_t k = 0; k < m; ++k)
+					smoothed[k] = guide.points[k].position;
+				for (uint32_t k = 1; k + 1 < m; ++k)
+					guide.points[k].position = (smoothed[k - 1] + smoothed[k] * 2.0f + smoothed[k + 1]) * 0.25f;
+			}
+			std::array<Vec3, Limits::kMaxPointsPerStrand> keep;
+			for (uint32_t k = 0; k < m; ++k)
+				keep[k] = guide.points[k].position;
+			if (a_settings.keepOutside)
+				KeepOutside(keep.data(), m, collider, std::max(a_settings.clearance, 0.0f));
+			for (uint32_t k = 0; k < m; ++k)
+				guide.points[k].position = keep[k];
+			o_guides.push_back(std::move(guide));
+		}
+
+		// Parting lines: between neighbouring card hair whose roots run apart (each away from the
+		// other, and against each other), through the points halfway between. Found from the card
+		// samples, which lie right at a parting on either side (the guides lie inside its edge),
+		// thinned to points half a spacing apart.
+		struct PartingPoint
+		{
+			Vec3 position;
+			Vec3 along;  // the way the parting runs there
+		};
+		std::vector<PartingPoint> parting;
+		std::vector<Vec3> lead(samples.size());
+		for (size_t i = 0; i < samples.size(); ++i) {
+			const Sample& sample = samples[i];
+			const Vec3 ahead = EvenAt(sample.offsets.data(), m, sample.length, std::min(kPartingLead, sample.length));
+			lead[i] = NormalizedOr(ahead - sample.normal * ahead.Dot(sample.normal), Vec3());
+		}
+		GrowingGrid partingGrid(0.5f * spacing);
+		for (uint32_t a : order) {
+			const Vec3 pa = samples[a].root;
+			sampleGrid.Query(pa, spacing, [&](const Vec3& a_pb, uint32_t b, float) {
+				if (b <= a || lead[a] == Vec3() || lead[b] == Vec3())
+					return;
+				const Vec3 normal = samples[a].normal;
+				Vec3 apart = pa - a_pb;
+				apart = NormalizedOr(apart - normal * apart.Dot(normal), Vec3());
+				if (lead[a].Dot(apart) < kPartingApart || lead[b].Dot(-apart) < kPartingApart || lead[a].Dot(lead[b]) > -kPartingApart)
+					return;
+				Vec3 d;
+				const float r = Under(a_surface, (pa + a_pb) * 0.5f, d);
+				if (r <= 0.0f)
+					return;
+				const Vec3 mid = a_surface.centre + d * r;
+				if (partingGrid.Any(mid, 0.5f * spacing))
+					return;
+				partingGrid.Insert(mid, static_cast<uint32_t>(parting.size()));
+				parting.push_back({ mid, NormalizedOr(normal.Cross(apart), AnyPerpendicular(normal)) });
+			});
+		}
+		if (parting.empty())
+			return;
+		const float join = kPartingReach * spacing;
+		// The way a parting runs at each of its points: the longer axis of the parting points round
+		// it, in the surface's plane (a pair's own is noisy: the hair either side lies at a slant).
+		for (auto& point : parting) {
+			const Vec3 normal = NormalizedOr(point.position - a_surface.centre, Vec3(0.0f, 0.0f, 1.0f));
+			const Vec3 e1 = NormalizedOr(point.along - normal * point.along.Dot(normal), AnyPerpendicular(normal)), e2 = normal.Cross(e1);
+			float xx = 0.0f, xy = 0.0f, yy = 0.0f;
+			uint32_t near = 0;
+			partingGrid.Query(point.position, join, [&](const Vec3& a_q, uint32_t, float) {
+				const Vec3 d = a_q - point.position;
+				const float x = d.Dot(e1), y = d.Dot(e2);
+				xx += x * x;
+				xy += x * y;
+				yy += y * y;
+				++near;
+			});
+			if (near < 3)
+				continue;
+			const float angle = 0.5f * std::atan2(2.0f * xy, xx - yy);
+			point.along = e1 * std::cos(angle) + e2 * std::sin(angle);
+		}
+
+		// Joined into lines: the shortest links between parting points no further apart than
+		// kPartingReach spacings (a minimum spanning forest), walked from end to end.
+		struct Link
+		{
+			float length;
+			uint32_t a, b;
+		};
+		std::vector<Link> links;
+		for (uint32_t i = 0; i < parting.size(); ++i)
+			partingGrid.Query(parting[i].position, join, [&](const Vec3&, uint32_t j, float a_d2) {
+				// Along the way the parting runs at both ends, not across it (a parting zigzags, and
+				// points either side of a bend would cross it).
+				const Vec3 way = NormalizedOr(parting[j].position - parting[i].position, Vec3());
+				if (j > i && std::abs(way.Dot(parting[i].along)) >= kPartingFollow && std::abs(way.Dot(parting[j].along)) >= kPartingFollow)
+					links.push_back({ std::sqrt(a_d2), i, j });
+			});
+		std::sort(links.begin(), links.end(), [](const Link& l, const Link& r) { return l.length != r.length ? l.length < r.length : (l.a != r.a ? l.a < r.a : l.b < r.b); });
+		std::vector<uint32_t> set(parting.size());
+		std::iota(set.begin(), set.end(), 0u);
+		const auto find = [&](uint32_t x) {
+			while (set[x] != x)
+				x = set[x] = set[set[x]];
+			return x;
+		};
+		std::vector<std::vector<uint32_t>> adjacent(parting.size());
+		for (const Link& l : links) {
+			const uint32_t ra = find(l.a), rb = find(l.b);
+			if (ra == rb)
+				continue;
+			set[ra] = rb;
+			adjacent[l.a].push_back(l.b);
+			adjacent[l.b].push_back(l.a);
+		}
+		const auto onSurface = [&](const Vec3& a_p) {
+			Vec3 d;
+			const float r = Under(a_surface, a_p, d);
+			return r > 0.0f ? a_surface.centre + d * r : a_p;
+		};
+		// A parting is a line: pieces of fewer points are noise (two locks running apart by chance).
+		std::vector<uint32_t> treeSize(parting.size(), 0);
+		for (uint32_t i = 0; i < parting.size(); ++i)
+			++treeSize[find(i)];
+		const auto emit = [&](std::vector<uint32_t> a_chain) {
+			if (treeSize[find(a_chain.front())] < kMinPartingPoints)
+				return;
+			PartingLine line;
+			// Reaching on past its ends by half a spacing, so it parts the hair round its last guides too.
+			const auto beyond = [&](uint32_t a_end, uint32_t a_inner) {
+				// Along the parting's way there, away from the line (the last link may zigzag).
+				const Vec3& along = parting[a_end].along;
+				const Vec3 way = along.Dot(parting[a_end].position - parting[a_inner].position) < 0.0f ? -along : along;
+				return onSurface(parting[a_end].position + way * (0.5f * spacing));
+			};
+			line.points.push_back(beyond(a_chain.front(), a_chain[1]));
+			for (uint32_t i : a_chain)
+				line.points.push_back(parting[i].position);
+			line.points.push_back(beyond(a_chain.back(), a_chain[a_chain.size() - 2]));
+			o_partings.push_back(std::move(line));
+		};
+		// From each end or branch, along each link out not yet walked, to the next end or branch. A
+		// forest has no loops, so that walks every link once.
+		std::unordered_set<uint64_t> walked;
+		const auto link = [](uint32_t a_a, uint32_t a_b) { return static_cast<uint64_t>(std::min(a_a, a_b)) << 32 | std::max(a_a, a_b); };
+		for (uint32_t start = 0; start < parting.size(); ++start) {
+			if (adjacent[start].size() == 2)
+				continue;
+			if (adjacent[start].empty())
+				continue;
+			for (uint32_t next : adjacent[start]) {
+				if (!walked.insert(link(start, next)).second)
+					continue;
+				std::vector<uint32_t> chain{ start };
+				uint32_t previous = start, at = next;
+				while (true) {
+					chain.push_back(at);
+					if (adjacent[at].size() != 2)
+						break;
+					const uint32_t following = adjacent[at][0] == previous ? adjacent[at][1] : adjacent[at][0];
+					walked.insert(link(at, following));
+					previous = at;
+					at = following;
+				}
+				emit(std::move(chain));
+			}
+		}
+	}
+}
