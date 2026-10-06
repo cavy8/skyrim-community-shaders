@@ -1298,19 +1298,24 @@ namespace CardsToStrands
 				const Vec3 q = a_b.points[std::min(static_cast<uint32_t>(std::lround(f * static_cast<float>(m - 1))), m - 1)].position;
 				float best = FLT_MAX;
 				Vec3 d, normal;
+				bool beside = false;  // nearest along it, not before its root or past its tip
 				for (uint32_t k = 0; k + 1 < m; ++k) {
 					const Vec3 a = a_a.points[k].position, ab = a_a.points[k + 1].position - a;
 					const float l2 = ab.LengthSquared();
-					const float t = l2 > 1e-12f ? std::clamp((q - a).Dot(ab) / l2, 0.0f, 1.0f) : 0.0f;
+					const float along = l2 > 1e-12f ? (q - a).Dot(ab) / l2 : 0.0f;
+					const float t = std::clamp(along, 0.0f, 1.0f);
 					const Vec3 e = q - (a + ab * t);
 					if (const float e2 = e.LengthSquared(); e2 < best) {
 						best = e2;
 						d = e;
 						normal = a_a.points[t < 0.5f ? k : k + 1].normal;
+						beside = (k > 0 || along >= 0.0f) && (k + 2 < m || along <= 1.0f);
 					}
 				}
 				most.distance = std::max(most.distance, std::sqrt(best));
-				most.depth = std::max(most.depth, std::abs(d.Dot(normal)));
+				// Over or under it only beside it: hair beyond its root lies ahead of it, not over it.
+				if (beside)
+					most.depth = std::max(most.depth, std::abs(d.Dot(normal)));
 			}
 			return most;
 		};

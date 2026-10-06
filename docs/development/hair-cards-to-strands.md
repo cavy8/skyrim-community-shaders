@@ -192,8 +192,8 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
     - Guide roots are Poisson-disc sampled from the samples, in an order keyed by where they lie,
       spaced `guideSpacing` apart from guides of the same hair: hair lying on the other's (a
       sample further along the same card), or running alike (below) with neither lying more than
-      0.5 units over the other along its cards' normal, measured from 0.1 of the way along to
-      the tip. A layer over or under other hair (an under-layer hanging inside the hair over it,
+      0.5 units over the other along its cards' normal (beside it: not before its root or past
+      its tip), measured from 0.1 of the way along to the tip. A layer over or under other hair (an under-layer hanging inside the hair over it,
       a shorter layer, the top layer standing off the hair under it at a parting) gets guides of
       its own.
     - The outermost guides stay inside the cards' edge, so the hairline stays where the cards
@@ -578,12 +578,12 @@ outermost card's, the median of those; 1 is as high as the cards).
 
 | Hair | Strands (`0-15-0` → `0-16-0`) | Guides, partings | Head showing through | 95% within, units of a card | Lift over the top | Conversion, one thread |
 | --- | --- | --- | --- | --- | --- | --- |
-| vanilla remake 01 | 3,185 → 23,038 | 163, 9 | 5.9% → 2.0% | 0.31 → 0.42 | 1.07 → 0.86 | 45 → 709 ms |
-| vanilla remake 02 | 2,796 → 22,938 | 145, 5 | 8.2% → 1.9% | 0.28 → 0.44 | 1.02 → 0.88 | 46 → 674 ms |
-| vanilla remake 19 | 5,677 → 20,993 | 161, 23 | 12.1% → 6.6% | 0.33 → 0.41 | 1.09 → 0.95 | 76 → 787 ms |
-| vanilla remake 05 | 3,074 → 9,855 | 43, 0 | 83.7% → 65.2% | 0.40 → 0.83 | (no cap) | 36 → 227 ms |
-| Apachii 01 | 4,969 → 26,639 | 247, 5 | 3.2% → 1.5% | 0.28 → 0.48 | 1.08 → 0.96 | 131 → 923 ms |
-| Apachii 09 | 8,232 → 21,585 | 232, 6 | 2.5% → 4.1% | 0.27 → 0.53 | 1.02 → 0.86 | 545 → 1,561 ms |
+| vanilla remake 01 | 3,185 → 22,987 | 159, 9 | 5.9% → 1.9% | 0.31 → 0.42 | 1.07 → 0.86 | 45 → 701 ms |
+| vanilla remake 02 | 2,796 → 22,790 | 134, 5 | 8.2% → 1.6% | 0.28 → 0.45 | 1.02 → 0.89 | 46 → 676 ms |
+| vanilla remake 19 | 5,677 → 20,796 | 152, 23 | 12.1% → 6.4% | 0.33 → 0.41 | 1.09 → 0.95 | 76 → 789 ms |
+| vanilla remake 05 | 3,074 → 9,537 | 40, 0 | 83.7% → 65.0% | 0.40 → 0.83 | (no cap) | 36 → 224 ms |
+| Apachii 01 | 4,969 → 26,586 | 227, 5 | 3.2% → 1.6% | 0.28 → 0.48 | 1.08 → 0.98 | 131 → 915 ms |
+| Apachii 09 | 8,232 → 21,290 | 223, 6 | 2.5% → 4.2% | 0.27 → 0.52 | 1.02 → 0.86 | 545 → 1,541 ms |
 
 Roots now cover the scalp evenly where the cards' hair lies, with no stripes of bare scalp
 between the cards' runs, and each lock is no longer a flat ribbon. Grown from the guides alone
@@ -595,22 +595,22 @@ Blending guides from neighbouring cards lands between the cards, and their waves
 cancel; the guides themselves keep to the cards (95% of their points within 0.29 on vanilla 01),
 and neither closer guides nor sharper blending helped. Keeping to the cards halves the distance
 and brings back the lift, and with it the cards' locks and partings; the hair still lies a
-little lower over a parting than the cards (0.44 to 0.48 units off the scalp on vanilla 01's,
+little lower over a parting than the cards (0.44 to 0.47 units off the scalp on vanilla 01's,
 the cards 0.70 to 0.81, `0-15-0` 0.51 to 0.63). Guides 2 units apart do as well as closer ones
-(0.75 units apart: 509 on vanilla 01, the same distance and lift); 3 units apart fewer still,
+(0.75 units apart: 496 on vanilla 01, the same distance and lift); 3 units apart fewer still,
 but hair grows only within 2 units of a guide and the synthetic bob grows 16,472 strands
 against 18,624.
 Vanilla 05 keeps most of its cap as cards, so strands cover little of the head either way.
 Vanilla 19's crossing braids lay spurious partings. Of the time, keeping to the cards is about
-40% (vanilla 01: 693 ms, 393 without): making guides takes 30 ms on vanilla 01 and growing its 23,038 strands 482 ms on one
+40% (vanilla 01: 693 ms, 393 without): making guides takes 30 ms on vanilla 01 and growing its 22,987 strands 482 ms on one
 thread (21 us a strand; 27 on vanilla 19, 37 on Apachii 09), where growing from the guides alone
 took 7.5 to 16; `groom_check` grows 20,000 strands without cards in 0.13 s.
 
 `check.py` passes every case with its limits unchanged: roots 97.1-100% on the skull (the bob's
 97.1% the lowest, against a limit of 97%), none floating, stubs at most 2.2%, at most 0.5% of
 points inside the skull, fidelity (95% of points within) at most 0.53 units of a card against
-0.84 before, and coverage of the painted cards 0.90-1.00 against 0.89-1.00. Strand counts rise
-from 1,260-4,540 to 16,000-23,100 (the field's density is per square unit of scalp); the tied
+0.84 before, and coverage of the painted cards 0.91-1.00 against 0.89-1.00. Strand counts rise
+from 1,260-4,540 to 16,000-23,000 (the field's density is per square unit of scalp); the tied
 ponytail and area seeding are as before.
 
 The measurements below are of `0-15-0` and earlier.
@@ -747,7 +747,7 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   0.5-unit layer gap trade layers against partings, tuned on vanilla remake 01 and the synthetic
   styles. Partings are found from hair running apart at its roots; crossing braids (vanilla 19)
   lay spurious ones.
-- Big hair standing off the scalp (Apachii 09) shows more of the head than its clumps did (4.1%
+- Big hair standing off the scalp (Apachii 09) shows more of the head than its clumps did (4.2%
   against 2.5%; see Results).
 - Keeping to the cards draws the hair back towards sheets: `followCards` trades the cards' locks
   against hair that fills between them. Over a parting the hair lies a little lower than the
