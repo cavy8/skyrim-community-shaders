@@ -3854,6 +3854,13 @@ namespace CardsToStrands
 			}
 			for (uint32_t g = 0; g < guides.size(); ++g)
 				o_result.guides[g].strands = counts[g];
+			for (uint32_t g : kept) {
+				auto& out = o_result.guides[g];
+				out.width = extents[g];
+				out.lift.resize(frames[g].size());
+				for (size_t i = 0; i < frames[g].size(); ++i)
+					out.lift[i] = frames[g][i].lift;
+			}
 
 			// Roots may spread only over the scalp under rooted hair, so none crosses a hairline.
 			PointGrid<Vec3> scalpRoots(spacing);
@@ -4696,6 +4703,20 @@ namespace CardsToStrands
 			}
 			ResetGuide(g, targets.data());
 		}
+	}
+
+	bool StrandSimulator::SetRest(std::vector<Vec3> a_rest)
+	{
+		if (a_rest.size() != rest.size())
+			return false;
+		rest = std::move(a_rest);
+		for (uint32_t g = 0; g < GuideCount(); ++g) {
+			const Vec3* r = rest.data() + static_cast<size_t>(g) * pointsPerStrand;
+			lengths[g] = 0.0f;
+			for (uint32_t i = 1; i < pointsPerStrand; ++i)
+				lengths[g] += (r[i] - r[i - 1]).Length();
+		}
+		return true;
 	}
 
 	void StrandSimulator::ResetGuide(uint32_t a_guide, const Vec3* a_targets)

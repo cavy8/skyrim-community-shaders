@@ -341,6 +341,12 @@ namespace CardsToStrands
 		GuideKind kind = GuideKind::Free;
 		uint32_t strands = 0;  // strands grown round it
 		int32_t tie = -1;      // Tied: the tie it grows from (Result::ties)
+		// For a guide that grew strands, per path sample: how far its clump reaches across it, towards
+		// -across then +across (two per sample, units: its share of the card), and the way its hair
+		// lies (the card's normal facing away from the head, square to the path; across = tangent x
+		// lift). A tool growing hair from the guide again reads them.
+		std::vector<float> width;
+		std::vector<Vec3> lift;
 	};
 
 	/**
@@ -605,6 +611,11 @@ namespace CardsToStrands
 		 * (the head bone's skin-to-world transform).
 		 */
 		void Reset(std::vector<Vec3> a_rest, uint32_t a_pointsPerStrand, const Affine& a_head);
+		/**
+		 * @brief Changes the guides' rest shapes (as Reset takes them, the same counts) without
+		 * restarting them: a style edited while it hangs under the simulation. False if the counts differ.
+		 */
+		bool SetRest(std::vector<Vec3> a_rest);
 		/**
 		 * @brief Simulates one frame of guides [a_first, a_last): the head moved from a_headPrevious
 		 * (last frame) to a_head. A guide whose root moved further than the teleport distance

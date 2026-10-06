@@ -89,7 +89,11 @@ read in, as Skyrim's Lighting vertex shader builds it; only the cards kept as ca
 - `guides`: the card guides left after dropping repeats, as bound (root to tip, the root on
   the scalp), what became of each (`GuideKind`: rooted, merged, bridged, continued, dropped,
   or free with area seeding) and how many strands grew round it. A tool can show or edit
-  them.
+  them. For each that grew strands, per path sample: `width`, how far its clump reached across
+  the card towards -across and +across (its share of the card, as Building strands measures
+  it), and `lift`, the card's normal facing away from the head (across = tangent x lift), so a
+  tool can grow hair from the guide again as wide as the conversion did (the Skyrim Hair
+  Designer's guides).
 - `scalp`: the fitted scalp (centre, sphere radius, a radius per direction). `Height(p)`
   and `Project(p)` work against it.
 - `headBone`, `headCentre`, `headRadius`: the head collider.
@@ -426,7 +430,9 @@ interpolated (`SimClock` is `StrandRenderer::BeginFrame`'s clock), and the head 
 (`HeadShape`: the head's surface per direction from a centre, no point pushed shallower than its
 target lies). `Follow` draws a strand as `StrandSkin.cs.hlsl` does: its own target moved by its
 guide's drawn offset at the same distance from the root, spread by the tip separation, out of the
-head. `StrandMotion` holds a style's motion fields. Left out: the body's distance field, the
+head. `StrandMotion` holds a style's motion fields. `SetRest` changes the guides' rest shapes
+without restarting them, for a tool that lets guides hang under the simulation while they are
+styled. Left out: the body's distance field, the
 bone capsules, the cards' field, and skinning other than the head bone (the game's Guidance 0).
 
 `tools/hair_cards_to_strands/sim_check.cpp` replays the head poses and frame times the shader's
