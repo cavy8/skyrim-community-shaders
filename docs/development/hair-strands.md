@@ -272,13 +272,14 @@ the command-line converter's exactly. It has not been built with MSVC or run in 
 
 `0-16-0` (2026-10-06) grows hair on the scalp from guides as one field, as guide-based groomers
 do, in place of a clump round each card guide (which kept the cards' layout: roots in stripes,
-each lock a flat ribbon). Good guides are made from the card guides, 1.5 units apart over where
+each lock a flat ribbon). Good guides are made from the card guides, 2 units apart over where
 the cards' hair lies on the scalp and inside its edge, a set per layer, with parting lines where
 the hair either side runs apart. Roots are scattered evenly over the scalp, within 2 units of a
-guide, and each strand takes its shape from the guides nearest it; then clumping. Tied hair (a
-ponytail's tail, a braid's tuft) and area seeding grow as before. New style keys:
-`scalpDensity`, `guideSpacing`, `maxGuideDistance`, `subClumpSize`, `subClumpStrength`,
-`lengthVariation`; `clumpSize`, `clumpStrength` and `clumpTwist` now shape the field's clumps
+guide, and each strand takes its shape from the guides nearest it; then clumping, and the hair
+keeps to the cards: lifted into the volume they show and drawn onto the painted cards near it.
+Tied hair (a ponytail's tail, a braid's tuft) and area seeding grow as before. New style keys:
+`scalpDensity`, `guideSpacing`, `maxGuideDistance`, `fillVolume`, `followCards`, `subClumpSize`,
+`subClumpStrength`, `lengthVariation`; `clumpSize`, `clumpStrength` and `clumpTwist` now shape the field's clumps
 too, and `density`, `volume` and `layerJitter` apply to tied hair only. Every hair converted at
 run time (no `.skhair`) grows differently: about 20,000 strands at the default density, where
 it had 3,000 to 8,000. See [Hair cards to strands](hair-cards-to-strands.md) (Grow strands,
@@ -1011,7 +1012,8 @@ with no `match` applies to all hair.
     `curl`/`ringlet` → curly, `wave`/`wavy` → wavy, anything else → straight.
 -   Fields: generation (`seeding`, `flowAxis`, `density`, `segmentLength`, `lengthScale`,
     `volume`, `layerJitter`, `clumpStrength`, `clumpSize`, `clumpTwist`, `scalpDensity`,
-    `guideSpacing`, `maxGuideDistance`, `subClumpSize`, `subClumpStrength`, `lengthVariation`,
+    `guideSpacing`, `maxGuideDistance`, `fillVolume`, `followCards`, `subClumpSize`,
+    `subClumpStrength`, `lengthVariation`,
     `shortLength`, `coverageThreshold`, `seed`, `excludeUV`, `keepWoven`, `chainUV`; hair on the
     scalp grows from guides with `scalpDensity` strands a square unit, `density`, `volume` and
     `layerJitter` being for tied hair, see

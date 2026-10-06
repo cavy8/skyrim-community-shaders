@@ -169,6 +169,12 @@ namespace
 				g.frizz = number();
 			else if (key == "flyaways")
 				g.flyaways = number();
+			else if (key == "fillVolume")
+				g.fillVolume = number();
+			else if (key == "followCards")
+				g.followCards = number();
+			else if (key == "cardReach")
+				g.cardReach = number();
 			else if (key == "keepOutside")
 				g.keepOutside = a_value != "0";
 			else

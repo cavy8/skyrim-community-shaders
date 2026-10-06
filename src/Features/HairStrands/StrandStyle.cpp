@@ -103,6 +103,8 @@ namespace Strands
 		Hash(hash, scalpDensity);
 		Hash(hash, guideSpacing);
 		Hash(hash, maxGuideDistance);
+		Hash(hash, fillVolume);
+		Hash(hash, followCards);
 		Hash(hash, subClumpSize);
 		Hash(hash, subClumpStrength);
 		Hash(hash, lengthVariation);
@@ -142,6 +144,8 @@ namespace Strands
 		a_style.scalpDensity = std::clamp(a_style.scalpDensity, StyleLimits::kMinScalpDensity, StyleLimits::kMaxScalpDensity);
 		a_style.guideSpacing = std::clamp(a_style.guideSpacing, StyleLimits::kMinGuideSpacing, StyleLimits::kMaxGuideSpacing);
 		a_style.maxGuideDistance = std::clamp(a_style.maxGuideDistance, StyleLimits::kMinGuideDistance, StyleLimits::kMaxGuideDistance);
+		a_style.fillVolume = std::clamp(a_style.fillVolume, 0.0f, 1.0f);
+		a_style.followCards = std::clamp(a_style.followCards, 0.0f, 1.0f);
 		a_style.subClumpSize = std::clamp(a_style.subClumpSize, 0.1f, StyleLimits::kMaxClumpSize);
 		a_style.subClumpStrength = std::clamp(a_style.subClumpStrength, 0.0f, 1.0f);
 		a_style.lengthVariation = std::clamp(a_style.lengthVariation, 0.0f, 1.0f);
@@ -316,6 +320,8 @@ namespace Strands
 		o_json["scalpDensity"] = a_style.scalpDensity;
 		o_json["guideSpacing"] = a_style.guideSpacing;
 		o_json["maxGuideDistance"] = a_style.maxGuideDistance;
+		o_json["fillVolume"] = a_style.fillVolume;
+		o_json["followCards"] = a_style.followCards;
 		o_json["subClumpSize"] = a_style.subClumpSize;
 		o_json["subClumpStrength"] = a_style.subClumpStrength;
 		o_json["lengthVariation"] = a_style.lengthVariation;
@@ -388,6 +394,8 @@ namespace Strands
 		ReadFloat(a_json, "scalpDensity", style.scalpDensity);
 		ReadFloat(a_json, "guideSpacing", style.guideSpacing);
 		ReadFloat(a_json, "maxGuideDistance", style.maxGuideDistance);
+		ReadFloat(a_json, "fillVolume", style.fillVolume);
+		ReadFloat(a_json, "followCards", style.followCards);
 		ReadFloat(a_json, "subClumpSize", style.subClumpSize);
 		ReadFloat(a_json, "subClumpStrength", style.subClumpStrength);
 		ReadFloat(a_json, "lengthVariation", style.lengthVariation);

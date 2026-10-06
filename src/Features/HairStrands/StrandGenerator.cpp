@@ -74,6 +74,8 @@ namespace Strands
 			groom.density = a_style.scalpDensity;
 			groom.guideSpacing = a_style.guideSpacing;
 			groom.maxGuideDistance = a_style.maxGuideDistance;
+			groom.fillVolume = a_style.fillVolume;
+			groom.followCards = a_style.followCards;
 			groom.clumpSize = a_style.clumpSize;
 			groom.clumpStrength = a_style.clumpStrength;
 			groom.subClumpSize = a_style.subClumpSize;

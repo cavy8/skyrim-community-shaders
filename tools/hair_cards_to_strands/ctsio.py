@@ -79,6 +79,30 @@ def write_mesh(path, positions, uvs, indices, normals=None, bone_indices=None, b
             f.write(np.asarray(flow, np.uint8).tobytes())
 
 
+def read_mesh(path):
+    """A card mesh (.ctsm): positions, uvs, triangle indices (n x 3) and the coverage alpha (None if none)."""
+    data = open(path, "rb").read()
+    magic, version, n, index_count, bone_count, has_normals = struct.unpack_from("<6I", data, 0)
+    if magic != 0x4D535443:
+        raise ValueError(f"{path}: not a CTSM file")
+    o = 24
+    positions = np.frombuffer(data, "<f4", n * 3, o).reshape(n, 3)
+    o += n * 12
+    if has_normals:
+        o += n * 12
+    uvs = np.frombuffer(data, "<f4", n * 2, o).reshape(n, 2)
+    o += n * 8 + n * 8 + n * 16  # uvs, bone indices, bone weights
+    indices = np.frombuffer(data, "<u4", index_count, o).reshape(-1, 3)
+    o += index_count * 4
+    for _ in range(bone_count):
+        length, = struct.unpack_from("<I", data, o)
+        o += 4 + length + 12
+    w, h = struct.unpack_from("<2I", data, o)
+    o += 8
+    alpha = np.frombuffer(data, np.uint8, w * h, o).reshape(h, w) if w * h else None
+    return positions, uvs, indices, alpha
+
+
 def read_result(path):
     with open(path, "rb") as f:
         data = f.read()

@@ -455,10 +455,16 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 		tooltip(T(TKEY("style_scalp_density_tooltip"), "Strands per square unit of scalp. Hair on the scalp grows from guides made from the\ncards, rooted evenly wherever a guide is near; more strands cover the head better and\ncost more to draw and simulate (at most 40,000)."));
 		ImGui::SliderFloat(T(TKEY("style_guide_spacing"), "Guide Spacing"), &a_style.guideSpacing, L::kMinGuideSpacing, L::kMaxGuideSpacing, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
-		tooltip(T(TKEY("style_guide_spacing_tooltip"), "Units between the guides made from the cards. Each strand takes its shape from the\nguides nearest it: closer guides follow the cards more closely."));
+		tooltip(T(TKEY("style_guide_spacing_tooltip"), "Units between the guides made from the cards. Each strand takes its shape from the\nguides nearest it, then keeps to the cards (Fill Volume, Follow Cards), so a few\nguides do; closer guides give each lock and layer a guide of its own."));
 		ImGui::SliderFloat(T(TKEY("style_guide_distance"), "Reach from Guides"), &a_style.maxGuideDistance, L::kMinGuideDistance, L::kMaxGuideDistance, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
 		tooltip(T(TKEY("style_guide_distance_tooltip"), "Hair grows only this far, in units, from a guide's root, thinning out over the last\nquarter. Lower keeps the hairline tighter; higher fills gaps between the cards."));
+		ImGui::SliderFloat(T(TKEY("style_fill_volume"), "Fill Volume"), &a_style.fillVolume, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_fill_volume_tooltip"), "Hair near the scalp rises into the volume the cards show (up to the outermost card),\neach strand to a depth of its own: lift at a parting, the hair's thickness over the head.\n0 leaves it as the guides lie."));
+		ImGui::SliderFloat(T(TKEY("style_follow_cards"), "Follow Cards"), &a_style.followCards, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		generationEdited();
+		tooltip(T(TKEY("style_follow_cards_tooltip"), "How far strands are drawn onto the painted cards near them (within 2 units, less the\nfurther), so the hair keeps the cards' locks and shape. 0 leaves it as the guides lie."));
 		ImGui::SliderFloat(T(TKEY("style_length_variation"), "Length Variation"), &a_style.lengthVariation, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		generationEdited();
 		tooltip(T(TKEY("style_length_variation_tooltip"), "Strands end up to this share shorter than their guides, at random."));

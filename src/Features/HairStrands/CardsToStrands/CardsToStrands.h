@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -239,7 +240,7 @@ namespace CardsToStrands
 	struct GroomSettings
 	{
 		float density = 60.0f;          // strands per square unit of the surface
-		float guideSpacing = 1.5f;      // MakeGuides: guides' roots this far apart
+		float guideSpacing = 2.0f;      // MakeGuides: guides' roots this far apart
 		uint32_t guidePoints = 16;      // MakeGuides: points a guide
 		float maxGuideDistance = 2.0f;  // hair grows only this near a guide's root, thinning out over the last quarter
 		float clumpSize = 1.0f;         // units between the centres of the clumps strands gather into
@@ -251,6 +252,9 @@ namespace CardsToStrands
 		float lengthVariation = 0.15f;  // strands end up to this share short
 		float frizz = 0.0f;             // units of waviness at the tip
 		float flyaways = 0.0f;          // share of strands that stray
+		float fillVolume = 1.0f;        // 0 to 1: hair near the surface lifted into the cards' hair (Groom::cards), each strand to a depth of its own
+		float followCards = 1.0f;       // 0 to 1: how far each strand is drawn onto the painted cards near it
+		float cardReach = 2.0f;         // units: cards this near draw it
 		bool keepOutside = true;        // strands kept out of the surface (or the collider given)
 		float clearance = 0.15f;        // that far out
 		uint32_t seed = 1;
@@ -433,6 +437,39 @@ namespace CardsToStrands
 		int32_t cardGuide = -1;           // made by MakeGuides: the card guide (Result::guides) it took its shape from
 	};
 
+	/** Points in a grid of cells, for finding those near a point. */
+	struct CellGrid
+	{
+		Vec3 origin;
+		float cell = 1.0f;
+		int32_t nx = 0, ny = 0, nz = 0;
+		std::vector<uint32_t> start;  // per cell, into items; one more than the cells
+		std::vector<uint32_t> items;  // indices into the points built from
+		void Build(const std::vector<Vec3>& a_points, float a_cell);
+		/** @brief Calls a_f(index) for the points in the cells within a_radius of a_p (defined where used). */
+		template <class F>
+		void Query(const Vec3& a_p, float a_radius, F&& a_f) const;
+	};
+
+	/**
+	 * The hair the cards show, for hair grown from guides to keep to (GroomSettings::fillVolume,
+	 * followCards): points over the painted cards converted to strands, and how far the outermost
+	 * of them lies off the surface hair grows from, by direction. Made by MakeCardHair.
+	 */
+	struct CardHair
+	{
+		static constexpr uint32_t kLongitudes = 180;
+		static constexpr uint32_t kLatitudes = 90;
+
+		std::vector<Vec3> points;
+		CellGrid grid;               // of points
+		std::vector<uint8_t> rings;  // per cell of grid: how many cells out (any way) the nearest holding a point lies, up to 255
+		Vec3 centre;                 // the surface's
+		std::vector<float> volume;   // kLongitudes x kLatitudes: the outermost card's height off the surface there; below 0: none
+
+		bool Empty() const { return points.empty(); }
+	};
+
 	/** A parting: hair does not blend across it. A line over the surface, through its points. */
 	struct PartingLine
 	{
@@ -481,6 +518,9 @@ namespace CardsToStrands
 		std::vector<Guide> groomGuides;
 		std::vector<PartingLine> partings;
 		GroomSettings groom;
+		// The cards' hair it kept to (GroomSettings::fillVolume, followCards), over the fitted scalp;
+		// null if none grew. Its points rebuild it (MakeCardHair).
+		std::shared_ptr<const CardHair> cardHair;
 
 		// What each mesh triangle became. Strand points grown from a chain's end are skinned to its
 		// joints, so with chains the bone palette runs past the mesh's bones: bones chainBoneBase to
@@ -518,12 +558,22 @@ namespace CardsToStrands
 		std::function<float(const Vec3&)> surface;
 	};
 
+	/**
+	 * @brief Card hair from points over the painted cards (CardHairPoints, or Result::cardHair's),
+	 * over the surface hair grows from: the points' grid, and the outermost card's height off the
+	 * surface by direction (within 3 units of it).
+	 */
+	std::shared_ptr<const CardHair> MakeCardHair(std::vector<Vec3> a_points, const HeadShape& a_surface);
+
 	/** @brief What hair grows from: guides, how, where (the masks) and the partings it does not blend across. */
 	struct Groom
 	{
 		std::vector<Guide> guides;
 		std::vector<PartingLine> partings;
 		GroomSettings settings;
+		// The cards' hair it keeps to, null for none: the share of a strand's shape from guides made
+		// from cards (Guide::cardGuide set) is lifted into its volume and drawn onto it.
+		std::shared_ptr<const CardHair> cards;
 		// Per point of the surface: the share of the density that grows there (0 to 1), and a scale
 		// of the strands' length (0 to 2). Empty: 1.
 		std::function<float(const Vec3&)> densityMask;
@@ -631,20 +681,17 @@ namespace CardsToStrands
 			uint32_t parent = Strand::kNone;  // a sub-clump: the cell of the clump it lies in
 		};
 
-		struct Grid
-		{
-			Vec3 origin;
-			float cell = 1.0f;
-			int32_t nx = 0, ny = 0, nz = 0;
-			std::vector<uint32_t> start;  // per cell, into items; one more than the cells
-			std::vector<uint32_t> items;
-			void Build(const std::vector<Vec3>& a_points, float a_cell);
-			template <class F>
-			void Query(const Vec3& a_p, float a_radius, F&& a_f) const;
-		};
+		using Grid = CellGrid;
 
-		/** The field's shape at a root, evenly spaced; false if no guide is within the cutoff. o_nearest: the nearest guide's distance. */
-		bool Shape(const Vec3& a_root, const Vec3& a_normal, float a_choice, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence) const;
+		/**
+		 * The field's shape at a root, evenly spaced; false if no guide is within the cutoff.
+		 * o_nearest: the nearest guide's distance; o_fromCards: the share of the shape from guides
+		 * made from cards.
+		 */
+		bool Shape(const Vec3& a_root, const Vec3& a_normal, float a_choice, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence,
+			float* o_fromCards = nullptr) const;
+		/** A strand (n points, evenly spaced from its root) lifted into the cards' volume and drawn onto them, by a_share of the settings. */
+		void KeepToCards(Vec3* io_points, uint32_t a_count, float a_depth, float a_share) const;
 		/** The nearest centre running like a shape (offsets from its root), within a_parent if given. */
 		const Centre* NearestCentre(const std::vector<Centre>& a_centres, const Grid& a_grid, const Vec3& a_root, float a_radius, const Vec3* a_offsets, float a_length, uint32_t a_parent) const;
 

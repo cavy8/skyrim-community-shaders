@@ -140,6 +140,9 @@ namespace CardsToStrands
 		constexpr float kMaxBridgeHeight = 5.0f;  // a card guide left unattached this close to the scalp is joined to it directly
 		constexpr float kMinMergedTail = 0.5f;    // a continuing card guide shorter than this adds nothing
 
+		// Hair grown from guides keeping to the cards (GrowFromGuides).
+		constexpr float kCardHairStep = 0.25f;  // CardHairPoints: points this far apart over the painted cards
+
 		// Growing strands round card guides (BuildStrands).
 		constexpr float kMinGuideSpacing = 0.4f;  // card width per card guide: clumpSize, clamped
 		constexpr float kMaxGuideSpacing = 2.0f;
@@ -692,6 +695,8 @@ namespace CardsToStrands
 			void BuildStrands(const Scalp& a_scalp, Result& o_result);
 			/** @brief Hair rooted on the scalp: guides made from its card guides (MakeGuides), the hair grown from them as one field (Grower). */
 			void GrowFromGuides(const Scalp& a_scalp, Result& o_result);
+			/** @brief Points over the painted triangles converted to strands, about kCardHairStep apart (CardHair). */
+			std::vector<Vec3> CardHairPoints() const;
 			void Shuffle(Result& o_result);
 			/** @brief Picks the simulated guide strands (a prefix of the shuffled list) and the guide each strand follows. */
 			void AssignGuides(Result& o_result) const;
@@ -4107,6 +4112,8 @@ namespace CardsToStrands
 			groom.guides = o_result.groomGuides;
 			groom.partings = o_result.partings;
 			groom.settings = groomSettings;
+			o_result.cardHair = MakeCardHair(CardHairPoints(), surface);
+			groom.cards = o_result.cardHair;
 			if (settings.lengthScale != 1.0f)
 				groom.lengthMask = [scale = settings.lengthScale](const Vec3&) { return scale; };
 			// At most Limits::kMaxStrands with the tied hair: thinner, if need be.
@@ -4129,6 +4136,43 @@ namespace CardsToStrands
 			for (uint32_t s = 0; s < keep; ++s)
 				if (strands[s].cardGuide < o_result.guides.size())
 					++o_result.guides[strands[s].cardGuide].strands;
+		}
+
+		std::vector<Vec3> Generator::CardHairPoints() const
+		{
+			std::vector<Vec3> points;
+			for (uint32_t t = 0; t < tris.size(); ++t) {
+				if (!tris[t].valid || regionOf[t] != Region::Strands)
+					continue;
+				// A square grid of points over the triangle, kept where it is painted: along its longest
+				// edge, and across it towards the third corner, kCardHairStep apart.
+				std::array<Vec3, 3> p{ Position(tris[t].v[0]), Position(tris[t].v[1]), Position(tris[t].v[2]) };
+				uint32_t longest = 0;
+				for (uint32_t e = 1; e < 3; ++e)
+					if ((p[(e + 1) % 3] - p[e]).LengthSquared() > (p[(longest + 1) % 3] - p[longest]).LengthSquared())
+						longest = e;
+				const Vec3 a = p[longest], b = p[(longest + 1) % 3], c = p[(longest + 2) % 3];
+				const float length = (b - a).Length();
+				if (length < 1e-6f)
+					continue;
+				const Vec3 along = (b - a) / length;
+				const Vec3 toC = c - a;
+				const Vec3 acrossV = toC - along * toC.Dot(along);
+				const float height = acrossV.Length();
+				const Vec3 across = height > 1e-6f ? acrossV / height : Vec3();
+				const float cAlong = toC.Dot(along);
+				for (float h = 0.0f; h <= height + 1e-4f; h += kCardHairStep) {
+					// The triangle's span along the edge at this height.
+					const float share = height > 1e-6f ? std::min(h / height, 1.0f) : 0.0f;
+					const float from = cAlong * share, to = length + (cAlong - length) * share;
+					for (float u = from; u <= to + 1e-4f; u += kCardHairStep) {
+						const Vec3 q = a + along * u + across * h;
+						if (Covered(t, q))
+							points.push_back(q);
+					}
+				}
+			}
+			return points;
 		}
 
 		void Generator::Shuffle(Result& o_result)

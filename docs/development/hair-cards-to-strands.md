@@ -86,10 +86,11 @@ read in, as Skyrim's Lighting vertex shader builds it; only the cards kept as ca
 
 `Settings::groom` (`GroomSettings`) is how hair on the scalp grows from guides
 ([Grow strands from guides](#algorithm)): `density` (strands per square unit of scalp, 60),
-`guideSpacing` (1.5 units between made guides), `guidePoints` (16 a guide), `maxGuideDistance`
-(hair grows within 2 units of a guide's root), `clumpSize`, `clumpStrength` and `clumpProfile`,
-`subClumpSize` and `subClumpStrength`, `twist`, `lengthVariation`, `frizz`, `flyaways`,
-`keepOutside` and `clearance`. With it, `density`, `volume`, `layerJitter`, `clumpStrength`,
+`guideSpacing` (2 units between made guides), `guidePoints` (16 a guide), `maxGuideDistance`
+(hair grows within 2 units of a guide's root), `fillVolume` and `followCards` (0 to 1, both 1:
+how far the hair keeps to the cards, see Grow strands), `cardReach` (2 units), `clumpSize`,
+`clumpStrength` and `clumpProfile`, `subClumpSize` and `subClumpStrength`, `twist`,
+`lengthVariation`, `frizz`, `flyaways`, `keepOutside` and `clearance`. With it, `density`, `volume`, `layerJitter`, `clumpStrength`,
 `clumpTwist`, `tipVariation` and `fill` above are for tied hair (a ponytail's tail, a braid's
 tuft) and area seeding only; `clumpSize` still spaces the card guides traced. Convert grows
 with `seed` and no clearance (the fitted scalp lies on the innermost hair). The game leaves
@@ -115,9 +116,12 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
 - `groomGuides` and `partings`: the guides hair on the scalp grew from (`Guide`: points from
   root to tip carrying normal, uv, bones and weights; the card guide it came from) and the
   parting lines laid between them, and `groom`, the settings it grew with (the density lowered
-  if it would have grown more than 40,000 strands). A tool regrows the same hair from them with a
-  `Grower` over the fitted scalp; each strand grown from guides has its `cell` (stable whatever
-  the guides) and `groomGuide` (the guide it takes most after).
+  if it would have grown more than 40,000 strands), and `cardHair`, the cards' hair it kept to
+  (`CardHair`: points 0.25 apart over the painted triangles converted to strands, and how far
+  the outermost lies off the scalp by direction). A tool regrows the same hair from them with a
+  `Grower` over the fitted scalp (`Groom::cards` the card hair, or `MakeCardHair` of its points
+  over the same scalp); each strand grown from guides has its `cell` (stable whatever the
+  guides) and `groomGuide` (the guide it takes most after).
 - `scalp`: the fitted scalp (centre, sphere radius, a radius per direction). `Height(p)`
   and `Project(p)` work against it.
 - `headBone`, `headCentre`, `headRadius`: the head collider.
@@ -188,14 +192,18 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
     - Guide roots are Poisson-disc sampled from the samples, in an order keyed by where they lie,
       spaced `guideSpacing` apart from guides of the same hair: hair lying on the other's (a
       sample further along the same card), or running alike (below) with neither lying more than
-      0.5 units over the other along its cards' normal. A layer over or under other hair (an
-      under-layer hanging inside the hair over it, a shorter layer) gets guides of its own.
+      0.5 units over the other along its cards' normal, measured from 0.1 of the way along to
+      the tip. A layer over or under other hair (an under-layer hanging inside the hair over it,
+      a shorter layer, the top layer standing off the hair under it at a parting) gets guides of
+      its own.
     - The outermost guides stay inside the cards' edge, so the hairline stays where the cards
-      put it: the first pass takes only samples whose hair of the same kind surrounds them (in
-      each of 8 directions round them some lies 0.8 x 1.5 to 3 units away), 1.5 units being
-      where hair growing from a guide is still at full density. Then, where hair is still more
-      than 2.25 units from a guide of the same hair (a lock narrower than that, a row of roots
-      along a hairline), a pass at half the inset, then one anywhere.
+      put it: the first pass takes only samples that card hair surrounds (in each of 8
+      directions round them some lies 0.8 x 1.5 to 3 units away), 1.5 units being where hair
+      growing from a guide is still at full density. Any hair counts: across a parting, or
+      under another layer, the scalp is covered, so it is not the hair's edge (a guide there
+      carries the hair rising from the parting). Then, where hair is still more than 2.5 units
+      from a guide of the same hair (a lock narrower than that, a row of roots along a
+      hairline), a pass at half the inset, then one anywhere.
     - Each guide is the sample at its root (the field of the samples there is the sample
       itself), resampled to `guidePoints` points, smoothed lightly (two 1-2-1 passes) and kept
       out of the scalp.
@@ -216,9 +224,10 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
     - Shape: from its 8 nearest guides by root, on its side of every parting, weighted by Franke
       and Little's weights (falling to nothing at the 9th), so a guide's own root gets exactly the
       guide's shape and the field is smooth between guides. Guides whose shapes part by more than
-      0.3 of their common length (at 4 points along it), or whose lengths differ by more than 0.3
-      of the longer, do not blend: they are alternatives (either side of a parting, a layer and the
-      layer over it, a shorter layer), and a root takes one group of them, with odds of the
+      0.3 of their common length (at 4 points along it), whose lengths differ by more than 0.3
+      of the longer, or which lie more than 0.5 units apart over the first 0.45 of it (a layer
+      standing off the hair under it), do not blend: they are alternatives (either side of a
+      parting, a layer and the layer over it, a shorter layer), and a root takes one group of them, with odds of the
       group's weight squared, by its own random number. Each guide is carried to the root and
       turned with the surface near it (fully up to 0.5 units along, not at all past 2.5), blended
       point by point at the same share of the length, and each segment rescaled so the strand
@@ -229,6 +238,19 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       `clumpStrength` x (distance along / clump length)^`clumpProfile`, `twist` turning it round
       the clump. Sub-clumps, `subClumpSize` apart and gathered into their clump, gather the
       strands of that clump the same way by `subClumpStrength`.
+    - Keeping to the cards (`Groom::cards`, as far as the strand took after guides made from
+      cards: hair of guides drawn or edited by hand keeps their shape). Guides blended carry
+      their shape to a root, but the cards are sheets: hair between and beside them, and over
+      a parting, lies off them, and waves out of step cancel. So, each segment keeping its length:
+      - Volume (`fillVolume`): each point rises, over the first 0.6 units from the root, to a
+        height off the scalp of its own share of the outermost card's there (per 2-degree
+        direction, the most of it and those round it, cards up to 3 units off counting): the
+        share is a uniform random number of the strand's cell to the power 0.5, so more lie
+        near the outside. The hair fills the volume the cards show, standing off the scalp at
+        a parting and over the crown, rather than lying on the scalp where the guides do.
+      - Following (`followCards`): each point past the root is drawn towards the nearest
+        painted card point within `cardReach`, by `followCards` x (1 - distance / reach),
+        fully from 2 units along. The hair keeps the cards' locks and shape.
     - Frizz and flyaways (the Skyrim Hair Designer's), then kept out of the scalp where it was
       fitted (above 0.2 under its centre's horizon; not down the neck, where hair hangs free).
     - UVs, normals, bones and weights from the guide it takes most after, at the same share of
@@ -548,34 +570,48 @@ Apachii ones with theirs. Head showing through is `tools/hair_cards_to_strands/s
 of the scalp sphere where a root of either conversion lies within 2 units (the face and neck
 left out), the share no strand covers seen orthographically from eight directions round the
 head and eight more from 30 degrees above, strands drawn as 0.08-unit dots. It is not the earlier
-session's script the older table below used, so its numbers differ from that table's.
+session's script the older table below used, so its numbers differ from that table's. How
+closely the hair keeps to the cards is `tools/hair_cards_to_strands/fidelity.py`: the distance
+95% of strand points lie within of a painted card, and lift over the top of the head (per
+10-degree direction, the 95th percentile height of the hair off the scalp sphere against the
+outermost card's, the median of those; 1 is as high as the cards).
 
-| Hair | Strands (`0-15-0` → `0-16-0`) | Guides, partings | Head showing through | Conversion, one thread |
-| --- | --- | --- | --- | --- |
-| vanilla remake 01 | 3,185 → 23,029 | 146, 14 | 5.9% → 6.1% | 45 → 428 ms |
-| vanilla remake 02 | 2,796 → 22,544 | 131, 7 | 8.2% → 3.5% | 46 → 389 ms |
-| vanilla remake 19 | 5,677 → 20,803 | 136, 34 | 12.1% → 5.3% | 76 → 548 ms |
-| vanilla remake 05 | 3,074 → 10,036 | 39, 0 | 83.6% → 58.9% | 36 → 124 ms |
-| Apachii 01 | 4,969 → 25,647 | 217, 6 | 3.2% → 4.3% | 131 → 636 ms |
-| Apachii 09 | 8,232 → 21,731 | 203, 6 | 2.5% → 15.7% | 545 → 1,092 ms |
+| Hair | Strands (`0-15-0` → `0-16-0`) | Guides, partings | Head showing through | 95% within, units of a card | Lift over the top | Conversion, one thread |
+| --- | --- | --- | --- | --- | --- | --- |
+| vanilla remake 01 | 3,185 → 23,038 | 163, 9 | 5.9% → 2.0% | 0.31 → 0.42 | 1.07 → 0.86 | 45 → 709 ms |
+| vanilla remake 02 | 2,796 → 22,938 | 145, 5 | 8.2% → 1.9% | 0.28 → 0.44 | 1.02 → 0.88 | 46 → 674 ms |
+| vanilla remake 19 | 5,677 → 20,993 | 161, 23 | 12.1% → 6.6% | 0.33 → 0.41 | 1.09 → 0.95 | 76 → 787 ms |
+| vanilla remake 05 | 3,074 → 9,855 | 43, 0 | 83.7% → 65.2% | 0.40 → 0.83 | (no cap) | 36 → 227 ms |
+| Apachii 01 | 4,969 → 26,639 | 247, 5 | 3.2% → 1.5% | 0.28 → 0.48 | 1.08 → 0.96 | 131 → 923 ms |
+| Apachii 09 | 8,232 → 21,585 | 232, 6 | 2.5% → 4.1% | 0.27 → 0.53 | 1.02 → 0.86 | 545 → 1,561 ms |
 
 Roots now cover the scalp evenly where the cards' hair lies, with no stripes of bare scalp
-between the cards' runs, and each lock is no longer a flat ribbon. Vanilla 05 keeps most of its
-cap as cards, so strands cover little of the head either way. Apachii 09 (33,000 triangles of
-big hair, standing off the scalp in layers) shows more of the head from every direction (6 to
-22% a view, against 1 to 4%): its strands rise from the scalp to the hair they follow, where its
-clumps lay along the cards in sheets. Neither more strands (36,140 at density 100: 14.4%), a
-longer reach (3 units: 15.0%) nor no clumping (15.6%) closes it; it wants tuning on more big
-hair. Vanilla 19's crossing braids lay 34 partings, some of them spurious, and a few spots of
-bare scalp where a parting leaves a root's nearest guides on its other side. Of the time, making
-guides takes 56 ms on vanilla 01 and growing its 22,760 strands 200 ms (7.5 us a strand; 16 on
-vanilla 19, with more partings to test); `groom_check` grows 20,000 strands in 0.12 s.
+between the cards' runs, and each lock is no longer a flat ribbon. Grown from the guides alone
+(before keeping to the cards, as `fillVolume=0 followCards=0`), the hair was smoother than the
+cards and lay on the scalp: 95% of points within 0.70 to 1.07 units of a card, lift over the
+top 0.33 to 0.92 (0.33 on vanilla 01, whose top layer arches about a unit over its middle
+parting), and 15.7% of Apachii 09's head showing (its big hair stands off the scalp in layers).
+Blending guides from neighbouring cards lands between the cards, and their waves, out of step,
+cancel; the guides themselves keep to the cards (95% of their points within 0.29 on vanilla 01),
+and neither closer guides nor sharper blending helped. Keeping to the cards halves the distance
+and brings back the lift, and with it the cards' locks and partings; the hair still lies a
+little lower over a parting than the cards (0.44 to 0.48 units off the scalp on vanilla 01's,
+the cards 0.70 to 0.81, `0-15-0` 0.51 to 0.63). Guides 2 units apart do as well as closer ones
+(0.75 units apart: 509 on vanilla 01, the same distance and lift); 3 units apart fewer still,
+but hair grows only within 2 units of a guide and the synthetic bob grows 16,472 strands
+against 18,624.
+Vanilla 05 keeps most of its cap as cards, so strands cover little of the head either way.
+Vanilla 19's crossing braids lay spurious partings. Of the time, keeping to the cards is about
+40% (vanilla 01: 693 ms, 393 without): making guides takes 30 ms on vanilla 01 and growing its 23,038 strands 482 ms on one
+thread (21 us a strand; 27 on vanilla 19, 37 on Apachii 09), where growing from the guides alone
+took 7.5 to 16; `groom_check` grows 20,000 strands without cards in 0.13 s.
 
-`check.py` passes every case with its limits unchanged: roots 97.8-100% on the skull, none
-floating, stubs at most 1.9%, at most 0.5% of points inside the skull, fidelity (95% of points
-within) at most 0.82 units of a card against 0.84 before, and coverage of the painted cards
-0.90-1.00 against 0.89-1.00. Strand counts rise from 1,260-4,540 to 15,700-23,600 (the field's
-density is per square unit of scalp); the tied ponytail and area seeding are as before.
+`check.py` passes every case with its limits unchanged: roots 97.1-100% on the skull (the bob's
+97.1% the lowest, against a limit of 97%), none floating, stubs at most 2.2%, at most 0.5% of
+points inside the skull, fidelity (95% of points within) at most 0.53 units of a card against
+0.84 before, and coverage of the painted cards 0.90-1.00 against 0.89-1.00. Strand counts rise
+from 1,260-4,540 to 16,000-23,100 (the field's density is per square unit of scalp); the tied
+ponytail and area seeding are as before.
 
 The measurements below are of `0-15-0` and earlier.
 
@@ -670,7 +706,7 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   `g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands tools/hair_cards_to_strands/convert.cpp src/Features/HairStrands/CardsToStrands/CardsToStrands.cpp src/Features/HairStrands/CardsToStrands/Groom.cpp -o cards_to_strands`.
   Its results (`.ctsr`, version 3) carry the guides made, the partings, and each strand's cell
   and guide.
-- `ctsio.py`: writes meshes (`.ctsm`) and reads results (`.ctsr`); the formats are in its
+- `ctsio.py`: writes and reads meshes (`.ctsm`) and reads results (`.ctsr`); the formats are in its
   docstring.
 - `synth.py`: the synthetic hairstyles.
 - `chain_check.cpp`: checks `ChainSimulator` (see Chains in motion).
@@ -688,11 +724,18 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   when guides change; a strand at a guide's root is that guide; alike guides blend, and guides
   combed apart give one or the other, never between; a parting keeps the guides across it out;
   growth is deterministic and row by row gives what growing everything does; made guides lie a
-  spacing apart, inside the cards, with a parting between hair combed apart; 20,000 strands grow
-  in under 0.5 s on one thread. `groom_check mesh.ctsm` converts a mesh and times making its
+  spacing apart, inside the cards, with a parting between hair combed apart; with cards' hair 1
+  unit over the top, hair lying on the scalp under it rises into it (each strand to a depth of
+  its own, none past the outermost card) and is drawn towards it, its root and lengths kept, and
+  hair of guides not made from cards keeps its shape; 20,000 strands grow in under 0.5 s on one
+  thread. `groom_check mesh.ctsm` converts a mesh and times making its
   guides and regrowing its hair. Build as `sim_check.cpp`, with `Groom.cpp` too.
 - `showthrough.py`: how much of the head shows through conversions (`.ctsr`) compared over the
   same scalp (see Results).
+- `fidelity.py`: how closely conversions keep to the cards they came from (`fidelity.py
+  mesh.ctsm a.ctsr b.ctsr ...`): distance from the painted cards, the share of them reproduced,
+  and lift over the top of the head (see Results). For real meshes, which `check.py`'s
+  synthetic styles do not stand for.
 
 ## Limits
 
@@ -704,8 +747,13 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   0.5-unit layer gap trade layers against partings, tuned on vanilla remake 01 and the synthetic
   styles. Partings are found from hair running apart at its roots; crossing braids (vanilla 19)
   lay spurious ones.
-- Big hair standing off the scalp (Apachii 09) shows more of the head than its clumps did (see
-  Results).
+- Big hair standing off the scalp (Apachii 09) shows more of the head than its clumps did (4.1%
+  against 2.5%; see Results).
+- Keeping to the cards draws the hair back towards sheets: `followCards` trades the cards' locks
+  against hair that fills between them. Over a parting the hair lies a little lower than the
+  cards. It costs about 40% of a conversion's time (a nearest-card search per point). The volume
+  is the outermost card's height by direction from the scalp's centre, so hair under an
+  overhang (a fringe standing out over the brow) rises towards it too.
 - Making guides from the card guides needs them to be good: the regions chosen by hand, the
   attach points and the flow choices are still the way to fix a conversion.
 - The scalp is fitted to the innermost hair. Big-volume hair with no scalp cap and no cards
