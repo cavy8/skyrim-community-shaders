@@ -237,7 +237,7 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       grow again.
     - The pieces are public, so a tool can regrow part of the hair: `Grower::Roots` (a row's),
       `RootOf` (a cell's), `Grow` (one strand, with the guides and clump it took after),
-      `GrowRow`, `GrowAll`, `ClumpInfluence`.
+      `GrowRow`, `GrowAll`, and `Clumps` (the clump centres and what each took after).
 8. **Tied hair and area seeding** (`BuildStrands`) grow round their own card guides as before.
    Each bound guide is one clump: `density` strands per unit
    of its width (below; the width 80% of the way up its widths along the card), never fewer than

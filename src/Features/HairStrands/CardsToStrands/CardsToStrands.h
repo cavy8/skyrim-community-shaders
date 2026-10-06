@@ -554,10 +554,10 @@ namespace CardsToStrands
 
 		static constexpr uint32_t kMaxInfluences = 8;
 
-		/** What a strand took after. */
+		/** What a strand took after: changing any of these guides' shapes may change it. */
 		struct Influence
 		{
-			std::array<uint32_t, kMaxInfluences> guides{};  // the guides blended (Groom::guides)
+			std::array<uint32_t, kMaxInfluences> guides{};  // the guides it was shaped from (Groom::guides): its nearest, alternatives included
 			uint32_t count = 0;
 			uint32_t main = Strand::kNone;      // the one it takes most after
 			uint32_t clump = Strand::kNone;     // the cell of its clump's centre, kNone for none
@@ -592,8 +592,19 @@ namespace CardsToStrands
 		void GrowRow(uint32_t a_row, std::vector<StrandPoint>& o_points, std::vector<Strand>& o_strands) const;
 		/** @brief Every strand, row by row, on this thread. */
 		void GrowAll(std::vector<StrandPoint>& o_points, std::vector<Strand>& o_strands) const;
-		/** @brief The guides a clump's centre took after (its cell from Influence::clump or subClump); false if there is none. */
-		bool ClumpInfluence(uint32_t a_cell, bool a_subClump, Influence& o_influence) const;
+		/** A clump's (or sub-clump's) centre, for tools working out what a guide's edit changes. */
+		struct ClumpInfo
+		{
+			uint32_t cell = 0;  // Influence::clump or subClump
+			Vec3 root;
+			uint32_t parent = Strand::kNone;  // a sub-clump: the cell of the clump it gathers into
+			Influence influence;              // what its shape took after
+		};
+		/**
+		 * @brief The clump centres (a_subClump: the sub-clumps'), in cell order. A strand gathers
+		 * towards the nearest running like it within twice the clump size (sub-clump size) of its root.
+		 */
+		void Clumps(bool a_subClump, std::vector<ClumpInfo>& o_clumps) const;
 
 	private:
 		/** A guide made ready: resampled evenly to the strands' point count. */

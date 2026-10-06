@@ -763,6 +763,8 @@ namespace CardsToStrands
 		// Its guides carried to the root, turned with the surface near it, and blended point by
 		// point at the same share of their length.
 		o_influence = {};
+		for (size_t i = 0; i < n; ++i)
+			o_influence.guides[o_influence.count++] = found[i].second;
 		for (uint32_t k = 0; k < points; ++k)
 			o_points[k] = {};
 		float length = 0.0f, best = -1.0f;
@@ -772,7 +774,6 @@ namespace CardsToStrands
 			const uint32_t gi = found[i].second;
 			const Prepared& g = guides[gi];
 			const float w = weight[i] / clusterWeight[chosen];
-			o_influence.guides[o_influence.count++] = gi;
 			if (w > best) {
 				best = w;
 				o_influence.main = gi;
@@ -1013,15 +1014,12 @@ namespace CardsToStrands
 			GrowRow(row, o_points, o_strands);
 	}
 
-	bool Grower::ClumpInfluence(uint32_t a_cell, bool a_subClump, Influence& o_influence) const
+	void Grower::Clumps(bool a_subClump, std::vector<ClumpInfo>& o_clumps) const
 	{
-		const auto& centres = a_subClump ? subClumps : clumps;
+		o_clumps.clear();
 		// Scattered row by row, so in cell order.
-		const auto it = std::lower_bound(centres.begin(), centres.end(), a_cell, [](const Centre& a_c, uint32_t a_key) { return a_c.cell < a_key; });
-		if (it == centres.end() || it->cell != a_cell)
-			return false;
-		o_influence = it->influence;
-		return true;
+		for (const Centre& c : a_subClump ? subClumps : clumps)
+			o_clumps.push_back({ c.cell, c.root, c.parent, c.influence });
 	}
 
 	// ---- MakeGuides ----
