@@ -271,7 +271,8 @@ namespace
 		groom.settings = Plain();
 		groom.guides = rows(false);
 		{
-			// Alike curves still have separate owners. A midpoint tie uses the lower index.
+			// Alike curves blend. A midpoint tie belongs to the lower index and lies between the
+			// two curves, nearer its own.
 			Groom bent = groom;
 			bent.guides.resize(2);
 			for (auto& p : bent.guides[1].points)
@@ -279,17 +280,20 @@ namespace
 			Grower::Root root;
 			root.position = ((bent.guides[0].points[0].position + bent.guides[1].points[0].position) * 0.5f).Normalized() * kRadius;
 			root.normal = root.position.Normalized();
-			std::array<StrandPoint, n> a{}, b{};
-			Strand sa, sb;
+			std::array<StrandPoint, n> a{}, b{}, c{};
+			Strand sa, sb, sc;
 			Grower::Influence influence;
 			const Grower both(bent, Sphere(), n);
 			const bool grew = both.Grow(root, a.data(), sa, &influence);
-			bent.guides.resize(1);
-			const Grower only(bent, Sphere(), n);
-			bool same = grew && influence.main == 0 && influence.count == 1 && only.Grow(root, b.data(), sb);
-			for (uint32_t k = 0; k < n; ++k)
-				same &= a[k].position == b[k].position;
-			Expect(same, "alike guide tie follows exactly one curve, lower index wins");
+			Groom first = bent, second = bent;
+			first.guides.resize(1);
+			second.guides.erase(second.guides.begin());
+			const Grower onlyFirst(first, Sphere(), n), onlySecond(second, Sphere(), n);
+			bool between = grew && influence.main == 0 && influence.count == 2 && onlyFirst.Grow(root, b.data(), sb) && onlySecond.Grow(root, c.data(), sc);
+			const float apart = (b[n - 1].position - c[n - 1].position).Length();
+			const float toOwn = (a[n - 1].position - b[n - 1].position).Length(), toOther = (a[n - 1].position - c[n - 1].position).Length();
+			between = between && toOwn > 1e-4f && toOwn < toOther && toOther < apart;
+			Expect(between, "an alike guide tie belongs to the lower index and lies between both curves, nearer its own", toOwn);
 		}
 
 		groom.guides = rows(true);
@@ -337,7 +341,7 @@ namespace
 				Grower::Influence ia, ib;
 				if (!before.Grow(root, a.data(), sa, &ia))
 					continue;
-				single &= ia.count == 1 && ia.guides[0] == ia.main;
+				single &= ia.count >= 1 && ia.guides[0] == ia.main;
 				for (const auto& c : clumps)
 					if (c.cell == ia.clump)
 						ownedClumps &= c.influence.main == ia.main;
@@ -352,7 +356,7 @@ namespace
 					unaffected &= a[k].position == b[k].position;
 			}
 		}
-		Expect(single && checked > 100, "every root has exactly one guide", checked);
+		Expect(single && checked > 100, "every root has one guide, first among those it looked at", checked);
 		Expect(unaffected, "editing another guide cannot change the owner's strands");
 		Expect(ownedClumps && !clumps.empty() && !subs.empty(), "clumps and sub-clumps have the strand's owner");
 	}
@@ -390,7 +394,7 @@ namespace
 				std::vector<StrandPoint> points(n);
 				Strand strand;
 				if (grower.Grow(root, points.data(), strand, &influence))
-					influences = influences && influence.count == 1 && strand.groomGuide == influence.main && strand.cell == root.cell;
+					influences = influences && influence.count >= 1 && influence.guides[0] == influence.main && strand.groomGuide == influence.main && strand.cell == root.cell;
 			}
 		}
 		Expect(influences, "each strand's influences and cell are its own", 0.0);

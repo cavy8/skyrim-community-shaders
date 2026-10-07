@@ -233,13 +233,23 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
       density fading from 0.3 to 0.6 units from that support. Projection clamps to the scalp edge,
       and automatic roots cannot lie below it. Hand-styled guides release these bounds.
     - Shape: each root is assigned to the nearest valid guide root within the cutoff, on
-      its side of every parting. Exact distance ties choose the lower guide index. There is
-      no curve averaging or random choice among neighboring guide groups. The assignment
+      its side of every parting. Exact distance ties choose the lower guide index. The assignment
       stays fixed when guide shapes change; moving roots or adding/removing guides rebuilds it.
-      The assigned curve is carried to the root and turned with the surface near it (fully
-      up to 0.5 units along, not at all past 2.5). With source cards, a root starts at the closest
-      position along that guide's scalp stretch and takes its remaining curve and texture phase.
-      Its transverse spread turns with the curve. Chord-length resampling walks forward.
+      Each of the 8 nearest guides on the root's side of the partings is carried to the root and
+      turned with the surface near it (fully up to 0.5 units along, not at all past 2.5). With
+      source cards, a root starts at the closest position along that guide's scalp stretch and
+      takes its remaining curve and texture phase; its transverse spread turns with the curve,
+      and its distance along the flow from the guide's root becomes depth: 0.7 of it under the
+      guide's hair (before the root: over), at most `kLayerGap` (0.5 units), so a lock has
+      thickness rather than lying as a flat ribbon. The field is the owner and the neighbours
+      running alike with it and not a layer over or under it (`Alike`, `Layered`), blended with
+      Franke and Little's weights (falling to zero at the ninth guide out, so a guide's root has
+      exactly its shape). Unlike guides never blend and are never chosen at random: hair at a
+      parting or a layer's edge keeps to its side. The strand is then drawn towards its owner's
+      carried shape by a share of its own (0.5, give or take 0.3, from the cell's random
+      numbers): it follows its guide, with no seam where the next guide's hair begins and no two
+      strands exactly alike. Towards the owner's shape, not its line: a lock keeps the width of
+      its roots. Chord-length resampling walks forward.
     - Length: the length mask, and up to `lengthVariation` short at random, by trimming.
     - Clumping: clump centres scattered `clumpSize` apart like roots, each shaped by the field. A
       strand gathers towards the nearest clump within twice the clump size with the same guide owner, by
@@ -723,11 +733,13 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   already built (where there is no g++, the Skyrim Hair Designer's `cards_to_strands_cli`).
 - `groom_check.cpp`: checks the `Grower` and `MakeGuides` on a sphere: within the cutoff every
   patch of surface has roots at the density (within 25%) and none lie beyond it; roots stay put
-  when guides change; a strand at a guide's root is that guide; alike guides retain separate owners, and guides
+  when guides change; a strand at a guide's root is that guide; a tie between alike guides
+  belongs to the lower index and lies between both, nearer its own, and guides
   combed apart give one or the other, never between; a parting keeps the guides across it out;
   growth is deterministic and row by row gives what growing everything does; made guides lie a
   spacing apart, inside the cards, with a parting between hair combed apart. Each root has
-  one owner; neighbor edits cannot change its strand, including with clumping enabled.
+  one owner, first among the guides it looked at; distant guide edits cannot change its
+  strand, including with clumping enabled.
   Legacy card attraction settings cannot alter the guide path; source support and scalp
   phase alignment remain enforced. 20,000 strands grow in under 0.5 s on one
   thread. `groom_check mesh.ctsm` converts a mesh and times making its
@@ -749,14 +761,15 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   can lay spurious ones. Nearest-guide assignment respects those boundaries.
 - Big hair standing off the scalp (Apachii 09) shows more of the head than its clumps did (4.5%
   against 2.5%; see Results).
-- Root assignment is discrete at nearest-guide boundaries. Missing paths must be supplied
-  by guides; neighbors cannot average in a replacement lock. Explicit clumping, noise, length
-  masks and collision can still modify the single owner's path.
-- Single-guide growth (2026-10-06) passes the owner/path regressions, but three unchanged
-  `check.py` layered-long card-coverage limits fail: locs 0.828, wide clumps 0.841 and seed 7
-  0.826, against 0.85. Other synthetic limits pass. The automatic guide paths still need work
-  to reproduce those source locks without card attraction; this is not a fully passing
-  conversion-fidelity check. Use zero clumping and variation to judge the guide paths alone.
+- Root ownership is discrete at nearest-guide boundaries, but shapes are not: alike
+  neighbours blend in near the boundary. Unlike neighbours never do, so a missing lock between
+  unlike guides must be supplied by a guide.
+- Blended growth with lock depth (2026-10-06) passes the owner/path regressions. One
+  `check.py` layered-long card-coverage limit still fails: seed 7 0.844 against 0.85 (0.826
+  with single-guide growth; locs and wide clumps now pass at 0.856 and 0.862). Strands lie
+  further from the card surface (median fidelity about 0.13 to 0.20 units; the bob's 95th
+  percentile 0.25 to 0.51), since locks now have depth; all fidelity limits pass. Use zero
+  clumping and variation to judge the guide paths alone.
 - Making guides from the card guides needs them to be good: the regions chosen by hand, the
   attach points and the flow choices are still the way to fix a conversion.
 - The scalp is fitted to the innermost hair. Big-volume hair with no scalp cap and no cards

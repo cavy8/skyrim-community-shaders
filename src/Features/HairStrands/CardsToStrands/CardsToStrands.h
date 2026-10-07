@@ -586,8 +586,12 @@ namespace CardsToStrands
 	 * Grows hair from guides over a surface (docs/development/hair-cards-to-strands.md,
 	 * Grow strands). Roots are scattered by cell and stay put when guides change. Each root
 	 * belongs to the nearest valid guide within maxGuideDistance, on its side of the partings;
-	 * ties choose the lower index. Its strand follows only that curve, carried onto its root.
-	 * Optional clumps stay within that owner, followed by length variation, frizz and collision.
+	 * ties choose the lower index. Its strand is the field there (the owner and the neighbours
+	 * running alike with it, carried onto the root and blended by distance; card-made hair rooted
+	 * along the flow from its guide lies under or over the guide's hair, so a lock has depth), then
+	 * drawn towards the owner's own shape, each strand by a share of its own.
+	 * Unlike guides never blend. Optional clumps stay within that owner, followed by length
+	 * variation, frizz and collision.
 	 *
 	 * The cells come in independent rows: a tool may grow rows on different threads, or regrow only
 	 * the strands an edit changes (Influence says which guides and clumps a strand took after).
@@ -605,12 +609,12 @@ namespace CardsToStrands
 			float keep = 0.0f;  // uniform [0, 1): the cell grows where the thinning near the cutoff keeps more than this
 		};
 
-		static constexpr uint32_t kMaxInfluences = 1;
+		static constexpr uint32_t kMaxInfluences = 8;
 
-		/** A strand's assigned guide and its optional clump centres. */
+		/** What a strand took after: changing any of these guides' shapes may change it. */
 		struct Influence
 		{
-			std::array<uint32_t, kMaxInfluences> guides{};  // the assigned guide (Groom::guides), exactly one for a grown root
+			std::array<uint32_t, kMaxInfluences> guides{};  // the guides its field looked at (Groom::guides), the assigned one first
 			uint32_t count = 0;
 			uint32_t main = Strand::kNone;      // the assigned guide
 			float mainStart = 0.0f;             // arclength where this root starts along that guide
@@ -685,11 +689,12 @@ namespace CardsToStrands
 		using Grid = CellGrid;
 
 		/**
-		 * The assigned guide's shape at a root, evenly spaced; false if no guide is within the cutoff.
+		 * The shape at a root, evenly spaced: the field, drawn towards the assigned guide's own shape
+		 * by a share set by a_pull (uniform [0, 1)); false if no guide is within the cutoff.
 		 * o_nearest: the nearest guide's distance; o_fromCards: the share of the shape from guides
 		 * made from cards.
 		 */
-		bool Shape(const Vec3& a_root, const Vec3& a_normal, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence,
+		bool Shape(const Vec3& a_root, const Vec3& a_normal, float a_pull, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence,
 			float* o_fromCards = nullptr) const;
 		/** The nearest centre with the same guide owner, within a_parent if given. */
 		const Centre* NearestCentre(const std::vector<Centre>& a_centres, const Grid& a_grid, const Vec3& a_root, float a_radius, uint32_t a_owner, uint32_t a_parent) const;
