@@ -751,6 +751,10 @@ void ColorGrading::LoadSettings(json& o_json)
 void ColorGrading::SaveSettings(json& o_json)
 {
 	auto& tonemappers = TonemapperInfo::GetTonemappers();
+	if (tonemapperType < 0 || tonemapperType >= static_cast<int>(tonemappers.size())) {
+		auto it = std::ranges::find_if(tonemappers, [&](TonemapperInfo& x) { return settings.currentTonemapper == x.name; });
+		tonemapperType = it != tonemappers.end() ? static_cast<int>(it - tonemappers.begin()) : 0;
+	}
 	settings.currentTonemapper = tonemappers[tonemapperType].name.data();
 	o_json = settings;
 

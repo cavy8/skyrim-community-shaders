@@ -63,6 +63,7 @@
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
+#include "Features/WaterCustomization.h"
 #include "Features/WaterEffects.h"
 #include "Features/ReverseZ.h"
 #include "Features/WetnessEffects.h"
@@ -116,6 +117,7 @@ namespace globals
 		VanillaFresnel vanillaFresnel{};
 		VolumetricLighting volumetricLighting{};
 		ViewAtmosphere viewAtmosphere{};
+		WaterCustomization waterCustomization{};
 		WaterEffects waterEffects{};
 		PerformanceOverlay performanceOverlay{};
 		WetnessEffects wetnessEffects{};
