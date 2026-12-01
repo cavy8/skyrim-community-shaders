@@ -242,6 +242,12 @@ shared_integrations:
             source: personal
             anchor: "ExtraShaderDescriptors: IsHumanoidActor, IsHair (Neural Rendering), allocated downward from bit 31"
             match: ["IsHumanoidActor = 1u << 31", "IsHair = 1u << 30"]
+    src/XSEPlugin.cpp:
+        trampoline_capacity:
+            source: personal
+            anchor: "SKSE trampoline allocation raised to 2 KiB for local hooks"
+            match: ["SKSE::AllocTrampoline(1 << 11);"]
+            removes: ["SKSE::AllocTrampoline(1 << 10);"]
     src/Hooks.cpp:
         nr_finished_image:
             source: personal
