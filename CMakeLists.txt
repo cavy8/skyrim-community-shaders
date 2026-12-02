@@ -947,7 +947,9 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     set(_shader_copy_cmds)
     set(_shader_copy_inputs ${_package_shaders})
 
-    set(_feature_shader_paths_file "${CMAKE_CURRENT_BINARY_DIR}/feature_shader_paths.txt")
+    set(_feature_shader_paths_file
+        "${CMAKE_CURRENT_BINARY_DIR}/feature_shader_paths.txt"
+    )
     file(WRITE "${_feature_shader_paths_file}" "${FFX_RUNTIME_SHADER_ROOT}\n")
     foreach(_fpath IN LISTS FEATURE_PATHS)
         if(EXISTS "${_fpath}/Shaders")
@@ -1246,6 +1248,12 @@ if(ZIP_TO_DIST)
             ${CMAKE_COMMAND} -E copy ${ROOT_LICENSE_FILES}
             "${ZIP_DIR}/${LICENSES_DESTINATION}/"
         COMMAND
+            ${CMAKE_COMMAND} -E make_directory
+            "${ZIP_DIR}/${CS_ICON_FONT_DST_REL}"
+        COMMAND
+            ${CMAKE_COMMAND} -E copy ${CS_ICON_FONT_FILES}
+            "${ZIP_DIR}/${CS_ICON_FONT_DST_REL}/"
+        COMMAND
             ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${PROJECT_NAME}>
             "${ZIP_DIR}/SKSE/Plugins/"
         COMMAND
@@ -1385,7 +1393,7 @@ set(CORE_PACKAGE "${DIST_PATH}/${PROJECT_NAME}-${UTC_NOW}.zip")
 file(GLOB_RECURSE CORE_SOURCES "${CMAKE_SOURCE_DIR}/package/*")
 # Add SKSE plugin dll as dependency (use target-file generator expression so CMake
 # knows the actual output path of the target at build time)
-list(APPEND CORE_SOURCES "$<TARGET_FILE:${PROJECT_NAME}>")
+list(APPEND CORE_SOURCES "$<TARGET_FILE:${PROJECT_NAME}>" ${CS_ICON_FONT_FILES})
 
 set(CORE_FEATURE_PATHS "${CMAKE_SOURCE_DIR}/package/")
 
@@ -1408,6 +1416,12 @@ add_custom_command(
         --prefix ${FEATURE_PATH} --component SKSE
     COMMAND
         ${CMAKE_COMMAND} -E copy_directory ${CORE_FEATURE_PATHS} ${FEATURE_PATH}
+    COMMAND
+        ${CMAKE_COMMAND} -E make_directory
+        "${FEATURE_PATH}/${CS_ICON_FONT_DST_REL}"
+    COMMAND
+        ${CMAKE_COMMAND} -E copy ${CS_ICON_FONT_FILES}
+        "${FEATURE_PATH}/${CS_ICON_FONT_DST_REL}/"
     COMMAND ${CMAKE_COMMAND} -E rm -f -- ${FEATURE_PATH}/Core
     COMMAND ${CMAKE_COMMAND} -E remove_directory "${FEATURE_PATH}/Shaders/Tests"
     COMMAND ${CMAKE_COMMAND} -E tar cfv ${CORE_PACKAGE} --format=zip -- .
@@ -1490,7 +1504,9 @@ else()
     add_custom_command(
         OUTPUT ${AIO_DIR}/SKSE/Plugins/${PROJECT_NAME}.dll
         DEPENDS ${PROJECT_NAME} ${CORE_SOURCES} ${FFX_RUNTIME_FILES}
-        COMMAND ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR} --config $<CONFIG> --prefix ${AIO_DIR}
+        COMMAND
+            ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR} --config $<CONFIG>
+            --prefix ${AIO_DIR}
         COMMENT "Installing to AIO folder"
     )
     add_custom_target("AIO" DEPENDS ${AIO_DIR}/SKSE/Plugins/${PROJECT_NAME}.dll)
@@ -1569,7 +1585,9 @@ add_custom_target("Package-AIO-Manual" DEPENDS ${AIO_PACKAGE})
 
 message("*************************************************************")
 message("Bottled Shaders configuration complete")
-message("To prepare a package of AIO (.7z when 7-Zip is found), Core, or Features")
+message(
+    "To prepare a package of AIO (.7z when 7-Zip is found), Core, or Features"
+)
 message("  Build cmake targets:")
 message("    - Package-Core: Core package")
 message("    - Package-AIO-Manual: AIO package (manual)")

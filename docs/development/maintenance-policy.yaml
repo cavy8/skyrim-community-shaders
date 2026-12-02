@@ -242,6 +242,16 @@ shared_integrations:
             source: personal
             anchor: "ExtraShaderDescriptors: IsHumanoidActor, IsHair (Neural Rendering), allocated downward from bit 31"
             match: ["IsHumanoidActor = 1u << 31", "IsHair = 1u << 30"]
+    CMakeLists.txt:
+        cmake_formatting:
+            source: personal
+            anchor: "gersemi formatting of feature paths, install command, and package message"
+            match:
+                [
+                    "set(_feature_shader_paths_file",
+                    "${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR}",
+                    "To prepare a package of AIO",
+                ]
     src/XSEPlugin.cpp:
         trampoline_capacity:
             source: personal
@@ -351,5 +361,5 @@ repository:
         paths: [.claude/CLAUDE.md]
     generated_translations:
         source: generated
-        reason: "en.json is regenerated from source by tools/extract-i18n.py; it differs by Neural Rendering's strings"
-        paths: [package/SKSE/Plugins/CommunityShaders/Translations/en.json]
+        reason: "English strings are regenerated from source; locales follow the generated key order with tools/sort-i18n.py"
+        paths: [package/SKSE/Plugins/CommunityShaders/Translations/]

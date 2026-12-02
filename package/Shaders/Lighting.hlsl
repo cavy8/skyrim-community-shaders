@@ -2960,7 +2960,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirDetailedShadow = min(dirDetailedShadow, dirVSMDetailedShadow);
 	dirSoftShadow = min(dirSoftShadow, dirDetailedShadow);
 #	endif
+#	if defined(SKYLIGHTING_SHADOW_VIS)
 	const float dirMapShadow = dirDetailedShadow;
+#	endif
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
 	if (!SharedData::InInterior) {
@@ -3065,6 +3067,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
+	// Probes are coarse and lagged, so the shadow map caps them to keep shaded foliage from reading as lit
 	if (UseSkylightingShadowVisibility())
 		dirSoftShadow = min(skylightingShadowVisibility, dirMapShadow);
 #	endif

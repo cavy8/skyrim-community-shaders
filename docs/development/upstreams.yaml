@@ -15,7 +15,7 @@ upstreams:
         branch: Bottle-Compendium
         # Last Bottle commit Personal is synchronized to. Sync deliberately with `git merge` and update
         # this pin in the same change; newer Bottle commits are reported as upstream drift.
-        sha: a5d43670d1afcae4b3363b8060449ac3e1d1ab8c
+        sha: 35fc8899fbfe5dce30c69cc88bf17133434b7155
         role: primary-maintenance-baseline
     mainline:
         repository: community-shaders/skyrim-community-shaders
