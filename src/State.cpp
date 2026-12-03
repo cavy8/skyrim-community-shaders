@@ -761,6 +761,7 @@ void State::SaveCoreToJson(json& settings)
 	advanced["Use FileWatcher"] = shaderCache->UseFileWatcher();
 	advanced["Frame Annotations"] = frameAnnotations;
 	advanced["Partial Precision"] = enablePartialPrecision.load(std::memory_order_relaxed);
+	advanced["Optimize Lighting Shaders"] = optimizeLightingShaders.load(std::memory_order_relaxed);
 	advanced["Throttle Water Cubemap"] = throttleWaterCubemap;
 	settings["Advanced"] = advanced;
 
@@ -770,6 +771,7 @@ void State::SaveCoreToJson(json& settings)
 	general["Enable Async"] = shaderCache->IsAsync();
 	general["Show Background Compile Overlay"] = shaderCache->IsShowBackgroundOverlay();
 	general["Language"] = I18n::GetSingleton()->GetCurrentLocale();
+	general["Fire Color Preservation"] = fireColorPreservation;
 	PostProcessingMode::Save(general);
 
 	settings["General"] = general;
@@ -918,6 +920,8 @@ void State::LoadFromJson(nlohmann::json& settings)
 			frameAnnotations = advanced["Frame Annotations"];
 		if (advanced.contains("Partial Precision") && advanced["Partial Precision"].is_boolean())
 			enablePartialPrecision.store(advanced["Partial Precision"].get<bool>(), std::memory_order_relaxed);
+		if (advanced.contains("Optimize Lighting Shaders") && advanced["Optimize Lighting Shaders"].is_boolean())
+			optimizeLightingShaders.store(advanced["Optimize Lighting Shaders"].get<bool>(), std::memory_order_relaxed);
 		if (advanced.contains("Throttle Water Cubemap") && advanced["Throttle Water Cubemap"].is_boolean())
 			throttleWaterCubemap = advanced["Throttle Water Cubemap"];
 	}
@@ -935,6 +939,10 @@ void State::LoadFromJson(nlohmann::json& settings)
 		PostProcessingMode::Load(general);
 
 		// Load i18n locale preference
+		if (general.contains("Fire Color Preservation") && general["Fire Color Preservation"].is_number()) {
+			const float value = general["Fire Color Preservation"].get<float>();
+			fireColorPreservation = std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.75f;
+		}
 		if (general.contains("Language") && general["Language"].is_string()) {
 			auto locale = general["Language"].get<std::string>();
 			auto* i18n = I18n::GetSingleton();

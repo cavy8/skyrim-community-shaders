@@ -252,6 +252,12 @@ shared_integrations:
                     "${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR}",
                     "To prepare a package of AIO",
                 ]
+    src/Features/LandscapeSeams.cpp:
+        shader_technique_namespace:
+            source: personal
+            anchor: "Lighting technique constant belongs to SIE::ShaderCache"
+            match: ["passEnum - SIE::ShaderCache::LightingTechniqueStart"]
+            removes: ["passEnum - LightingTechniqueStart"]
     src/XSEPlugin.cpp:
         trampoline_capacity:
             source: personal
