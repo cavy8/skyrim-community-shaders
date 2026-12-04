@@ -200,8 +200,8 @@ shared_integrations:
     src/CSEditor/SceneManager/SceneSettingsPolicy.h:
         scene_debug_exclusions:
             source: personal
-            anchor: "Keep footstep test overrides out of scene looks; Streamline logging is now excluded by Bottle"
-            match: ['{ "FootstepParticles", "SurfaceOverride" }']
+            anchor: "Keep particle simulation test overrides out of scene looks; Streamline logging is excluded by Bottle"
+            match: ['{ "ParticleSim", "SurfaceOverride" }']
         nr_scene_policy:
             source: personal
             anchor: "Neural Rendering scene eligibility and exclusions for layout, debug views and raster resizing"
