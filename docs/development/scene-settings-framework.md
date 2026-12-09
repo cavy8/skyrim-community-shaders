@@ -401,15 +401,11 @@ are **blocked** rather than clobbering it, and unknown fields on an entry are pr
       `LUT` (`LUT::LoadSettings` rereads its texture from disk), DoF `HighlightShape`, Motion Blur
       `VelocityScale`, and the Color Grading tonemapper selection (`enableTonemap`, `useOpenDrt`,
       `currentTonemapper`, `tonemapParams`), which recompiles shaders.
-    - `ScreenSpaceGI`'s `HalfRes`, `QuarterRes`, `EnableGI`, `EnableSH` and `EnableREBLUR`, and
-      `ScreenSpaceReflections`' `Enabled`, `HalfRes` and `EnableREBLUR`: each is a shader define or a
-      denoiser instance, so a change recompiles compute shaders or rebuilds REBLUR on the render thread
-      and a location transition would hitch.
     - `NeuralRendering`'s `showAdvanced` (panel layout), `debugCategoryView` and `rawModelOutput` (debug
       views), and `resolutionMode` / `resolutionScale` / `resolutionScaleX` / `resolutionScaleY`. The
       scales size the model raster, which the backend re-allocates once a 2-pixel-rounded extent holds
       for 12 frames, so a blend would re-allocate at every step.
-- `kLocationFeatureWhitelist` (11) and `kTimeOfDayFeatureWhitelist` (12): which features those scene types
+- `kLocationFeatureWhitelist` (10) and `kTimeOfDayFeatureWhitelist` (12): which features those scene types
   may target.
 
 `NeuralRendering` takes part in every scene type. Its `LoadSettings` must stay cheap for the same reason as

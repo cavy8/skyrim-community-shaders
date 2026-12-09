@@ -1,0 +1,133 @@
+#pragma once
+
+#include "Buffer.h"
+
+/// Screen-space reflections with GGX lobes from ray reuse and its own temporal and spatial filter.
+struct RadianceReflections : public Feature
+{
+	virtual inline std::string GetName() override { return "Radiance Reflections"; }
+	virtual inline std::string GetShortName() override { return "RadianceReflections"; }
+	virtual inline std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
+	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
+	{
+		return {
+			"Experimental reflections with their own denoiser.",
+			{
+				"Glossy reflections shaped by the surface's lobe",
+				"Reflects the finished image, including GI and metals",
+				"Fades into world probes and cubemap reflections",
+			}
+		};
+	}
+
+	virtual void RestoreDefaultSettings() override;
+	virtual void LoadSettings(json& o_json) override;
+	virtual void SaveSettings(json& o_json) override;
+	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
+
+	virtual void SetupResources() override;
+	virtual void ClearShaderCache() override;
+
+	/** @brief Traces this frame's reflections. Called from the deferred pass before the composite. */
+	void Draw();
+
+	/** @brief Keeps this frame's composited scene for the next frame's reflections. Called right after the deferred composite. */
+	void CaptureScene(ID3D11ShaderResourceView* composited);
+
+	/** @brief True when this frame's result reaches the composite: enabled, shaders compiled, and Dynamic Cubemaps loaded. */
+	bool Reflects() const;
+
+	/** @brief Full-resolution reflection (rgb) and confidence (a) for the deferred composite, or null when not reflecting this frame. */
+	ID3D11ShaderResourceView* GetCompositeSRV() const;
+
+	struct Settings
+	{
+		bool Enabled = false;          ///< Off by default while the feature is in beta.
+		float MaxDistance = 1500.0f;   ///< Longest reflection ray, game units.
+		int StepCount = 48;            ///< Most depth-pyramid steps per ray; the main cost control.
+		float Thickness = 20.0f;       ///< Assumed depth of surfaces seen on screen, game units.
+		float RoughnessCutoff = 0.5f;  ///< Surfaces rougher than this keep the cubemap.
+		float EdgeFade = 0.1f;         ///< Share of the screen, from each border, over which reflections fade out.
+		float Strength = 1.0f;         ///< Multiplier on the traced reflection; at most 1, as reflections feed back through the captured scene.
+		float Occlusion = 1.0f;        ///< How much rays that hit the back of a surface darken the cubemap fallback.
+		float Temporal = 0.92f;        ///< Caps accumulated frames at 1 / (1 - Temporal); 0 turns the temporal step off.
+		int SpatialPasses = 2;         ///< Edge-aware a-trous passes after the temporal step; 0 turns them off.
+		bool WorldProbes = true;       ///< Radiance Cascades' world probes fill what the ray misses and surfaces too rough to trace.
+	} settings;
+
+private:
+	static constexpr uint kHiZMips = 7;  ///< Mirrors kHiZMips in Common.hlsli.
+
+	struct alignas(16) PassCB
+	{
+		float NDCToViewMul[2];
+		float NDCToViewAdd[2];
+		uint WorkSize[2];
+		float RcpWorkSize[2];
+		float FullUVScale[2];
+		float RcpTextureSize[2];
+		float MaxDistance;
+		uint StepCount;
+		float Thickness;
+		float RoughnessCutoff;
+		float EdgeFade;
+		float Strength;
+		float OcclusionStrength;
+		uint PrevSceneValid;
+		float HistoryWeight;
+		uint FrameIndex;
+		uint SpatialStep;
+		uint ProbeFlags;
+		uint FarDims[3];
+		float FarSky;
+		float InteriorStrength;
+		float RcStrength;
+		float _pad1[2];
+	};
+	static_assert(sizeof(PassCB) % 16 == 0, "PassCB must be 16-byte aligned");
+
+	void CompileShaders();
+	void BuildHiZMips();
+	/// Clamps settings read from disk or the menu into their valid ranges.
+	void ValidateSettings();
+	bool ShadersReady() const { return prepCS && traceCS && resolveCS && hizCS && temporalCS && spatialCS && packCS; }
+	static constexpr int kMaxSpatialPasses = 3;
+
+	eastl::unique_ptr<ConstantBuffer> passCB = nullptr;
+	eastl::unique_ptr<Texture2D> texDepth[2] = { nullptr, nullptr };  ///< Half res view z; this frame and last.
+	eastl::unique_ptr<Texture2D> texNormalRough = nullptr;            ///< Half res view normal and roughness.
+	eastl::unique_ptr<Texture2D> texRadiance = nullptr;               ///< Half res lit radiance the hits read.
+	eastl::unique_ptr<Texture2D> texHiZ = nullptr;                    ///< Half res closest standard depth with mips, for the trace.
+	winrt::com_ptr<ID3D11UnorderedAccessView> uavHiZMips[kHiZMips];
+	winrt::com_ptr<ID3D11ShaderResourceView> srvHiZMips[kHiZMips];
+	eastl::unique_ptr<Texture2D> texNormalWS[2] = { nullptr, nullptr };  ///< Half res world normal; this frame and last.
+	eastl::unique_ptr<Texture2D> texRay = nullptr;                       ///< Per work pixel: hit position or ray direction, and pdf.
+	eastl::unique_ptr<Texture2D> texRayInfo = nullptr;                   ///< Per work pixel: hit confidence and fallback visibility.
+	eastl::unique_ptr<Texture2D> texReflection = nullptr;                ///< Half res resolved reflection (premultiplied) and cubemap weight, this frame.
+	eastl::unique_ptr<Texture2D> texHistory[2] = { nullptr, nullptr };   ///< Half res temporal accumulation; this frame and last.
+	eastl::unique_ptr<Texture2D> texFiltered[2] = { nullptr, nullptr };  ///< Ping-pong targets of the spatial passes.
+	eastl::unique_ptr<Texture2D> texStats[2] = { nullptr, nullptr };     ///< Half res frames accumulated and spread over time (luminance, cubemap weight); this frame and last.
+	int current = 0;                                                     ///< Which of the history pairs is written this frame.
+	bool hasHistory = false;
+	eastl::unique_ptr<Texture2D> texHitDist = nullptr;    ///< Half res ray length to the hit, this frame.
+	eastl::unique_ptr<Texture2D> texPrevScene = nullptr;  ///< Half res composited scene of last frame, linear (CaptureCS).
+	bool prevSceneValid = false;                          ///< Whether texPrevScene holds last frame's scene.
+	bool drawnThisFrame = false;                          ///< Draw ran since the last capture, so the pass constants are this frame's.
+	eastl::unique_ptr<Texture2D> texPacked = nullptr;     ///< Full res reflection for the deferred composite.
+	bool packedReady = false;
+	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;
+	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
+	winrt::com_ptr<ID3D11SamplerState> wrapSampler = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> prepCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> traceCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> resolveCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> hizCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> temporalCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> spatialCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> captureCS = nullptr;  ///< Optional: without it reflections show the lit diffuse target.
+	uint outputSize[2] = { 0, 0 };
+	uint captureSize[2] = { 0, 0 };  ///< Work grid of the frame last traced, for the capture.
+};

@@ -19,6 +19,7 @@
 #include "Features/DetailMaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/EyeShading.h"
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
@@ -57,10 +58,54 @@ static thread_local std::vector<TracyCZoneCtx> s_tracyPerfZones;
 #endif
 static thread_local std::vector<bool> s_perfEventEmitted;
 
-void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
+namespace
+{
+	bool ContainsEye(std::string_view a_name)
+	{
+		constexpr std::string_view eye = "eye";
+		return std::search(
+				   a_name.begin(), a_name.end(),
+				   eye.begin(), eye.end(),
+				   [](char a_lhs, char a_rhs) {
+					   return static_cast<char>(std::tolower(static_cast<unsigned char>(a_lhs))) == a_rhs;
+				   }) != a_name.end();
+	}
+
+	bool IsEyePass(const RE::BSShader* a_shader, const RE::BSRenderPass* a_pass)
+	{
+		if (a_shader) {
+			const auto rawTechnique = static_cast<const RE::BSLightingShader*>(a_shader)->currentRawTechnique;
+			if (SIE::ShaderCache::GetLightingTechnique(rawTechnique) == SIE::ShaderCache::LightingShaderTechniques::Eye)
+				return true;
+		}
+
+		if (!a_pass || !a_pass->shaderProperty)
+			return false;
+
+		const auto* lightingProperty = a_pass->shaderProperty->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get() ?
+		                                   static_cast<const RE::BSLightingShaderProperty*>(a_pass->shaderProperty) :
+		                                   nullptr;
+		if (!lightingProperty || !lightingProperty->material)
+			return false;
+
+		const auto feature = lightingProperty->material->GetFeature();
+		if (feature == RE::BSShaderMaterial::Feature::kEye)
+			return true;
+
+		return feature == RE::BSShaderMaterial::Feature::kEnvironmentMap &&
+		       a_pass->geometry &&
+		       ContainsEye(a_pass->geometry->name.c_str());
+	}
+}
+
+void State::UpdateLightingShaderPermutation(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
-	permutationData.ExtraShaderDescriptor &= ~additiveLighting;
+	constexpr auto isEye = static_cast<uint32_t>(ExtraShaderDescriptors::IsEye);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | isEye);
+
+	if (IsEyePass(a_shader, a_pass))
+		permutationData.ExtraShaderDescriptor |= isEye;
 
 	if (!a_pass || !a_pass->geometry)
 		return;
@@ -84,7 +129,8 @@ void State::BeginLightingVariants(RE::BSShader* a_shader, bool a_skipPixelShader
 	detailMaps.InvalidateBindings();
 	const auto liteDescriptor = SIE::ShaderCache::GetLiteLightingDescriptor(modifiedPixelDescriptor);
 	const bool detailEligible = detailMaps.IsEligible(modifiedPixelDescriptor);
-	if (!liteDescriptor && !detailEligible)
+	const bool eyeEligible = globals::features::eyeShading.IsEligible(modifiedPixelDescriptor);
+	if (!liteDescriptor && !detailEligible && !eyeEligible)
 		return;
 
 	lightingVariant.shader = a_shader;
@@ -92,6 +138,7 @@ void State::BeginLightingVariants(RE::BSShader* a_shader, bool a_skipPixelShader
 	lightingVariant.vanillaDescriptor = currentPixelDescriptor;
 	lightingVariant.liteDescriptor = liteDescriptor;
 	lightingVariant.detailEligible = detailEligible;
+	lightingVariant.eyeEligible = eyeEligible;
 }
 
 void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
@@ -112,7 +159,16 @@ void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
 		return;
 
 	ID3D11PixelShader* target = variant.full;
-	if (variant.detailEligible && globals::features::detailMaps.BindPass(a_pass)) {
+	if (variant.eyeEligible && EyeShading::IsEyePass(variant.descriptor)) {
+		if (!variant.eyeResolved) {
+			variant.eyeResolved = true;
+			auto* eye = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::EyeShading));
+			variant.eye = eye ? reinterpret_cast<ID3D11PixelShader*>(eye->shader) : nullptr;
+		}
+		if (variant.eye)
+			target = variant.eye;
+	}
+	if (target == variant.full && variant.detailEligible && globals::features::detailMaps.BindPass(a_pass)) {
 		if (!variant.detailResolved) {
 			variant.detailResolved = true;
 			auto* detail = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::DetailMaps));
@@ -125,7 +181,11 @@ void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
 	if (target == variant.full && variant.lite) {
 		constexpr auto noSnowCover = static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::NoSnowCover);
 		constexpr auto noWetness = static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::NoWetness);
-		const bool useLite = ((variant.liteDescriptor & noSnowCover) == 0 || globals::features::snowCover.IsSnowFree(a_pass, variant.descriptor, variant.vanillaDescriptor)) &&
+		// The lite variant drops SNOW_COVER, so it is only taken where the full shader would skip snow anyway.
+		const auto extra = permutationData.ExtraShaderDescriptor;
+		constexpr auto worldMaterial = static_cast<uint>(ExtraShaderDescriptors::InWorld) | static_cast<uint>(ExtraShaderDescriptors::IsReflections);
+		const bool snowSkipped = !globals::features::snowCover.perFrame.wsettings.EnableSnowCover || (extra & worldMaterial) == 0 || (extra & static_cast<uint>(ExtraShaderDescriptors::SnowInactive)) != 0;
+		const bool useLite = ((variant.liteDescriptor & noSnowCover) == 0 || snowSkipped) &&
 		                     ((variant.liteDescriptor & noWetness) == 0 || globals::features::wetnessEffects.IsDry(a_pass, variant.descriptor));
 		if (useLite)
 			target = variant.lite;
@@ -1493,14 +1553,6 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::RimLighting |
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BackLighting);
 
-					if (globals::features::snowCover.loaded &&
-						(a_pixelDescriptor & (uint32_t)SIE::ShaderCache::LightingShaderFlags::TruePbr) &&
-						!(a_pixelDescriptor & (uint32_t)SIE::ShaderCache::LightingShaderFlags::Skinned) &&
-						technique != SIE::ShaderCache::LightingShaderTechniques::Facegen &&
-						technique != SIE::ShaderCache::LightingShaderTechniques::FacegenRGBTint &&
-						technique != SIE::ShaderCache::LightingShaderTechniques::Hair &&
-						technique != SIE::ShaderCache::LightingShaderTechniques::Eye)
-						a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::AnisoLighting;
 				}
 
 				if (a_pixelDescriptor & (uint32_t)SIE::ShaderCache::LightingShaderFlags::AdditionalAlphaMask) {

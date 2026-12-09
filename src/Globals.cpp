@@ -3,7 +3,6 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
-#include "Features/BloodAndDirt.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraFX.h"
 #include "Features/CapsuleShadows.h"
@@ -31,7 +30,6 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/NRD.h"
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
@@ -45,8 +43,8 @@
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
-#include "Features/ScreenSpaceGI.h"
-#include "Features/ScreenSpaceReflections.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -66,6 +64,7 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterCustomization.h"
+#include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
 #include "HiZPyramid.h"
@@ -103,9 +102,8 @@ namespace globals
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
 		RainRefraction rainRefraction{};
-		NRD nrd{};
-		ScreenSpaceGI screenSpaceGI{};
-		ScreenSpaceReflections screenSpaceReflections{};
+		RadianceCascades radianceCascades{};
+		RadianceReflections radianceReflections{};
 		ScreenSpaceShadows screenSpaceShadows{};
 		Skylighting skylighting{};
 		TerrainVariation terrainVariation{};
@@ -119,6 +117,7 @@ namespace globals
 		VolumetricLighting volumetricLighting{};
 		ViewAtmosphere viewAtmosphere{};
 		WaterCustomization waterCustomization{};
+		EyeShading eyeShading{};
 		WaterEffects waterEffects{};
 		PerformanceOverlay performanceOverlay{};
 		WetnessEffects wetnessEffects{};
@@ -138,7 +137,6 @@ namespace globals
 		Skin skin{};
 		SnowCover snowCover{};
 		ParticleSim particleSim{};
-		BloodAndDirt bloodAndDirt{};
 		ProceduralLightning proceduralLightning{};
 		ProceduralNightSky proceduralNightSky{};
 		HeatHaze heatHaze{};

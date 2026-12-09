@@ -436,24 +436,6 @@ namespace SharedData
 		uint3 _padding;
 	};
 
-	struct SSGISettings
-	{
-		uint Enabled;
-		uint EnableIL;
-		uint ReplaceAmbient;
-		float AOPower;
-		float ILSaturation;
-		float3 pad0;
-	};
-
-	struct SSRSettings
-	{
-		uint Enabled;
-		float SpecularMult;
-		float SpecCubemapMult;
-		uint pad0;
-	};
-
 	struct FireColorSettings
 	{
 		float ColorPreservation;
@@ -627,6 +609,9 @@ namespace SharedData
 		float FireMeltRadiusScale;
 		uint pad3;
 		float4 FireMeltSpheres[8];
+		int2 LandscapeGridOrigin;
+		uint LandscapeGridWidth;
+		uint LandscapeMaterialMode;
 	};
 
 	struct VolumetricLightingSettings
@@ -779,6 +764,9 @@ namespace SharedData
 
 		float3 shootingStarTail;
 		float shootingStarWidth;
+
+		uint galaxyStyle;
+		float3 galaxyPad;
 	};
 
 	struct NightEyeSettings
@@ -806,7 +794,60 @@ namespace SharedData
 		float CausticsDispersion;
 		float ParallaxStrength;
 		uint ParallaxQuality;
-		float2 pad0;
+		uint TracedReflections;
+		float pad0;
+	};
+
+	struct EyeShadingSettings
+	{
+		float CorneaRoughness;
+		float CorneaReflectance;
+		float IrisDepth;
+		float ScleraOcclusion;
+	};
+
+	struct IceCoverSettings
+	{
+		uint LakeCount;
+		float Hours;
+		float RefreezeHours;
+		float Opacity;
+
+		int2 Origin;
+		int2 LandOrigin;
+
+		uint LandSize;
+		uint FarIce;
+		float SeaHeight;
+		float pad;
+
+		uint4 ValidBlocks[2];
+
+		float4 LakeBounds[16];
+		float4 LakeHeights[4];
+		float4 LakeShelves[4];
+		float4 LakeLevels[4];
+	};
+
+	struct WaterEffectsSettings
+	{
+		uint Underwater;
+		float Clarity;
+		float ColorShift;
+		float DepthDarkening;
+		float ShaftIntensity;
+		float ShaftLength;
+		uint ShaftSteps;
+		float SurfaceHeight;
+		float4 EyePosition;
+		row_major float4x4 ViewProjInverse;
+	};
+
+	struct RadianceCascadesSettings
+	{
+		uint ReplaceAmbient;
+		float AmbientKept;
+		float2 pad;
 	};
 
 	cbuffer FeatureData : register(b6)
@@ -838,12 +879,14 @@ namespace SharedData
 		RainRefractionSettings rainRefractionSettings;
 		NightEyeSettings nightEyeSettings;
 		ProceduralNightSkySettings proceduralNightSkySettings;
-		SSGISettings ssgiSettings;
-		SSRSettings ssrSettings;
 		FireColorSettings fireColorSettings;
 		PhysSkyData physSkyData;
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		WaterCustomizationSettings waterCustomizationSettings;
+		EyeShadingSettings eyeShadingSettings;
+		IceCoverSettings iceCoverSettings;
+		WaterEffectsSettings waterEffectsSettings;
+		RadianceCascadesSettings radianceCascadesSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

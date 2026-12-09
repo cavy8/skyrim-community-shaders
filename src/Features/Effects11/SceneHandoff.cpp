@@ -14,8 +14,7 @@ namespace E11Handoff
 			"ImageBasedLighting",
 			"CloudShadows",
 			"ExponentialHeightFog",
-			"ScreenSpaceGI",
-			"ScreenSpaceReflections",
+			"RadianceCascades",
 			"PhysicalSky"
 		};
 
@@ -32,10 +31,8 @@ namespace E11Handoff
 			E11Setting{ Feature::IBL, "EFFECT", "EnableImageBasedLighting" },
 			E11Setting{ Feature::CloudShadows, "CLOUDSHADOWS", {} },
 			E11Setting{ Feature::CloudShadows, "EFFECT", "EnableCloudShadows" },
-			E11Setting{ Feature::SSGI, "SSAO_SSIL", {} },
-			E11Setting{ Feature::SSGI, "EFFECT", "EnableAmbientOcclusion" },
-			E11Setting{ Feature::SSR, "REFLECTION", {} },
-			E11Setting{ Feature::SSR, "EFFECT", "EnableReflection" },
+			E11Setting{ Feature::RadianceCascades, "SSAO_SSIL", {} },
+			E11Setting{ Feature::RadianceCascades, "EFFECT", "EnableAmbientOcclusion" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogColorMultiplier" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogColorCurve" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogAmountMultiplier" },
@@ -82,7 +79,9 @@ namespace E11Handoff
 		for (size_t i = 0; i < kShortNames.size(); ++i) {
 			bool handedOff = false;
 			if (sceneControl.is_object()) {
-				const auto entry = sceneControl.find(std::string(kShortNames[i]));
+				auto entry = sceneControl.find(std::string(kShortNames[i]));
+				if (entry == sceneControl.end() && static_cast<Feature>(i) == Feature::RadianceCascades)
+					entry = sceneControl.find("ScreenSpaceGI");
 				handedOff = entry != sceneControl.end() && entry->is_boolean() && entry->get<bool>();
 			}
 			globals::features::effects11.SetHandedOff(static_cast<Feature>(i), handedOff);

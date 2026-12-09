@@ -64,11 +64,11 @@ public:
 		Mask,
 		Diffuse,
 		Specular,
-		SSGI,
-		SSR,
+		IndirectLight,
+		Reflections,
 		DynamicCubemaps,
 		DiffuseLighting,
-		SSGIAO,
+		AmbientOcclusion,
 		Count
 	};
 

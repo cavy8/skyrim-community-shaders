@@ -3,7 +3,18 @@
 #define SD_INTERPOLATE(member) output.member = patch[0].member * bary.x + patch[1].member * bary.y + patch[2].member * bary.z
 
 static const float PackedSnowDepth = 4.0;
+// snow depth that hides the land texture under it, about 3 cm (Lighting.hlsl)
+static const float SnowBuryDepth = 2.0;
 static const float SurfaceWetness[4] = { 0.0, 1.0, 0.45, 0.2 };
+// distance from the blanket centre where burial starts handing the land's detail back, so it returns gradually instead of on a line that follows the player
+static const float BurialFadeStart = 1024.0;
+
+float BurialFadeAt(float2 windowPosition)
+{
+	precise float2 fromCentre = abs(windowPosition - BlanketFade.xy);
+	float fadeEnd = -BlanketFade.w / min(BlanketFade.z, -1e-6);
+	return 1.0 - smoothstep(BurialFadeStart, fadeEnd, max(fromCentre.x, fromCentre.y));
+}
 
 [domain("tri")]
 ControlPoint main(PatchConstants constants, float3 bary : SV_DomainLocation, const OutputPatch<ControlPoint, 3> patch)
@@ -16,7 +27,8 @@ ControlPoint main(PatchConstants constants, float3 bary : SV_DomainLocation, con
 	precise float raise = BlanketAt(windowPosition);
 	precise float field = SampleField(windowPosition);
 	uint kind = FieldKind(windowPosition);
-	precise float displacement = CameraDuck(cameraRelative, SnowSurface(raise, field, kind));
+	precise float surface = SnowSurface(raise, field, kind);
+	precise float displacement = CameraDuck(cameraRelative, surface);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement);
 	output.Position = displacedPosition;
 
@@ -36,16 +48,20 @@ ControlPoint main(PatchConstants constants, float3 bary : SV_DomainLocation, con
 	output.WorldPosition.z += displacement;
 	output.PreviousWorldPosition.z += displacement;
 	float pressed = saturate(-field * (1.0 / PackedSnowDepth));
-	output.LandBlendWeights2.z = kind == SURFACE_SNOW ? pressed : -pressed * SurfaceWetness[kind];
+	// snow left over the ground, gone once the blanket under a print has melted (Lighting.hlsl)
+	float snowDepth = BlanketParams.z > 0.5 && kind == SURFACE_SNOW ? surface : 0.0;
+	// packed snow needs snow left under it
+	float packed = BlanketParams.z > 0.5 ? saturate(snowDepth * (1.0 / PackedSnowDepth)) : 1.0;
+	output.LandBlendWeights2.z = kind == SURFACE_SNOW ? pressed * packed : -pressed * SurfaceWetness[kind];
+	// thin blanket at its edges lets the land show through, before the player fade so it stays put
+	float blanketShare = BlanketFadeAt(windowPosition) > 0.0 ? saturate(BlanketRawAt(windowPosition) * BlanketWindow.z) * BurialFadeAt(windowPosition) : 0.0;
+	output.WorldPosition.w = 1.0 + saturate(snowDepth * (1.0 / SnowBuryDepth)) * blanketShare;
 
 	float2 gradient = 0.0;
 	[branch] if (ActivityAt(windowPosition) > 0.0)
 	{
 		float gradientStep = GradientStep(windowPosition);
-		gradient = float2(
-					   SnowSurface(raise, SampleField(windowPosition + float2(gradientStep, 0.0)), kind) - SnowSurface(raise, SampleField(windowPosition - float2(gradientStep, 0.0)), kind),
-					   SnowSurface(raise, SampleField(windowPosition + float2(0.0, gradientStep)), kind) - SnowSurface(raise, SampleField(windowPosition - float2(0.0, gradientStep)), kind)) *
-		           (0.5 / gradientStep);
+		gradient = float2(SnowSurface(raise, SampleField(windowPosition + float2(gradientStep, 0.0)), kind) - SnowSurface(raise, SampleField(windowPosition - float2(gradientStep, 0.0)), kind), SnowSurface(raise, SampleField(windowPosition + float2(0.0, gradientStep)), kind) - SnowSurface(raise, SampleField(windowPosition - float2(0.0, gradientStep)), kind)) * (0.5 / gradientStep);
 	}
 
 	float3 normal = float3(output.TBN0.z, output.TBN1.z, output.TBN2.z);

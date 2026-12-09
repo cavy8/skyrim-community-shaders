@@ -11,28 +11,27 @@
 
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/FurShells.h"
 #include "Features/IBL.h"
-#include "Features/NRD.h"
 #include "Features/NeuralRendering.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ReverseZ.h"
-#include "Features/ScreenSpaceGI.h"
-#include "Features/ScreenSpaceReflections.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowDeformation.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/Upscaling.h"
+#include "Features/VolumetricLighting.h"
 
 #include "Hooks.h"
 
 namespace
 {
-	constexpr UINT FORWARD_SSGI_SLOT = 75;
 }
 
 struct DepthStates
@@ -157,8 +156,8 @@ void Deferred::SetupResources()
 		SetupRenderTarget(NORMALROUGHNESS, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, "Deferred::NormalRoughness");
 		// Masks
 		SetupRenderTarget(MASKS, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, "Deferred::Masks");
-		// Masks2 (vertexAO; fp16 to allow blending)
-		SetupRenderTarget(MASKS2, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R16_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, "Deferred::Masks2");
+		// Masks2 (vertexAO, character light share of the ambient; 16-bit to allow blending)
+		SetupRenderTarget(MASKS2, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R16G16_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, "Deferred::Masks2");
 
 		// TAA water history buffers need RGBA16: alpha stores premultiplied coverage for ISWaterBlend
 		SetupRenderTarget(RE::RENDER_TARGETS::kWATER_1, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, "Deferred::Water1");
@@ -282,10 +281,6 @@ void Deferred::PrepassPasses()
 void Deferred::StartDeferred()
 {
 	sceneDepthFinal = false;
-	{
-		ID3D11ShaderResourceView* nullSRV = nullptr;
-		globals::d3d::context->PSSetShaderResources(FORWARD_SSGI_SLOT, 1, &nullSRV);
-	}
 	if (!globals::state->inWorld)
 		return;
 	globals::state->UpdateSharedData(true, false);
@@ -355,7 +350,7 @@ void Deferred::DeferredPasses()
 	auto normals = renderer->GetRuntimeData().renderTargets[forwardRenderTargets[2]];
 	auto depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 	// Publish the finished opaque depth before any post-geometry pass reads it. The z-prepass
-	// depth omits alpha-tested geometry (rocks, cliffs, road edges), so SSGI, SSS and the
+	// depth omits alpha-tested geometry (rocks, cliffs, road edges), so GI, SSS and the
 	// composite would otherwise see the background where those objects stand. Water also
 	// samples this copy for edge fade and refraction.
 	auto finalDepthCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
@@ -369,33 +364,16 @@ void Deferred::DeferredPasses()
 
 	auto& skylighting = globals::features::skylighting;
 
-	auto& ssgi = globals::features::screenSpaceGI;
-	auto& ssr = globals::features::screenSpaceReflections;
-
-	if (ssgi.loaded)
-		ssgi.RefreshE11Overlay();
-	if (ssr.loaded)
-		ssr.RefreshE11Overlay();
-
-	auto& nrd = globals::features::nrd;
-	if (nrd.loaded) {
-		const bool ssgiDenoises = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableREBLUR;
-		const bool ssrDenoises = ssr.loaded && ssr.settings.Enabled && ssr.settings.EnableREBLUR && globals::features::dynamicCubemaps.loaded;
-		const bool ssgiMultiBounce = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableGI && ssgi.settings.EnableMultiBounce;
-		nrd.PrepareGuides(ssgiDenoises || ssrDenoises, ssgiMultiBounce);
+	// Radiance Cascades GI: its light and AO are applied in the deferred composite (t15).
+	auto& radianceCascades = globals::features::radianceCascades;
+	if (radianceCascades.loaded) {
+		radianceCascades.RefreshE11Overlay();
+		radianceCascades.Draw();
 	}
 
-	if (ssgi.loaded) {
-		ssgi.DrawSSGI();
-		ssgi.Composite();
-	}
-
-	if (ssr.loaded)
-		ssr.DrawSSR();
-
-	auto ssgiOutput = ssgi.GetDiffuseOutputTexture();
-	auto ssgiSH1Output = ssgi.GetDiffuseSH1Texture();
-	auto ssrOutput = ssr.GetOutputTexture();
+	auto& radianceReflections = globals::features::radianceReflections;
+	if (radianceReflections.loaded)
+		radianceReflections.Draw();
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -417,6 +395,8 @@ void Deferred::DeferredPasses()
 	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 18;
 	auto& physSky = globals::features::physicalSky;
 	constexpr UINT PHYSICAL_SKY_SLOT = 20;
+	// Matches RrTexture in DeferredCompositeCS.hlsl.
+	constexpr UINT RADIANCE_REFLECTIONS_SLOT = 27;
 
 	// Deferred Composite
 	{
@@ -434,13 +414,13 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr,             // t6  EnvTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                 // t8  SkylightingProbeArray
-			ssgiOutput,                                                                           // t9  SsgiTexture / SH0
-			ssgiSH1Output,                                                                        // t10 SsgiSH1Texture
+			radianceCascades.loaded ? radianceCascades.GetCompositeAmbientSRV() : nullptr,        // t9  RcAmbientTexture (Radiance Cascades GI)
+			nullptr,                                                                              // t10
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t11 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t12 SkyIBLTexture
-			ssrOutput,                                                                            // t13 SsrTexture (Screen Space Reflections)
-			masks2.SRV,                                                                           // t14 Masks2Texture (vertexAO in .x)
-			nullptr,                                                                              // t15
+			nullptr,                                                                              // t13
+			masks2.SRV,                                                                           // t14 Masks2Texture (vertexAO in .x, character light share in .y)
+			radianceCascades.loaded ? radianceCascades.GetCompositeSRV() : nullptr,               // t15 RcTexture (Radiance Cascades GI)
 			capsuleShadows.loaded ? capsuleShadows.GetOcclusionSRV() : nullptr,                   // t16 CapsuleOcclusionTexture
 		};
 		ID3D11ShaderResourceView* skylightingCoverageSrvs[2]{
@@ -461,6 +441,8 @@ void Deferred::DeferredPasses()
 			physSky.loaded && physSky.texShadowVolume ? physSky.texShadowVolume->srv.get() : nullptr,
 		};
 		context->CSSetShaderResources(PHYSICAL_SKY_SLOT, ARRAYSIZE(physSkySrvs), physSkySrvs);
+		ID3D11ShaderResourceView* rrSrv = radianceReflections.loaded ? radianceReflections.GetCompositeSRV() : nullptr;
+		context->CSSetShaderResources(RADIANCE_REFLECTIONS_SLOT, 1, &rrSrv);
 		if (physSky.loaded) {
 			ID3D11SamplerState* skySampler = physSky.sampSv.get();
 			context->CSSetSamplers(1, 1, &skySampler);
@@ -499,6 +481,7 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, 2, views);
 		context->CSSetShaderResources(PHYSICAL_SKY_SLOT, 5, views);
+		context->CSSetShaderResources(RADIANCE_REFLECTIONS_SLOT, 1, views);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -516,10 +499,8 @@ void Deferred::DeferredPasses()
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
 
-	{
-		ID3D11ShaderResourceView* forwardSSGI = ssgi.loaded && ssgi.GetCommonBufferData().ReplaceAmbient ? ssgiOutput : nullptr;
-		context->PSSetShaderResources(FORWARD_SSGI_SLOT, 1, &forwardSSGI);
-	}
+	// Keep the finished image for next frame's reflections.
+	radianceReflections.CaptureScene(radianceReflections.loaded ? main.SRV : nullptr);
 
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
@@ -528,6 +509,9 @@ void Deferred::DeferredPasses()
 		globals::features::effects11.DrawVolumetricRays();
 		globals::features::effects11.DrawSunRays();
 	}
+
+	if (globals::features::volumetricLighting.loaded)
+		globals::features::volumetricLighting.DrawSunRays();
 }
 
 void Deferred::EndDeferred()
@@ -748,11 +732,11 @@ void Deferred::DrawSettings()
 		T("menu.advanced.deferred_debug_view.mask", "Mask"),
 		T("menu.advanced.deferred_debug_view.diffuse", "Diffuse"),
 		T("menu.advanced.deferred_debug_view.specular", "Specular"),
-		T("menu.advanced.deferred_debug_view.ssgi", "SSGI"),
-		T("menu.advanced.deferred_debug_view.ssr", "SSR"),
+		T("menu.advanced.deferred_debug_view.indirect_light", "Indirect Light"),
+		T("menu.advanced.deferred_debug_view.reflections", "Reflections"),
 		T("menu.advanced.deferred_debug_view.dynamic_cubemaps", "Dynamic Cubemaps"),
 		T("menu.advanced.deferred_debug_view.diffuse_lighting", "Diffuse Lighting"),
-		T("menu.advanced.deferred_debug_view.ssgi_ao", "SSGI AO")
+		T("menu.advanced.deferred_debug_view.ambient_occlusion", "Ambient Occlusion")
 	};
 
 	int current = static_cast<int>(debugView);
@@ -830,14 +814,11 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::skylighting.loaded)
 			defines.push_back({ "SKYLIGHTING", nullptr });
 
-		if (globals::features::screenSpaceGI.loaded) {
-			defines.push_back({ "SSGI", nullptr });
-			if (globals::features::screenSpaceGI.settings.EnableSH && globals::features::screenSpaceGI.settings.EnableGI)
-				defines.push_back({ "SSGI_SH", nullptr });
-		}
+		if (globals::features::radianceCascades.loaded)
+			defines.push_back({ "RADIANCE_CASCADES", nullptr });
 
-		if (globals::features::screenSpaceReflections.loaded && globals::features::screenSpaceReflections.settings.Enabled)
-			defines.push_back({ "SSR", nullptr });
+		if (globals::features::radianceReflections.loaded)
+			defines.push_back({ "RADIANCE_REFLECTIONS", nullptr });
 
 		if (globals::features::capsuleShadows.loaded)
 			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
@@ -872,14 +853,11 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 		if (globals::features::dynamicCubemaps.loaded)
 			defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
 
-		if (globals::features::screenSpaceGI.loaded) {
-			defines.push_back({ "SSGI", nullptr });
-			if (globals::features::screenSpaceGI.settings.EnableSH && globals::features::screenSpaceGI.settings.EnableGI)
-				defines.push_back({ "SSGI_SH", nullptr });
-		}
+		if (globals::features::radianceCascades.loaded)
+			defines.push_back({ "RADIANCE_CASCADES", nullptr });
 
-		if (globals::features::screenSpaceReflections.loaded && globals::features::screenSpaceReflections.settings.Enabled)
-			defines.push_back({ "SSR", nullptr });
+		if (globals::features::radianceReflections.loaded)
+			defines.push_back({ "RADIANCE_REFLECTIONS", nullptr });
 
 		if (globals::features::capsuleShadows.loaded)
 			defines.push_back({ "CAPSULE_SHADOWS", nullptr });

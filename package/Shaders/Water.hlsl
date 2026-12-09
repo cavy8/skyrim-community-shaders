@@ -535,6 +535,19 @@ float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth
 
 #		include "Common/ShadowSampling.hlsli"
 
+#		if defined(SNOW_COVER)
+#			include "IceCover/IceCover.hlsli"
+
+float GetIceFlow(PS_INPUT input)
+{
+#			if defined(FLOWMAP) && (defined(SPECULAR) || defined(UNDERWATER))
+	return FlowMapTex.SampleLevel(FlowMapSampler, input.TexCoord2.zw, 0).w;
+#			else
+	return 0.0;
+#			endif
+}
+#		endif
+
 #		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 float GetWaterFogFade()
 {
@@ -965,6 +978,75 @@ float GetScreenDepthWater(float2 screenPosition)
 #			endif
 }
 
+#			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0
+#				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(UNDERWATER)
+static const uint kTraceSteps = 20;
+static const uint kTraceRefineSteps = 4;
+static const float kTraceMaxDistance = 16384.0;
+static const float kTraceNearDepth = 16.0;
+static const float kTraceEdgeFade = 0.05;
+
+// Screen-space reflection trace over RefractionTex; rgb = colour, a = confidence (0 on miss, edge-faded).
+float4 TraceWaterReflection(float3 positionWS, float3 directionWS, float2 pixel)
+{
+	const float3 origin = FrameBuffer::WorldToView(positionWS);
+	const float3 direction = FrameBuffer::WorldToView(directionWS, false);
+	float rayLength = kTraceMaxDistance;
+	if (direction.z < 0.0)
+		rayLength = min(rayLength, (origin.z - kTraceNearDepth) / -direction.z);
+	if (rayLength <= 0.0 || origin.z <= kTraceNearDepth)
+		return 0.0;
+
+	const float3 end = origin + direction * rayLength;
+	const float2 uv0 = FrameBuffer::ViewToUV(origin);
+	const float2 uv1 = FrameBuffer::ViewToUV(end);
+	const float2 delta = uv1 - uv0;
+	const float2 toEdge = (delta > 0.0 ? 1.0 - uv0 : -uv0) / (abs(delta) > 1e-6 ? delta : 1e-6);
+	const float extent = saturate(min(toEdge.x, toEdge.y));
+	const float invZ0 = 1.0 / origin.z;
+	const float invZ1 = 1.0 / end.z;
+	const float2 depthScale = FrameBuffer::DynamicResolutionParams1.xy / SSRParams.zw;
+
+	const float jitter = Random::InterleavedGradientNoise(pixel, SharedData::FrameCount);
+	float previous = 0.0;
+	float hit = -1.0;
+	[loop] for (uint i = 1; i <= kTraceSteps; ++i)
+	{
+		const float s = extent * (i - 1.0 + jitter) / (kTraceSteps - 1.0 + jitter);
+		const float2 uv = uv0 + delta * s;
+		const float rayDepth = 1.0 / lerp(invZ0, invZ1, s);
+		const float sceneDepth = GetScreenDepthWater(uv * depthScale);
+		const float previousDepth = 1.0 / lerp(invZ0, invZ1, previous);
+		const float thickness = max(abs(rayDepth - previousDepth) * 1.5, sceneDepth * 0.02 + 8.0);
+		if (rayDepth > sceneDepth && rayDepth - sceneDepth < thickness) {
+			hit = s;
+			break;
+		}
+		previous = s;
+	}
+	if (hit < 0.0)
+		return 0.0;
+
+	float lo = previous;
+	float hi = hit;
+	[unroll] for (uint r = 0; r < kTraceRefineSteps; ++r)
+	{
+		const float mid = 0.5 * (lo + hi);
+		const float2 uv = uv0 + delta * mid;
+		if (1.0 / lerp(invZ0, invZ1, mid) > GetScreenDepthWater(uv * depthScale))
+			hi = mid;
+		else
+			lo = mid;
+	}
+	const float2 hitUv = uv0 + delta * hi;
+	const float2 edge = min(hitUv, 1.0 - hitUv) / kTraceEdgeFade;
+	const float confidence = saturate(min(edge.x, edge.y));
+	const float3 color = PreExposure::Decode(RefractionTex.SampleLevel(RefractionSampler, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(hitUv), 0).xyz);
+	return float4(max(color, 0.0), confidence);
+}
+#				endif
+#			endif
+
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection, float distanceFactor, float skylightingSpecular)
 {
 #			if !defined(DYNAMIC_CUBEMAPS)
@@ -1021,6 +1103,13 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 finalSsrReflectionColor = max(0, PreExposure::Decode(ssrReflectionColor.xyz));
 	float ssrFraction = saturate(ssrReflectionColor.w * distanceFactor * ssrAmount);
 	reflectionColor = lerp(reflectionColor, finalSsrReflectionColor, ssrFraction);
+#				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(UNDERWATER)
+	[branch] if (SharedData::waterCustomizationSettings.TracedReflections)
+	{
+		const float4 traced = TraceWaterReflection(input.WPosition.xyz, R, input.HPosition.xy);
+		reflectionColor = lerp(reflectionColor, traced.rgb, traced.a);
+	}
+#				endif
 #			endif
 
 	return reflectionColor * SharedData::waterCustomizationSettings.ReflectionAmount;
@@ -1304,6 +1393,16 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 normal = waterData.normal;
 
+#			if defined(SNOW_COVER) && !(defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)) && (defined(UNDERWATER) || !defined(VC))
+#				define ICE_SURFACE
+#				if defined(UNDERWATER)
+	const IceCover::Surface ice = IceCover::GetSurface(input.WPosition.xyz, float3(0.0, 0.0, -1.0), GetIceFlow(input), Normals01Sampler);
+#				else
+	const IceCover::Surface ice = IceCover::GetSurface(input.WPosition.xyz, viewDirection, GetIceFlow(input), Normals01Sampler);
+#				endif
+	normal = normalize(lerp(normal, float3(0.0, 0.0, 1.0), IceCover::GetAlpha(ice)));
+#			endif
+
 #			if defined(SKYLIGHTING)
 	sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normal, -viewDirection, 0.0);
 	float skylightingSpecular = Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(input.WPosition.xyz));
@@ -1450,6 +1549,9 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 finalSpecularColor = lerp(GetWaterColor(ShallowColor.xyz) * interiorWaterIrradiance, specularColor, 0.5);
 	float transmission = GetWaterTransmissionToAir(normal, viewDirection, FresnelRI.x);
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * (transmission * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
+#					if defined(ICE_SURFACE)
+	finalColor = IceCover::ApplyUnderwater(ice, finalColor);
+#					endif
 	// Add ripple and splash color effects for underwater
 #					if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization (darker for underwater)
@@ -1548,6 +1650,14 @@ PS_OUTPUT main(PS_INPUT input)
 	} else {
 		finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
 	}
+
+#						if defined(ICE_SURFACE)
+#							if defined(SKYLIGHTING)
+	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, skylightingDiffuse, Normals01Sampler, finalColorPreFog, waterOpacity);
+#							else
+	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, 1.0, Normals01Sampler, finalColorPreFog, waterOpacity);
+#							endif
+#						endif
 
 #						if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {

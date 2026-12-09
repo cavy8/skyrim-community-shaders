@@ -19,6 +19,7 @@
 
 #include "CSEditor/SceneManager/WeatherTransition.h"
 #include "Features/Effects11.h"
+#include "Features/ExponentialHeightFog.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
@@ -203,6 +204,7 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	state->updateShader = true;
 	state->currentShader = shader;
+	globals::features::reverseZ.SetSkinnedGeometry(false);
 
 	state->currentVertexDescriptor = vertexDescriptor;
 	state->currentPixelDescriptor = pixelDescriptor;
@@ -276,9 +278,10 @@ namespace LightingExtensions
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
-			globals::state->UpdateLightingShaderPermutation(pass);
+			globals::state->UpdateLightingShaderPermutation(shader, pass);
 			func(shader, pass, renderFlags);
 			globals::state->UpdateLightingVariant(pass);
+			globals::features::reverseZ.SetSkinnedGeometry(pass->geometry && pass->geometry->GetGeometryRuntimeData().skinInstance != nullptr);
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
 		}
@@ -295,8 +298,15 @@ namespace EffectExtensions
 			func(shader, pass, renderFlags);
 			if (globals::state->currentVertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject))
 				globals::features::reverseZ.ClearSkyDepthBias();
+			globals::features::reverseZ.SetSkinnedGeometry(pass->geometry && pass->geometry->GetGeometryRuntimeData().skinInstance != nullptr);
 			ExternalEmittance::UpdatePermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
+			constexpr auto placedEffect = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedEffect);
+			globals::state->permutationData.ExtraShaderDescriptor &= ~placedEffect;
+			const auto* reference = pass->geometry->GetUserData();
+			const auto* base = reference ? reference->GetBaseObject() : nullptr;
+			if (base && (base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Static)))
+				globals::state->permutationData.ExtraShaderDescriptor |= placedEffect;
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
 		}
@@ -357,6 +367,8 @@ namespace GrassExtensions
 			// TruePBR marks converted grass properties with kMenuScreen.
 			state->SetGrassFlags(shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting),
 				shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen));
+			// native groups carry no scaled bound
+			state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowInactive);
 
 			const auto& bound = pass->geometry->GetModelData().modelBound;
 			state->permutationData.GrassCanopyHeight = GrassLighting::GetCanopyHeight(bound.center.z, bound.radius);
@@ -487,6 +499,8 @@ namespace PostProcessingExtensions
 			// Effects11 replaces the pass outright; when it does, the vanilla call is skipped
 			// and HandlePostProcessing fixes up the render-target state the pass would have set.
 			// Night Eye grades later, before the interface (NightEye::DrawBeforeInterface).
+			if (!renderToUI)
+				globals::features::exponentialHeightFog.GradeMapWeather(input);
 			if (state->HandlePostProcessing(input, output)) {
 				auto& neuralRendering = globals::features::neuralRendering;
 				if (neuralRendering.loaded) {

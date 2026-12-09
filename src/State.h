@@ -395,9 +395,10 @@ public:
 
 	/**
 	 * Updates Lighting shader permutation state from the current render pass.
-	 * @param a_pass The Lighting render pass whose blend state should be inspected.
+	 * @param a_shader The Lighting shader whose technique identifies eye passes.
+	 * @param a_pass The Lighting render pass whose blend state and eye material should be inspected.
 	 */
-	void UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass);
+	void UpdateLightingShaderPermutation(RE::BSShader* a_shader, RE::BSRenderPass* a_pass);
 
 	struct LightingVariantState
 	{
@@ -408,10 +409,13 @@ public:
 		ID3D11PixelShader* full = nullptr;
 		ID3D11PixelShader* lite = nullptr;
 		ID3D11PixelShader* detail = nullptr;
+		ID3D11PixelShader* eye = nullptr;
 		ID3D11PixelShader* bound = nullptr;
 		bool resolved = false;
 		bool detailEligible = false;
 		bool detailResolved = false;
+		bool eyeEligible = false;
+		bool eyeResolved = false;
 	};
 	LightingVariantState lightingVariant;
 	float waterGridTop = 0.0f;
@@ -451,6 +455,9 @@ public:
 		IsSecunda = 1 << 23,
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
+		PlacedEffect = 1 << 26,
+		CharacterLightEquipment = 1 << 27,
+		SnowInactive = 1 << 29,
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */

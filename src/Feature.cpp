@@ -3,7 +3,6 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
-#include "Features/BloodAndDirt.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraFX.h"
 #include "Features/CapsuleShadows.h"
@@ -31,7 +30,6 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/NRD.h"
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
@@ -43,8 +41,8 @@
 #include "Features/RainRefraction.h"
 #include "Features/Rainbows.h"
 #include "Features/ReverseZ.h"
-#include "Features/ScreenSpaceGI.h"
-#include "Features/ScreenSpaceReflections.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -64,6 +62,7 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterCustomization.h"
+#include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
 #include "I18n/I18n.h"
@@ -235,9 +234,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::performanceOverlay,
 		&globals::features::subsurfaceScattering,
 		&globals::features::terrainShadows,
-		&globals::features::nrd,
-		&globals::features::screenSpaceGI,
-		&globals::features::screenSpaceReflections,
+		&globals::features::radianceCascades,
+		&globals::features::radianceReflections,
 		&globals::features::skylighting,
 		&globals::features::skySync,
 		&globals::features::terrainBlending,
@@ -246,6 +244,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::volumetricLighting,
 		&globals::features::viewAtmosphere,
 		&globals::features::waterCustomization,
+		&globals::features::eyeShading,
 		&globals::features::lodBlending,
 		&globals::features::hairSpecular,
 		&globals::features::interiorSun,
@@ -271,7 +270,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::skin,
 		&globals::features::snowCover,
 		&globals::features::particleSim,
-		&globals::features::bloodAndDirt,
 		&globals::features::proceduralLightning,
 		&globals::features::proceduralNightSky,
 		&globals::features::heatHaze,

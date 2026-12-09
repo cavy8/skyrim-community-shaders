@@ -19,9 +19,8 @@
 #include "Features/NightEye.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/RadianceCascades.h"
 #include "Features/RainRefraction.h"
-#include "Features/ScreenSpaceGI.h"
-#include "Features/ScreenSpaceReflections.h"
 #include "Features/Skin.h"
 #include "Features/SnowCover.h"
 #include "Features/Skylighting.h"
@@ -32,6 +31,8 @@
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/WaterCustomization.h"
+#include "Features/WaterEffects.h"
+#include "Features/EyeShading.h"
 #include "Features/WetnessEffects.h"
 #include "State.h"
 #include "TruePBR.h"
@@ -78,17 +79,19 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::truePBR.settings,
 		globals::features::skin.GetCommonBufferData(),
 		globals::features::vanillaFresnel.settings,
-		globals::features::snowCover.GetCommonBufferData(),
+		globals::features::snowCover.GetCommonBufferData(a_inWorld),
 		globals::features::volumetricLighting.GetCommonBufferData(),
 		globals::features::horizonFix.GetCommonBufferData(),
 		globals::features::hairBacklighting.settings,
 		globals::features::rainRefraction.GetCommonBufferData(),
 		globals::features::nightEye.GetCommonBufferData(),
 		globals::features::proceduralNightSky.GetCommonBufferData(),
-		globals::features::screenSpaceGI.GetCommonBufferData(),
-		globals::features::screenSpaceReflections.GetCommonBufferData(),
 		globals::state->GetFireColorBufferData(),
 		globals::features::physicalSky.cbData,
 		globals::features::viewAtmosphere.settings,
-		globals::features::waterCustomization.GetCommonBufferData());
+		globals::features::waterCustomization.GetCommonBufferData(),
+		globals::features::eyeShading.GetCommonBufferData(),
+		globals::features::snowCover.ice.GetCommonBufferData(),
+		globals::features::waterEffects.GetCommonBufferData(),
+		globals::features::radianceCascades.GetCommonBufferData());
 }
