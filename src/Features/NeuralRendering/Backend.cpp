@@ -400,8 +400,13 @@ struct NeuralRenderingBackend::State
 			return false;
 
 		constexpr UINT sharedFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		const auto colorDesc = MakeSharedDesc(colorSource, colorSource.Format, sharedFlags, modelWidth, modelHeight);
-		const auto outputDesc = MakeSharedDesc(colorSource, colorSource.Format, sharedFlags, modelWidth, modelHeight);
+		// Fixed format, not the source's: the shared pair is only reached through EncodeColorCS /
+		// DecodeColorCS views and NGX, and Finished Image's source alternates between the framebuffer
+		// and an imagespace temp target of a different format whenever a post-tonemap effect runs.
+		// Following the source turned each switch into a GPU drain and NGX feature rebuild (a hitch).
+		constexpr DXGI_FORMAT sharedColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		const auto colorDesc = MakeSharedDesc(colorSource, sharedColorFormat, sharedFlags, modelWidth, modelHeight);
+		const auto outputDesc = MakeSharedDesc(colorSource, sharedColorFormat, sharedFlags, modelWidth, modelHeight);
 		const auto depthDesc = MakeSharedDesc(depthSource, DXGI_FORMAT_R32_FLOAT, sharedFlags,
 			inputs.guideWidth, inputs.guideHeight);
 		const auto motionDesc = MakeSharedDesc(motionSource, motionSource.Format, sharedFlags,
@@ -445,9 +450,11 @@ struct NeuralRenderingBackend::State
 		Util::SetResourceName(colorSRV.get(), "NeuralRendering::Color SRV");
 
 		resetPending = true;
-		logger::info("[NeuralRendering] Shared resources allocated model={}x{} (active {}x{}) depth={}x{} motion={}x{}",
+		logger::info("[NeuralRendering] Shared resources allocated model={}x{} (active {}x{}) depth={}x{} motion={}x{} "
+					 "sourceFormats color={} depth={} motion={}",
 			colorDesc.Width, colorDesc.Height, inputs.width, inputs.height,
-			depthDesc.Width, depthDesc.Height, motionDesc.Width, motionDesc.Height);
+			depthDesc.Width, depthDesc.Height, motionDesc.Width, motionDesc.Height,
+			static_cast<int>(colorSource.Format), static_cast<int>(depthSource.Format), static_cast<int>(motionSource.Format));
 		return true;
 	}
 
@@ -1006,7 +1013,8 @@ struct NeuralRenderingBackend::State
 			lastModelHeight = modelHeight;
 		}
 		if (inputs.colorIn != lastColorInput) {
-			resetPending = true;
+			if (!inputs.continuousColorSource)
+				resetPending = true;
 			lastColorInput = inputs.colorIn;
 		}
 

@@ -305,6 +305,7 @@ namespace
 		inputs.highlightWhite = options.highlightWhite;
 		inputs.wipePosition = options.wipePosition;
 		inputs.staticMotion = options.staticMotion;
+		inputs.continuousColorSource = options.continuousColorSource;
 		std::copy_n(options.display.postProcessAdaptationRange, 2, inputs.display.postProcessAdaptationRange);
 		inputs.intensity = options.intensity;
 		inputs.colorStrength = options.colorStrength;
@@ -1403,7 +1404,9 @@ void NeuralRendering::DestroyFrameResources()
 	activePlacement = UINT_MAX;
 
 	ReleaseTexture(outputTexture);
-	ReleaseTexture(finishedImageTexture);
+	for (auto*& texture : finishedImageTextures)
+		ReleaseTexture(texture);
+	finishedImageLastSlot = 0;
 	ReleaseTexture(finishedImageDepthSnapshot);
 	finishedImageGuidesReady = false;
 	ReleaseTexture(materialCategoriesSnapshot);
@@ -2005,6 +2008,10 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 	options.colorDomain = sceneLinear ? ColorDomain::kSceneLinear : ColorDomain::kDisplayGamma;
 	// Finished Image uses an identity display transform regardless of the stored proxy curve.
 	options.proxyCurve = ProxyCurve::kDisplayMatched;
+	// The tonemap target switches between the framebuffer and an imagespace temp target as
+	// post-tonemap effects come and go; the image is the same, so keep history. Frame Hold
+	// requests its own resets on capture and release.
+	options.continuousColorSource = true;
 
 	// Frame Hold: evaluate one captured frame every frame instead of the live one. The live
 	// guides were still consumed above, so the one-evaluation-per-frame contract holds.
@@ -2167,14 +2174,17 @@ void NeuralRendering::CaptureFinishedImageGuides()
 
 Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DESC& a_targetDesc)
 {
-	auto*& texture = finishedImageTexture;
-	if (texture && texture->desc.Width == a_targetDesc.Width && texture->desc.Height == a_targetDesc.Height &&
-		texture->desc.Format == a_targetDesc.Format && texture->desc.SampleDesc.Count == a_targetDesc.SampleDesc.Count)
-		return texture;
+	for (std::size_t slot = 0; slot < finishedImageTextures.size(); ++slot) {
+		const auto* cached = finishedImageTextures[slot];
+		if (cached && cached->desc.Width == a_targetDesc.Width && cached->desc.Height == a_targetDesc.Height &&
+			cached->desc.Format == a_targetDesc.Format && cached->desc.SampleDesc.Count == a_targetDesc.SampleDesc.Count) {
+			finishedImageLastSlot = slot;
+			return finishedImageTextures[slot];
+		}
+	}
 
-	ReleaseTexture(texture);
-
-	// Require a single-sample typed UAV format compatible with CopyResource.
+	// Require a single-sample typed UAV format compatible with CopyResource. Checked before a slot
+	// is picked so a rejected format never evicts the other target's texture.
 	auto device = globals::d3d::device;
 	D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support2{ a_targetDesc.Format, 0 };
 	const bool uavCapable = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &support2, sizeof(support2))) &&
@@ -2189,6 +2199,18 @@ Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DES
 		}
 		return nullptr;
 	}
+
+	// Fill an empty slot first; otherwise replace the one not used last (a stale size after a
+	// resolution change, or a third format).
+	std::size_t replaceSlot = (finishedImageLastSlot + 1) % finishedImageTextures.size();
+	for (std::size_t slot = 0; slot < finishedImageTextures.size(); ++slot) {
+		if (!finishedImageTextures[slot]) {
+			replaceSlot = slot;
+			break;
+		}
+	}
+	auto*& texture = finishedImageTextures[replaceSlot];
+	ReleaseTexture(texture);
 
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = a_targetDesc.Width;
@@ -2209,8 +2231,9 @@ Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DES
 		return nullptr;
 	}
 
-	logger::debug("[NeuralRendering] Finished Image output allocated {}x{} format {}",
-		desc.Width, desc.Height, static_cast<int>(desc.Format));
+	finishedImageLastSlot = replaceSlot;
+	logger::debug("[NeuralRendering] Finished Image output allocated {}x{} format {} (slot {})",
+		desc.Width, desc.Height, static_cast<int>(desc.Format), replaceSlot);
 	return texture;
 }
 

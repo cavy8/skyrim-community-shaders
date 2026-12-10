@@ -81,6 +81,9 @@ public:
 		/// The colour and guides are one held frame re-evaluated every frame (Frame Hold): the
 		/// model gets zero motion and alternating-frame skips are off.
 		bool staticMotion = false;
+		/// colorIn may change resource between frames without changing image; see
+		/// NeuralRendering::Options::continuousColorSource.
+		bool continuousColorSource = false;
 		float intensity = 0.8f;
 		float colorStrength = 1.0f;
 		/// Overall weight of the model's edit (0..2); one applies it exactly.

@@ -215,6 +215,10 @@ struct NeuralRendering : Feature
 		float wipePosition = -1.0f;
 		/// The frame is a held one (Frame Hold): hand the model zero motion.
 		bool staticMotion = false;
+		/// The colour input may arrive in a different resource from last frame while still holding
+		/// the same image (Finished Image: framebuffer vs imagespace temp target), so a resource change
+		/// alone does not reset history.
+		bool continuousColorSource = false;
 
 		/// DLSS-SR quality/preset mirrored from Upscaling for Separate Upscaling; ignored otherwise.
 		uint32_t superResolutionQualityMode = 1;
@@ -711,9 +715,13 @@ private:
 	/** kMAIN-format output of the Before/After/Separate placements. */
 	Texture2D* outputTexture = nullptr;
 	/**
-	 * Finished Image output matching the tonemap target size and format for CopyResource.
+	 * Finished Image outputs matching the tonemap target size and format for CopyResource. Two
+	 * slots because the target alternates between the framebuffer and an imagespace temp target
+	 * of a different format; one slot would reallocate on every switch.
 	 */
-	Texture2D* finishedImageTexture = nullptr;
+	std::array<Texture2D*, 2> finishedImageTextures{};
+	/** Slot EnsureFinishedImageTexture() returned last; the other one is replaced first. */
+	std::size_t finishedImageLastSlot = 0;
 	/** Last target format rejected for Finished Image, so the warning logs once rather than per frame. */
 	DXGI_FORMAT finishedImageRejectedFormat = DXGI_FORMAT_UNKNOWN;
 	/**
