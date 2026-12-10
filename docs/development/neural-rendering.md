@@ -554,6 +554,10 @@ resolution. Loading transitions request a one-frame history reset.
 
 ## Model resolution
 
+Credit: the enlarged model (scale above one), the Performance/Quality network choice and the
+surface matching on skipped frames follow [Theo's Render Pipeline](https://github.com/theosw/theosrenderpipeline)
+(GPL-3.0), whose Neural Rendering integration uses the same ideas.
+
 The `Model Resolution` controls (ported from
 [DLSSNR-Cost-Scaler](https://github.com/xenmods/DLSSNR-Cost-Scaler)) run
 Feature 18 on a raster smaller or larger than the colour region it processes

@@ -36,7 +36,8 @@ struct NeuralTemporalMatch
 };
 
 /**
- * Find the previous-frame surface behind a reprojected position. The weight blends the surface test over
+ * Find the previous-frame surface behind a reprojected position. The footprint-weighted test and the ring
+ * fallback follow the Reproject pass in theosw/theosrenderpipeline (TRP, GPL-3.0). The weight blends the surface test over
  * the four guide texels the stale answer's bilinear footprint covers, so a pixel on a silhouette keeps a
  * partial edit instead of switching on one nearest texel. When that footprint mostly shows another surface
  * (a revealed background, a thin object that moved), the best same-surface guide texel within three texels
