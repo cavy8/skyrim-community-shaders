@@ -68,8 +68,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	foliageStrengths,
 	landscapeStrengths,
 	equipmentStrengths,
-	firstPersonStrengths,
+	everythingElseGroupStrengths,
 	playerStrengths,
+	npcStrengths,
 	creatureStrengths,
 	depthAwareResolve,
 	alternateFrames,
@@ -117,8 +118,9 @@ namespace
 				kNeutralCategory,                   // Foliage
 				kNeutralCategory,                   // Landscape
 				kNeutralCategory,                   // Equipment
-				kNeutralCategory,                   // First Person
+				kNeutralCategory,                   // Everything Else (group)
 				kNeutralCategory,                   // Player
+				kNeutralCategory,                   // NPCs
 				kNeutralCategory,                   // Creatures
 			} },
 		},
@@ -152,6 +154,7 @@ namespace
 				kNeutralCategory,
 				kNeutralCategory,
 				kNeutralCategory,
+				kNeutralCategory,
 			} },
 		},
 	};
@@ -164,7 +167,8 @@ namespace
 	/// JSON key of each per-category block, in CategorySettings() order.
 	constexpr std::array<const char*, NeuralRendering::kMaterialCategoryCount> kCategoryKeys{ "everythingElseStrengths",
 		"skinStrengths", "hairStrengths", "eyesStrengths", "foliageStrengths", "landscapeStrengths",
-		"equipmentStrengths", "firstPersonStrengths", "playerStrengths", "creatureStrengths" };
+		"equipmentStrengths", "everythingElseGroupStrengths", "playerStrengths", "npcStrengths",
+		"creatureStrengths" };
 
 	/// Format of a user preset file, for a future migration to key off.
 	constexpr int kUserPresetFormat = 1;
@@ -422,18 +426,6 @@ namespace
 		       lightingProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kHairTint);
 	}
 
-	// Whether a_root is a_object or one of its ancestors; bounded against malformed scene graphs.
-	bool IsWithin(const RE::NiAVObject* a_object, const RE::NiAVObject* a_root)
-	{
-		if (!a_root)
-			return false;
-		for (std::uint32_t depth = 0; a_object && depth < 64; ++depth, a_object = a_object->parent) {
-			if (a_object == a_root)
-				return true;
-		}
-		return false;
-	}
-
 	// Head parts are direct children of the skinned face node, named by editor ID. Match the geometry
 	// ancestor to catch hair authored with non-hair materials.
 	bool IsHairHeadPartGeometry(RE::Actor* a_actor, const RE::BSGeometry* a_geometry)
@@ -525,29 +517,28 @@ std::array<NeuralRendering::CategoryStrengths*, NeuralRendering::kMaterialCatego
 {
 	return { &settings.everythingElseStrengths, &settings.skinStrengths, &settings.hairStrengths,
 		&settings.eyesStrengths, &settings.foliageStrengths, &settings.landscapeStrengths,
-		&settings.equipmentStrengths, &settings.firstPersonStrengths, &settings.playerStrengths,
-		&settings.creatureStrengths };
+		&settings.equipmentStrengths, &settings.everythingElseGroupStrengths, &settings.playerStrengths,
+		&settings.npcStrengths, &settings.creatureStrengths };
 }
 
 std::array<const NeuralRendering::CategoryStrengths*, NeuralRendering::kMaterialCategoryCount> NeuralRendering::CategorySettings() const
 {
 	return { &settings.everythingElseStrengths, &settings.skinStrengths, &settings.hairStrengths,
 		&settings.eyesStrengths, &settings.foliageStrengths, &settings.landscapeStrengths,
-		&settings.equipmentStrengths, &settings.firstPersonStrengths, &settings.playerStrengths,
-		&settings.creatureStrengths };
+		&settings.equipmentStrengths, &settings.everythingElseGroupStrengths, &settings.playerStrengths,
+		&settings.npcStrengths, &settings.creatureStrengths };
 }
 
 bool NeuralRendering::BandsSeparated() const
 {
 	// The resolve scales the smooth band by global x material x group Broad and the remainder by the
-	// matching Detail product (one for a pixel without a group); splitting only changes anything where
-	// those differ. Mirrors the check in NeuralRenderingBackend.
+	// matching Detail product; splitting only changes anything where those differ. Mirrors the check in
+	// NeuralRenderingBackend.
 	const auto categories = CategorySettings();
 	for (std::size_t material = 0; material < kMaterialSlotCount; ++material) {
-		for (std::size_t group = 0; group < kObjectGroupCount; ++group) {
-			const auto* grouped = group ? categories[kMaterialSlotCount - 1 + group] : nullptr;
-			const float broad = categories[material]->broadLuminosity * (grouped ? grouped->broadLuminosity : 1.0f);
-			const float detail = categories[material]->detailLuminosity * (grouped ? grouped->detailLuminosity : 1.0f);
+		for (std::size_t group = kMaterialSlotCount; group < kMaterialCategoryCount; ++group) {
+			const float broad = categories[material]->broadLuminosity * categories[group]->broadLuminosity;
+			const float detail = categories[material]->detailLuminosity * categories[group]->detailLuminosity;
 			if (!NearlyEqual(settings.broadLuminosity * broad, settings.detailLuminosity * detail))
 				return true;
 		}
@@ -1058,14 +1049,17 @@ void NeuralRendering::DrawSettings()
 		ImGui::TextUnformatted(T(TKEY("object_groups"), "Object Groups"));
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("object_groups_tooltip"),
-				"Adjust what belongs to the player or to creatures, whatever it is made of. A group's strengths multiply the material category's, so a Transfer Strength of 0 on First Person removes the enhancement from your first-person arms and weapons."));
+				"Adjust everything that belongs to you, to NPCs, or to creatures, whatever it is made of. Every pixel has one group as well as one material category, and the group's strengths multiply the category's: a Transfer Strength of 0 on NPCs removes the enhancement from NPCs and everything they wear."));
 		}
-		DrawCategoryStrengths("FirstPerson", T(TKEY("group_first_person"), "First Person"), settings.firstPersonStrengths,
-			T(TKEY("group_first_person_tooltip"), "Your arms, hands, and weapons in first-person view."));
 		DrawCategoryStrengths("Player", T(TKEY("group_player"), "Player"), settings.playerStrengths,
-			T(TKEY("group_player_tooltip"), "Your character in third-person view, including worn and wielded equipment."));
+			T(TKEY("group_player_tooltip"), "Your character, including worn and wielded equipment."));
+		DrawCategoryStrengths("NPCs", T(TKEY("group_npcs"), "NPCs"), settings.npcStrengths,
+			T(TKEY("group_npcs_tooltip"), "Characters of a humanoid race other than you, including worn and wielded equipment."));
 		DrawCategoryStrengths("Creatures", T(TKEY("group_creatures"), "Creatures"), settings.creatureStrengths,
 			T(TKEY("group_creatures_tooltip"), "Animals, monsters, and other actors that are not of a humanoid race."));
+		DrawCategoryStrengths("EverythingElseGroup", T(TKEY("group_everything_else"), "Everything Else"),
+			settings.everythingElseGroupStrengths,
+			T(TKEY("group_everything_else_tooltip"), "Everything no actor owns: architecture, landscape, plants, clutter, water, and sky."));
 
 		ImGui::Separator();
 		ImGui::Checkbox(T(TKEY("depth_aware_resolve"), "Depth-Aware Silhouette Preservation (Experimental)"), &settings.depthAwareResolve);
@@ -1091,7 +1085,7 @@ void NeuralRendering::DrawSettings()
 		ImGui::Checkbox(T(TKEY("debug_category_view"), "Show Material Categories"), &settings.debugCategoryView);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("debug_category_view_tooltip"),
-				"Show material categories by color: red for Skin, orange for Hair, yellow for Eyes, green for Foliage, cyan for Landscape, purple for Equipment, and near-black for Everything Else. Object groups add diagonal stripes: magenta for First Person, white for Player, and blue for Creatures. Neural Rendering continues running."));
+				"Show material categories by color: red for Skin, orange for Hair, yellow for Eyes, green for Foliage, cyan for Landscape, purple for Equipment, and near-black for Everything Else. Object groups add diagonal stripes: white for Player, magenta for NPCs, and blue for Creatures. Neural Rendering continues running."));
 		}
 
 		ImGui::BeginDisabled(!finishedImage);
@@ -1739,12 +1733,11 @@ void NeuralRendering::SetupGeometryCategory(RE::BSRenderPass* a_pass)
 
 	bool isHumanoidActor = false;
 	bool isHair = false;
-	auto group = ObjectGroup::kNone;
+	auto group = ObjectGroup::kEverythingElse;
 	if (writesCategories && settings.enabled && actorTypeNPCKeyword && a_pass->geometry) {
 		// Hair by shader authoring (wigs) or by head part (hairlines, braids and
 		// strands authored with other shader types); see Lighting.hlsl.
 		isHair = IsHairTintShader(a_pass);
-		auto* player = RE::PlayerCharacter::GetSingleton();
 		RE::Actor* actor = nullptr;
 		if (auto userData = a_pass->geometry->GetUserData())
 			actor = userData->As<RE::Actor>();
@@ -1754,15 +1747,12 @@ void NeuralRendering::SetupGeometryCategory(RE::BSRenderPass* a_pass)
 				isHumanoidActor = race->HasKeyword(actorTypeNPCKeyword);
 			isHair = isHair || IsHairHeadPartGeometry(actor, a_pass->geometry);
 		}
-		// Object group, after theosw/theosrenderpipeline (TRP): under the player's first-person root is
-		// First Person, otherwise the owning actor decides. Only geometry that may be the player's walks
-		// the first-person ancestry.
-		if (player && (!actor || actor == player) && IsWithin(a_pass->geometry, player->Get3D(true)))
-			group = ObjectGroup::kFirstPerson;
-		else if (actor && actor == player)
+		// Object group from the owning actor, after theosw/theosrenderpipeline (TRP); no actor is
+		// Everything Else.
+		if (actor && actor == RE::PlayerCharacter::GetSingleton())
 			group = ObjectGroup::kPlayer;
-		else if (actor && !isHumanoidActor)
-			group = ObjectGroup::kCreature;
+		else if (actor)
+			group = isHumanoidActor ? ObjectGroup::kNpc : ObjectGroup::kCreature;
 	}
 
 	auto& descriptor = state->permutationData.ExtraShaderDescriptor;
@@ -1913,8 +1903,9 @@ NeuralRendering::Options NeuralRendering::MakeOptions() const
 	setCategoryStrengths(MaterialCategory::kFoliage, settings.foliageStrengths);
 	setCategoryStrengths(MaterialCategory::kLandscape, settings.landscapeStrengths);
 	setCategoryStrengths(MaterialCategory::kEquipment, settings.equipmentStrengths);
-	setCategoryStrengths(MaterialCategory::kFirstPerson, settings.firstPersonStrengths);
+	setCategoryStrengths(MaterialCategory::kEverythingElseGroup, settings.everythingElseGroupStrengths);
 	setCategoryStrengths(MaterialCategory::kPlayer, settings.playerStrengths);
+	setCategoryStrengths(MaterialCategory::kNpc, settings.npcStrengths);
 	setCategoryStrengths(MaterialCategory::kCreature, settings.creatureStrengths);
 	options.depthAwareResolve = settings.depthAwareResolve;
 	options.alternateFrames = settings.alternateFrames;

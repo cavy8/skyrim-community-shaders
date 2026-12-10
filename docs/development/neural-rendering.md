@@ -555,7 +555,7 @@ resolution. Loading transitions request a one-frame history reset.
 ## Model resolution
 
 Credit: the enlarged model (scale above one), the Performance/Quality network choice, the
-surface matching on skipped frames, the First Person/Player/Creatures object groups and the
+surface matching on skipped frames, the Player/NPC/Creature object groups and the
 per-category control mask follow [Theo's Render Pipeline](https://github.com/theosw/theosrenderpipeline)
 (GPL-3.0), whose Neural Rendering integration uses the same ideas.
 
@@ -838,18 +838,20 @@ from the geometry's owning actor:
   along the hairline and braid. `IsHair` overrides the technique-derived
   category in every permutation except `HAIR` itself.
 - The object group is a two-bit value in `ExtraFlags::NeuralObjectGroupLow`
-  (bit 28) and `NeuralObjectGroupHigh` (bit 10). Geometry under the player's
-  first-person root (`Get3D(true)`) is First Person; otherwise geometry owned
-  by the player is Player, and geometry owned by an actor without
-  `ActorTypeNPC` is Creature. This follows theosw/theosrenderpipeline (TRP),
-  which classifies the same groups by walking the geometry's ancestry.
+  (bit 28) and `NeuralObjectGroupHigh` (bit 10), taken from the geometry's
+  owning actor: the player is Player, another actor with `ActorTypeNPC` is
+  NPC, any other actor is Creature, and geometry no actor owns is Everything
+  Else. This follows theosw/theosrenderpipeline (TRP), which classifies
+  actors into the same groups.
 
 ### Object groups
 
-First Person, Player and Creatures say who geometry belongs to rather than
-what it is made of, so they sit beside the material instead of replacing it:
-the player's face is Skin and Player, and a wolf's body is Skin and Creature. Each group has the same `CategoryStrengths`
-block as a material, in settings slots 7-9 after the seven materials
+Player, NPCs, Creatures and Everything Else say who geometry belongs to rather
+than what it is made of, so they sit beside the material instead of replacing
+it: the player's face is Skin and Player, a wolf's body is Skin and Creature,
+and a wall is Everything Else in both. Every pixel has exactly one group, as it
+has exactly one material. Each group has the same `CategoryStrengths` block as
+a material, in settings slots 7-10 after the seven materials
 (`NeuralRendering::MaterialCategory`). `DecodeColorCS` multiplies a tap's
 material strengths by its group's (`CategoryStrengths.hlsli`,
 `NeuralCategoryStrength`), and a group's hue guard adds to its material's.
@@ -857,7 +859,10 @@ The groups default to neutral, so the material settings, including Skin's
 colour damping on the player, apply unchanged until a group is edited. Band
 separation is checked over every material and group pair, because the product
 can differ where neither factor does on its own. The category debug view draws
-groups as diagonal stripes over the material colour.
+Player, NPC and Creature pixels as diagonal stripes over the material colour.
+
+First-person arms and weapons have no group of their own: they take whatever
+their owning actor gives them.
 
 ### Model controls per category (control mask)
 

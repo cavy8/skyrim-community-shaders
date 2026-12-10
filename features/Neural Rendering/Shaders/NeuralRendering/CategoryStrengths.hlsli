@@ -22,24 +22,18 @@ NeuralCategoryCode NeuralUnpackCategoryCode(float packed)
 
 /**
  * One per-slot setting (a float4[3] array of TransferParams) for a pixel: its material's value times its
- * object group's, or the material's alone without a group.
+ * object group's.
  */
 float NeuralCategoryStrength(float4 slots[3], NeuralCategoryCode code)
 {
-	float value = slots[code.material >> 2][code.material & 3];
-	if (code.group != NeuralRenderingCategories::NoGroup) {
-		uint slot = NeuralRenderingCategories::GroupSlotBase + code.group;
-		value *= slots[slot >> 2][slot & 3];
-	}
-	return value;
+	uint groupSlot = NeuralRenderingCategories::GroupSlotBase + code.group;
+	return slots[code.material >> 2][code.material & 3] * slots[groupSlot >> 2][groupSlot & 3];
 }
 
 /** One for a slot bitmask (such as HueGuardMask) set on the pixel's material or its object group. */
 float NeuralCategoryFlag(uint mask, NeuralCategoryCode code)
 {
-	uint bits = mask >> code.material;
-	if (code.group != NeuralRenderingCategories::NoGroup)
-		bits |= mask >> (NeuralRenderingCategories::GroupSlotBase + code.group);
+	uint bits = (mask >> code.material) | (mask >> (NeuralRenderingCategories::GroupSlotBase + code.group));
 	return float(bits & 1u);
 }
 

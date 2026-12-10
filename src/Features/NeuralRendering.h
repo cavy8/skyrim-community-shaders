@@ -62,9 +62,8 @@ struct NeuralRendering : Feature
 	 * @brief Settings slots of the categories encoded in the deferred Masks2 target, mirrored by
 	 * NeuralRenderingCategories.hlsli.
 	 *
-	 * The first seven are materials: every pixel has exactly one. From kFirstPerson on they are object
-	 * groups, stored beside the material: a grouped pixel keeps its material, and the group's strengths
-	 * multiply the material's.
+	 * The first seven are materials. From kEverythingElseGroup on they are object groups, stored beside
+	 * the material. Every pixel has one of each, and its group's strengths multiply its material's.
 	 */
 	enum class MaterialCategory : std::uint32_t
 	{
@@ -75,26 +74,25 @@ struct NeuralRendering : Feature
 		kFoliage,
 		kLandscape,
 		kEquipment,
-		kFirstPerson,
+		kEverythingElseGroup,
 		kPlayer,
+		kNpc,
 		kCreature,
 		kCount
 	};
 
-	/** @brief Object group a lighting draw belongs to, as Masks2 stores it (0 = none). */
+	/** @brief Object group a lighting draw belongs to, as Masks2 stores it. */
 	enum class ObjectGroup : std::uint32_t
 	{
-		kNone = 0,
-		kFirstPerson,  ///< The player's first-person arms, hands and weapons.
-		kPlayer,       ///< The player's third-person body and equipment.
-		kCreature,     ///< Actors whose race lacks the ActorTypeNPC keyword.
+		kEverythingElse = 0,  ///< Geometry no actor owns.
+		kPlayer,              ///< The player's body and equipment.
+		kNpc,                 ///< Other actors whose race has the ActorTypeNPC keyword.
+		kCreature,            ///< Actors whose race lacks the ActorTypeNPC keyword.
 	};
 
 	static constexpr std::size_t kMaterialCategoryCount = static_cast<std::size_t>(MaterialCategory::kCount);
-	/// Slots below this are materials; the rest are object groups.
-	static constexpr std::size_t kMaterialSlotCount = static_cast<std::size_t>(MaterialCategory::kFirstPerson);
-	/// Object group values, including kNone.
-	static constexpr std::size_t kObjectGroupCount = kMaterialCategoryCount - kMaterialSlotCount + 1;
+	/// Slots below this are materials; the rest are object groups, in ObjectGroup order.
+	static constexpr std::size_t kMaterialSlotCount = static_cast<std::size_t>(MaterialCategory::kEverythingElseGroup);
 	using CategoryStrengthArray = std::array<CategoryStrengths, kMaterialCategoryCount>;
 
 	/** @brief How the colour handed to Evaluate() is encoded; mirrored by ColorTransfer.hlsli. */
@@ -301,8 +299,9 @@ struct NeuralRendering : Feature
 		CategoryStrengths landscapeStrengths;
 		CategoryStrengths equipmentStrengths;
 		/// Object groups; neutral by default, so the material strengths apply unchanged.
-		CategoryStrengths firstPersonStrengths;
+		CategoryStrengths everythingElseGroupStrengths;
 		CategoryStrengths playerStrengths;
+		CategoryStrengths npcStrengths;
 		CategoryStrengths creatureStrengths;
 		bool depthAwareResolve = false;  // Experimental; see Options::depthAwareResolve.
 		bool alternateFrames = false;

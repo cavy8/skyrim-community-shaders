@@ -4144,7 +4144,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// DecodeColorCS's tent filter recovers a coverage-weighted mix. Additive layers keep the surface beneath.
 	const bool masks2Additive = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
 	float masks2Coverage = !masks2Additive && (screenNoise * screenNoise) < psout.Diffuse.w ? 1.0 : 0.0;
-	// Object group (first person, player, creature) is independent of the material above.
+	// Object group (everything else, player, NPC, creature) is independent of the material above.
 	uint neuralRenderingGroup = ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupLow) ? 1u : 0u) |
 	                            ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupHigh) ? 2u : 0u);
 	psout.Masks2 = float4(NeuralRenderingCategories::Pack(1.0 - vertexAO, neuralRenderingCategory, neuralRenderingGroup), characterLightFill / (1.0 + characterLightFill), 0, masks2Coverage);

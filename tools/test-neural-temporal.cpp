@@ -251,15 +251,23 @@ struct Harness
 		history.fill({ 0, 0, nearDepth, 1 });
 		params[11] = 0;
 		decodeCase("fresh evaluation keeps enhancement", 0.75f);
-		// An object group's strengths multiply its material's; a pixel without a group ignores them.
-		categories.fill({ (1.0f + 8.0f) / 65535.0f, 0, 0, 0 });  // Skin, First Person
-		SetFloat(kCategoryTransferStrengths + 7, 0.0f);
-		decodeCase("first-person group strength removes the edit", 0.5f);
-		SetFloat(kCategoryTransferStrengths + 7, 0.5f);
+		// An object group's strengths (slots 7-10: Everything Else, Player, NPC, Creature) multiply its
+		// material's; other groups' do not apply.
+		categories.fill({ (1.0f + 8.0f) / 65535.0f, 0, 0, 0 });  // Skin, Player
+		SetFloat(kCategoryTransferStrengths + 8, 0.0f);
+		decodeCase("player group strength removes the edit", 0.5f);
+		SetFloat(kCategoryTransferStrengths + 8, 0.5f);
 		ExpectBetween("group strength scales the edit", decodePixel(), 0.5f, 0.75f);
-		categories.fill({ 1.0f / 65535.0f, 0, 0, 0 });  // Skin, no group
-		decodeCase("ungrouped pixel ignores group strengths", 0.75f);
+		categories.fill({ 1.0f / 65535.0f, 0, 0, 0 });  // Skin, Everything Else
+		decodeCase("other groups' strengths do not apply", 0.75f);
+		SetFloat(kCategoryTransferStrengths + 7, 0.0f);
+		decodeCase("everything-else group strength removes the edit", 0.5f);
 		SetFloat(kCategoryTransferStrengths + 7, 1.0f);
+		SetFloat(kCategoryTransferStrengths + 8, 1.0f);
+		categories.fill({ (1.0f + 16.0f) / 65535.0f, 0, 0, 0 });  // Skin, NPC
+		SetFloat(kCategoryTransferStrengths + 9, 0.0f);
+		decodeCase("npc group strength removes the edit", 0.5f);
+		SetFloat(kCategoryTransferStrengths + 9, 1.0f);
 		categories.fill({ 0, 0, 0, 0 });
 		params[11] = 1;
 		motion.fill({ 0, 0, 0, 0 });
@@ -296,11 +304,11 @@ struct Harness
 		Expect("mask tone is global x material", pixel[1], 0.75f);
 		Expect("mask structure untouched", pixel[2], 1.0f);
 		Expect("mask alpha", pixel[3], 1.0f);
-		SetFloat(kCategoryLocalStructure + 7, 0.0f);  // First Person
-		Expect("ungrouped pixel ignores group structure", maskPixel()[2], 1.0f);
-		categories.fill({ (1.0f + 8.0f) / 65535.0f, 0, 0, 0 });
-		Expect("first-person group removes structure", maskPixel()[2], 0.0f);
-		SetFloat(kCategoryLocalStructure + 7, 1.0f);
+		SetFloat(kCategoryLocalStructure + 8, 0.0f);  // Player
+		Expect("other groups' structure does not apply", maskPixel()[2], 1.0f);
+		categories.fill({ (1.0f + 8.0f) / 65535.0f, 0, 0, 0 });  // Skin, Player
+		Expect("player group removes structure", maskPixel()[2], 0.0f);
+		SetFloat(kCategoryLocalStructure + 8, 1.0f);
 		SetFloat(kControlMaskParams + 3, 0.25f);
 		Expect("skin carries skin structure", maskPixel()[2], 0.25f);
 		categories.fill({ 0, 0, 0, 0 });

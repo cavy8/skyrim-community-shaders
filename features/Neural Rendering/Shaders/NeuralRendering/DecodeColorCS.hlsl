@@ -100,14 +100,14 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint groupIndex : SV_Gro
 	if (DebugCategoryView != 0) {
 		NeuralCategoryCode code;
 		code.material = NeuralRenderingCategories::EverythingElse;
-		code.group = NeuralRenderingCategories::NoGroup;
+		code.group = NeuralRenderingCategories::EverythingElseGroup;
 		if (all(GuideSize > 0)) {
 			float2 guideCoord = NeuralGuidePosition(dispatchThreadID.xy, GuideSize, ActiveSize, GuideJitterOffset) - 0.5;
 			int2 guideTexel = clamp((int2)round(guideCoord), int2(0, 0), int2(GuideSize) - 1);
 			code = NeuralUnpackCategoryCode(MaterialCategories.Load(int3(guideTexel, 0)));
 		}
 		float3 debugColor = NeuralRenderingCategories::DebugColor(code.material);
-		if (code.group != NeuralRenderingCategories::NoGroup && ((dispatchThreadID.x + dispatchThreadID.y) & 8u) != 0)
+		if (code.group != NeuralRenderingCategories::EverythingElseGroup && ((dispatchThreadID.x + dispatchThreadID.y) & 8u) != 0)
 			debugColor = NeuralRenderingCategories::GroupDebugColor(code.group);
 		DestinationColor[dispatchThreadID.xy] = float4(debugColor, 1.0);
 		return;

@@ -1196,18 +1196,14 @@ struct NeuralRenderingBackend::State
 			transferParams.categoryBroadLuminosity[index] = std::clamp(inputs.categoryBroadLuminosity[index], 0.0f, 2.0f);
 			transferParams.categoryDetailLuminosity[index] = std::clamp(inputs.categoryDetailLuminosity[index], 0.0f, 2.0f);
 		}
-		// A pixel's effective strength is global x material x group (one without a group), so check every
-		// pair; mirrors NeuralRendering::BandsSeparated.
+		// A pixel's effective strength is global x material x group, so check every pair; mirrors
+		// NeuralRendering::BandsSeparated.
 		bool bandsSeparated = false;
 		constexpr std::size_t materialCount = FrameInputs::kMaterialCount;
 		for (std::size_t material = 0; material < materialCount; ++material) {
-			for (std::size_t group = 0; group <= FrameInputs::kCategoryCount - materialCount; ++group) {
-				const std::size_t slot = materialCount - 1 + group;  // Group g's slot; unused for g = 0.
-				const bool grouped = group != 0;
-				const float broad = transferParams.categoryBroadLuminosity[material] *
-				                    (grouped ? transferParams.categoryBroadLuminosity[slot] : 1.0f);
-				const float detail = transferParams.categoryDetailLuminosity[material] *
-				                     (grouped ? transferParams.categoryDetailLuminosity[slot] : 1.0f);
+			for (std::size_t group = materialCount; group < FrameInputs::kCategoryCount; ++group) {
+				const float broad = transferParams.categoryBroadLuminosity[material] * transferParams.categoryBroadLuminosity[group];
+				const float detail = transferParams.categoryDetailLuminosity[material] * transferParams.categoryDetailLuminosity[group];
 				bandsSeparated |= std::abs(transferParams.broadLuminosity * broad - transferParams.bandParams[0] * detail) > 1e-4f;
 			}
 		}

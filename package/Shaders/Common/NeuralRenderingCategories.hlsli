@@ -14,13 +14,13 @@ namespace NeuralRenderingCategories
 	static const uint MaterialCount = 7;
 
 	// Object groups, stored beside the material: who the geometry belongs to rather than what it is made
-	// of. A grouped pixel keeps its material; the group's strengths multiply the material's.
-	static const uint NoGroup = 0;
-	static const uint FirstPerson = 1;  // The player's first-person arms, hands and weapons.
-	static const uint Player = 2;       // The player's third-person body and equipment.
-	static const uint Creature = 3;     // Actors whose race lacks the ActorTypeNPC keyword.
-	/// Settings slot of group g (g >= 1) is GroupSlotBase + g, after the seven materials.
-	static const uint GroupSlotBase = MaterialCount - 1;
+	// of. Every pixel has one; its strengths multiply the material's.
+	static const uint EverythingElseGroup = 0;  // Geometry no actor owns.
+	static const uint Player = 1;               // The player's body and equipment.
+	static const uint Npc = 2;                  // Other actors whose race has the ActorTypeNPC keyword.
+	static const uint Creature = 3;             // Actors whose race lacks the ActorTypeNPC keyword.
+	/// Settings slot of group g is GroupSlotBase + g, after the seven materials.
+	static const uint GroupSlotBase = MaterialCount;
 
 	static const uint MaterialMask = 0x7;
 	static const uint GroupShift = 3;
@@ -32,7 +32,7 @@ namespace NeuralRenderingCategories
 	 * Stores a material category and object group in the low five bits of the
 	 * R16_UNORM Masks2.x value while preserving the upper eleven bits of its vertex-AO value.
 	 */
-	float Pack(float vertexAOStorage, uint category, uint group = NoGroup)
+	float Pack(float vertexAOStorage, uint category, uint group = EverythingElseGroup)
 	{
 		uint packed = (uint)round(saturate(vertexAOStorage) * R16UnormMaximum);
 		uint code = min(category, MaterialMask) | (min(group, GroupMask) << GroupShift);
@@ -77,14 +77,14 @@ namespace NeuralRenderingCategories
 		}
 	}
 
-	/** Fixed debug stripe colors for object groups; NoGroup has none. */
+	/** Fixed debug stripe colors for object groups; EverythingElseGroup has none. */
 	float3 GroupDebugColor(uint group)
 	{
 		switch (group) {
-		case FirstPerson:
-			return float3(1.0, 0.0, 1.0);
 		case Player:
 			return float3(1.0, 1.0, 1.0);
+		case Npc:
+			return float3(1.0, 0.0, 1.0);
 		default:
 			return float3(0.0, 0.3, 1.0);
 		}
