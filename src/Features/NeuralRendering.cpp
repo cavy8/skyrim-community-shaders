@@ -41,6 +41,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	showAdvanced,
 	placement,
 	style,
+	network,
 	intensity,
 	colorStrength,
 	proxyCurve,
@@ -88,6 +89,7 @@ namespace
 		{
 			static_cast<uint>(NeuralRendering::Placement::kFinishedImage),
 			0,      // Default style
+			0,      // Performance network
 			1.0f,   // intensity
 			1.0f,   // localToneStrength
 			1.0f,   // localStructureStrength
@@ -116,6 +118,7 @@ namespace
 		{
 			static_cast<uint>(NeuralRendering::Placement::kAfterUpscaling),
 			2,      // Cinematic style
+			0,      // Performance network
 			0.8f,   // intensity
 			0.75f,  // localToneStrength
 			0.9f,   // localStructureStrength
@@ -171,6 +174,8 @@ namespace
 		}
 		if (a_values.style > 2)
 			a_values.style = 2;
+		if (a_values.network > 1)
+			a_values.network = 0;
 		SanitizeFloat(a_values.intensity, 0.8f, 0.0f, 2.0f);
 		SanitizeFloat(a_values.colorStrength, 1.0f, 0.0f, 2.0f);
 		SanitizeFloat(a_values.localToneStrength, 1.0f, 0.0f, 2.0f);
@@ -198,6 +203,7 @@ namespace
 			{ "format", kUserPresetFormat },
 			{ "placement", a_values.placement },
 			{ "style", a_values.style },
+			{ "network", a_values.network },
 			{ "intensity", a_values.intensity },
 			{ "localToneStrength", a_values.localToneStrength },
 			{ "localStructureStrength", a_values.localStructureStrength },
@@ -224,6 +230,7 @@ namespace
 		PresetValues values = a_fallback;
 		values.placement = a_json.value("placement", values.placement);
 		values.style = a_json.value("style", values.style);
+		values.network = a_json.value("network", values.network);
 		values.intensity = a_json.value("intensity", values.intensity);
 		values.localToneStrength = a_json.value("localToneStrength", values.localToneStrength);
 		values.localStructureStrength = a_json.value("localStructureStrength", values.localStructureStrength);
@@ -328,6 +335,7 @@ namespace
 		inputs.localStructureStrength = options.localStructureStrength;
 		inputs.skinStructureStrength = options.skinStructureStrength;
 		inputs.style = options.style;
+		inputs.network = options.network;
 		inputs.superResolutionQualityMode = options.superResolutionQualityMode;
 		inputs.superResolutionPreset = options.superResolutionPreset;
 		inputs.automaticMask = options.automaticMask;
@@ -533,6 +541,7 @@ NeuralRendering::PresetValues NeuralRendering::CapturePresetValues() const
 	PresetValues values{};
 	values.placement = settings.placement;
 	values.style = settings.style;
+	values.network = settings.network;
 	values.intensity = settings.intensity;
 	values.localToneStrength = settings.localToneStrength;
 	values.localStructureStrength = settings.localStructureStrength;
@@ -557,6 +566,7 @@ void NeuralRendering::ApplyPresetValues(const PresetValues& a_values)
 {
 	settings.placement = a_values.placement;
 	settings.style = a_values.style;
+	settings.network = a_values.network;
 	settings.intensity = a_values.intensity;
 	settings.localToneStrength = a_values.localToneStrength;
 	settings.localStructureStrength = a_values.localStructureStrength;
@@ -580,7 +590,7 @@ bool NeuralRendering::MatchesPresetValues(const PresetValues& a_values) const
 {
 	const auto& preset = a_values;
 	// Placement and NR Intensity are basic controls; moving either keeps the preset.
-	if (settings.style != preset.style || settings.automaticMask != preset.automaticMask ||
+	if (settings.style != preset.style || settings.network != preset.network || settings.automaticMask != preset.automaticMask ||
 		settings.proxyCurve != preset.proxyCurve || settings.ratioGuardEnabled != preset.ratioGuardEnabled ||
 		settings.depthAwareResolve != preset.depthAwareResolve)
 		return false;
@@ -887,6 +897,21 @@ void NeuralRendering::DrawSettings()
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("style_tooltip"), "Choose the Neural Rendering visual style."));
+		}
+
+		const char* neuralNetworks[] = {
+			T(TKEY("network_performance"), "Performance"),
+			T(TKEY("network_quality"), "Quality")
+		};
+		{
+			int neuralNetwork = static_cast<int>(settings.network);
+			const SceneWidgetInterceptor::ProxyScope proxy(&settings.network, 1.0f);
+			if (ImGui::Combo(T(TKEY("network"), "NR Network"), &neuralNetwork, neuralNetworks, IM_ARRAYSIZE(neuralNetworks)) && !scenePage)
+				settings.network = static_cast<uint>(std::clamp(neuralNetwork, 0, 1));
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(T(TKEY("network_tooltip"),
+				"Choose which neural network the model runs. Performance is the smaller, faster network and is the default. Quality is the older network: it is slower and may look sharper. Older runtimes only include the older network, so this has no effect there. Changing it rebuilds the model."));
 		}
 
 		ImGui::SliderFloat(T(TKEY("local_tone"), "Local Tone Strength"), &settings.localToneStrength, 0.0f, 2.0f, "%.2f");
@@ -1788,6 +1813,7 @@ NeuralRendering::Options NeuralRendering::MakeOptions() const
 	const auto& upscalingSettings = globals::features::upscaling.settings;
 	Options options{};
 	options.style = settings.style;
+	options.network = settings.network;
 	options.intensity = settings.intensity;
 	options.colorStrength = settings.colorStrength;
 	options.transferStrength = settings.transferStrength;

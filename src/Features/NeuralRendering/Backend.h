@@ -120,6 +120,9 @@ public:
 		float localStructureStrength = 1.0f;
 		float skinStructureStrength = -1.0f;
 		std::uint32_t style = 3;
+		/// Model network: 0 the runtime's smaller, faster model, 1 the older one. Changing it rebuilds the
+		/// model.
+		std::uint32_t network = 0;
 		std::uint32_t outputWidth = 0;   ///< Separate-upscaling output width; zero for ordinary Evaluate().
 		std::uint32_t outputHeight = 0;  ///< Separate-upscaling output height.
 		std::uint32_t superResolutionQualityMode = 1;

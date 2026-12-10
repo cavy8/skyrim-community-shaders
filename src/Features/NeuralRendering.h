@@ -136,6 +136,7 @@ struct NeuralRendering : Feature
 	struct Options
 	{
 		uint32_t style = 3;
+		uint32_t network = 0;
 		float intensity = 0.8f;
 		float colorStrength = 1.0f;
 		/// Weight of the model's edit (0..2): zero leaves the frame untouched, one applies it exactly.
@@ -240,6 +241,8 @@ struct NeuralRendering : Feature
 		bool showAdvanced = false;
 		uint placement = static_cast<uint>(Placement::kFinishedImage);
 		uint style = 0;  // 0=Default, 1=Natural, 2=Cinematic
+		/// 0=Performance (the runtime's smaller, faster model), 1=Quality (the older model). Rebuilds the model.
+		uint network = 0;
 		float intensity = 1.0f;
 		float colorStrength = 1.0f;
 		/// How the scene-linear placements build the proxy (see ProxyCurve).
@@ -286,6 +289,7 @@ struct NeuralRendering : Feature
 	{
 		uint placement;
 		uint style;
+		uint network;  ///< Same values as Settings::network.
 		float intensity;
 		float localToneStrength;
 		float localStructureStrength;

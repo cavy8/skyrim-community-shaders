@@ -269,6 +269,8 @@ struct NeuralRenderingBackend::State
 	std::uint32_t lastGuideHeight = 0;
 	std::uint32_t lastModelWidth = 0;
 	std::uint32_t lastModelHeight = 0;
+	/// Network the model was last created with; see Run.
+	std::uint32_t lastNetwork = 0;
 
 	/// Model raster the caller most recently asked for and how many consecutive
 	/// frames it has been asked for; see SettleModelRaster.
@@ -932,6 +934,7 @@ struct NeuralRenderingBackend::State
 		tuning.localStructureStrength = inputs.localStructureStrength;
 		tuning.skinStructureStrength = inputs.skinStructureStrength;
 		tuning.style = inputs.style;
+		tuning.network = inputs.network;
 		tuning.useAutoMask = inputs.automaticMask;
 		tuning.uiCorrection = false;  // Neural Rendering never runs after the UI composite.
 
@@ -1015,6 +1018,15 @@ struct NeuralRenderingBackend::State
 			lastGuideHeight = guideHeight;
 			lastModelWidth = modelWidth;
 			lastModelHeight = modelHeight;
+		}
+		// The network is fixed when the feature is created: drain the queue and drop the feature so the next
+		// evaluation rebuilds it with the new model and no history from the old one.
+		if (inputs.network != lastNetwork) {
+			if (!interop.WaitForIdle())
+				return LatchFailure("network change", interop.LastError());
+			NeuralRenderingNGX::Runtime::Instance().ResetFeature();
+			lastNetwork = inputs.network;
+			resetPending = true;
 		}
 		if (inputs.colorIn != lastColorInput) {
 			if (!inputs.continuousColorSource)
@@ -1485,6 +1497,7 @@ struct NeuralRenderingBackend::State
 		lastGuideHeight = 0;
 		lastModelWidth = 0;
 		lastModelHeight = 0;
+		lastNetwork = 0;
 		requestedModelWidth = 0;
 		requestedModelHeight = 0;
 		requestedModelStableFrames = 0;

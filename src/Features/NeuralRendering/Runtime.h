@@ -13,7 +13,8 @@ namespace NeuralRenderingNGX
 {
 	/**
 	 * @brief Feature 18 DLSSNR.* tuning parameters supplied from current Neural Rendering settings on
-	 * every evaluation. Style changes require a temporal reset, not feature recreation.
+	 * every evaluation. Style changes require a temporal reset, not feature recreation; the network is a
+	 * creation-time hint, so changing it recreates the feature.
 	 */
 	struct Tuning
 	{
@@ -22,6 +23,8 @@ namespace NeuralRenderingNGX
 		float localStructureStrength = 1.0f;
 		float skinStructureStrength = -1.0f;
 		std::uint32_t style = 3;
+		/// DLSSNR.Hint.Render.Preset: 0 the runtime's default, smaller and faster model; 1 the older model.
+		std::uint32_t network = 0;
 		bool useAutoMask = true;
 		bool uiCorrection = false;
 	};
@@ -182,6 +185,7 @@ namespace NeuralRenderingNGX
 		// Creation extents; per-frame active regions are supplied as NGX subrects.
 		std::uint32_t featureOutputWidth_ = 0;
 		std::uint32_t featureOutputHeight_ = 0;
+		std::uint32_t featureNetwork_ = 0;
 		std::uint32_t superResolutionInputWidth_ = 0;
 		std::uint32_t superResolutionInputHeight_ = 0;
 		std::uint32_t superResolutionOutputWidth_ = 0;

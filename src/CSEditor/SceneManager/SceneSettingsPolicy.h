@@ -67,6 +67,8 @@ namespace SceneSettingsPolicy
 		{ "NeuralRendering", "resolutionScale" },
 		{ "NeuralRendering", "resolutionScaleX" },
 		{ "NeuralRendering", "resolutionScaleY" },
+		// Fixed when the model is created: a blend would rebuild it.
+		{ "NeuralRendering", "network" },
 		{ "LinearLighting", "enableACEScg" },
 		{ "LinearLighting", "useWithEffects11" },
 		{ "PostProcessing", "Border" },

@@ -534,7 +534,8 @@ namespace NeuralRenderingNGX
 			return false;
 
 		// EnsureResources() drains the queue before a raster change releases the feature handle.
-		const bool dimensionsChanged = featureOutputWidth_ != outputWidth || featureOutputHeight_ != outputHeight;
+		const bool dimensionsChanged = featureOutputWidth_ != outputWidth || featureOutputHeight_ != outputHeight ||
+		                               featureNetwork_ != tuning.network;
 		if (featureHandle_ && dimensionsChanged) {
 			release(static_cast<NVSDK_NGX_Handle*>(featureHandle_));
 			featureHandle_ = nullptr;
@@ -550,7 +551,7 @@ namespace NeuralRenderingNGX
 
 			// The render preset is creation-time state. Initial tuning is also supplied for compatibility
 			// with the private Feature 18 interface; evaluation writes below are the live tuning path.
-			parameters->Set("DLSSNR.Hint.Render.Preset", 0u);
+			parameters->Set("DLSSNR.Hint.Render.Preset", tuning.network);
 			parameters->Set("DLSSNR.Intensity", tuning.intensity);
 			parameters->Set("DLSSNR.Style", tuning.style);
 			parameters->Set("DLSSNR.LocalToneStrength", tuning.localToneStrength);
@@ -568,6 +569,7 @@ namespace NeuralRenderingNGX
 			featureHandle_ = handle;
 			featureOutputWidth_ = outputWidth;
 			featureOutputHeight_ = outputHeight;
+			featureNetwork_ = tuning.network;
 			reset = true;
 		}
 
@@ -761,6 +763,7 @@ namespace NeuralRenderingNGX
 		}
 		featureHandle_ = nullptr;
 		featureOutputWidth_ = featureOutputHeight_ = 0;
+		featureNetwork_ = 0;
 		successfulFrames_ = 0;
 	}
 

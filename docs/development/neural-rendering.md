@@ -909,6 +909,7 @@ preset only records where the current values came from.
 |---|---|---|
 | Placement | Finished Image | After Upscaling |
 | NR Style | Default (0) | Cinematic (2) |
+| NR Network | Performance (0) | Performance (0) |
 | NR Intensity | 1.0 | 0.8 |
 | Local Tone / Local Structure | 1.0 / 1.0 | 0.75 / 0.9 |
 | Skin Structure | Auto (-1) | 0.9 |
@@ -942,6 +943,15 @@ is zero. Its guard is the +-1 stop that build always applied; see *Ratio guard A
 Presets never touch Enable, Model Resolution, Alternate Frames, Show Advanced, or the
 runtime-only comparison aids, so switching one never moves the frame's cost or hides a
 comparison the user set up.
+
+**NR Network** (Advanced) is `DLSSNR.Hint.Render.Preset`: Performance (0) is the runtime's
+smaller, faster network and Quality (1) is the older one, the only network a 310.8 runtime has
+(it runs that one whichever is chosen). Unlike the other tuning values it is fixed when Feature
+18 is created, so `Run` drains the queue and calls `Runtime::ResetFeature()` when it changes and
+the next evaluation rebuilds the feature with a fresh history. Every built-in preset stores
+Performance, user presets save it with the rest, and the Scene Manager leaves it out because a
+blend would rebuild the model. The setting follows
+[TRP](https://github.com/theosw/theosrenderpipeline)'s network choice.
 
 ### Behaviour
 
