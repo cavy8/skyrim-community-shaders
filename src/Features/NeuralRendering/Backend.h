@@ -60,9 +60,10 @@ public:
 		/// Guide projection jitter relative to color, in guide texels. Zero when both share the same jitter.
 		float guideJitterOffsetX = 0.0f;
 		float guideJitterOffsetY = 0.0f;
-		/// Model raster relative to the colour active region, per axis (0.25..1).
+		/// Model raster relative to the colour active region, per axis (NeuralRenderingModelScale).
 		/// Below one the model runs on a downsampled proxy and only its bounded
-		/// edit returns to the full-resolution frame.
+		/// edit returns to the full-resolution frame; above one it runs on an enlarged
+		/// proxy and the edit is read back at the frame's resolution.
 		float resolutionScaleX = 1.0f;
 		float resolutionScaleY = 1.0f;
 		/// How @c colorIn is encoded: 0 = linear open-ended HDR scene colour, 1 = finished

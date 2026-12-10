@@ -3,6 +3,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "NeuralRendering/ModelScale.h"
 
 #include <array>
 #include <atomic>
@@ -192,7 +193,8 @@ struct NeuralRendering : Feature
 		float guideJitterOffsetX = 0.0f;
 		float guideJitterOffsetY = 0.0f;
 
-		/// Per-axis model scale (0.25..1). Changes are debounced before rebuilding shared resources.
+		/// Per-axis model scale (NeuralRenderingModelScale::kMinimum..kMaximum). Above one the scene is enlarged
+		/// for the model. Changes are debounced before rebuilding shared resources.
 		float resolutionScaleX = 1.0f;
 		float resolutionScaleY = 1.0f;
 

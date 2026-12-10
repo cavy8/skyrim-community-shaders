@@ -1292,7 +1292,7 @@ static std::vector<InputCombo> DeriveCSEditorKey(const std::vector<InputCombo>& 
 	return { InputCombo::Keyboard(VK_SHIFT), InputCombo::Keyboard(baseKey) };
 }
 
-// Step Neural Rendering scales within [0.25, 1.0], rounded to two decimals, and queue a HUD message.
+// Step Neural Rendering scales within NeuralRenderingModelScale, rounded to two decimals, and queue a HUD message.
 static void StepNeuralRenderingScale(float delta)
 {
 	auto& neuralRendering = globals::features::neuralRendering;
@@ -1301,7 +1301,7 @@ static void StepNeuralRenderingScale(float delta)
 	auto& nrSettings = neuralRendering.settings;
 
 	auto clampRound = [](float value) {
-		value = std::clamp(value, 0.25f, 1.0f);
+		value = std::clamp(value, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
 		return std::round(value * 100.0f) / 100.0f;
 	};
 

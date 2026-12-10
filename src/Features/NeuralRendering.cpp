@@ -828,21 +828,21 @@ void NeuralRendering::DrawSettings()
 			"Uniform scales model width and height equally. Per-Axis lets you adjust them separately to balance detail and performance."));
 	}
 	if (settings.resolutionMode == 0) {
-		ImGui::SliderFloat(T(TKEY("resolution_scale"), "Resolution Scale"), &settings.resolutionScale, 0.25f, 1.0f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("resolution_scale"), "Resolution Scale"), &settings.resolutionScale, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("resolution_scale_tooltip"),
-				"Model resolution relative to the image it processes. Lower values improve performance while preserving original image detail, but may reduce enhancement quality. Changes apply when the slider settles."));
+				"Model resolution relative to the image it processes. Lower values improve performance while preserving original image detail, but may reduce enhancement quality. Values above 1.00 enlarge the image for the model, which gives smaller, more distant subjects such as characters at normal viewing distance the strong effect it normally has on close-ups. Cost grows with the area: about 1.6x at 1.25 and 4x at 2.00, so it is most practical before upscaling. Changes apply when the slider settles."));
 		}
 	} else {
-		ImGui::SliderFloat(T(TKEY("resolution_scale_x"), "Horizontal Scale"), &settings.resolutionScaleX, 0.25f, 1.0f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("resolution_scale_x"), "Horizontal Scale"), &settings.resolutionScaleX, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("resolution_scale_x_tooltip"),
-				"Model width relative to the frame width. Changes apply once the slider settles."));
+				"Model width relative to the frame width. Values above 1.00 enlarge the image for the model at a cost that grows with the area. Changes apply once the slider settles."));
 		}
-		ImGui::SliderFloat(T(TKEY("resolution_scale_y"), "Vertical Scale"), &settings.resolutionScaleY, 0.25f, 1.0f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("resolution_scale_y"), "Vertical Scale"), &settings.resolutionScaleY, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("resolution_scale_y_tooltip"),
-				"Model height relative to the frame height. Changes apply once the slider settles."));
+				"Model height relative to the frame height. Values above 1.00 enlarge the image for the model at a cost that grows with the area. Changes apply once the slider settles."));
 		}
 	}
 	ImGui::Checkbox(T(TKEY("alternate_frames"), "Alternate Frames (Experimental)"), &settings.alternateFrames);
@@ -1322,10 +1322,9 @@ void NeuralRendering::LoadSettings(json& o_json)
 	}
 	if (settings.resolutionMode > 1)
 		settings.resolutionMode = 1;
-	// Scales above native are not offered; a saved one runs at native.
-	SanitizeFloat(settings.resolutionScale, 1.0f, 0.25f, 1.0f);
-	SanitizeFloat(settings.resolutionScaleX, 1.0f, 0.25f, 1.0f);
-	SanitizeFloat(settings.resolutionScaleY, 1.0f, 0.25f, 1.0f);
+	SanitizeFloat(settings.resolutionScale, 1.0f, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
+	SanitizeFloat(settings.resolutionScaleX, 1.0f, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
+	SanitizeFloat(settings.resolutionScaleY, 1.0f, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
 	if (settings.preset >= static_cast<uint>(Preset::kCount))
 		settings.preset = static_cast<uint>(Preset::kFull);
 

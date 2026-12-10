@@ -556,8 +556,8 @@ resolution. Loading transitions request a one-frame history reset.
 
 The `Model Resolution` controls (ported from
 [DLSSNR-Cost-Scaler](https://github.com/xenmods/DLSSNR-Cost-Scaler)) run
-Feature 18 on a raster smaller than the colour region it processes (0.25..1
-per axis).
+Feature 18 on a raster smaller or larger than the colour region it processes
+(`NeuralRenderingModelScale`, 0.25..2 per axis).
 `Uniform` applies one scale; `Per-Axis` is the proxy's experimental anamorphic
 mode and scales width and height independently (its suggested 0.65 x 0.85 cuts
 the neural workload by ~45%). Per axis the model extent is
@@ -596,12 +596,16 @@ The scaling lives entirely in the existing colour transfer:
   inverse-tonemapped, which *Colour domain* above explains was a dead end, and
   DLSS sharpening already covers RCAS.
 
-**No supersampling.** Scales above one (up to 2, supersampling the model
-input) were offered until 2026-09-26 and removed: the model's cost grows with
-the square of the scale, but the edit is applied as a luminance/chroma ratio to
-the untouched full-resolution frame, so a finer model raster added next to
-nothing visible. `kMaximumResolutionScale` is 1, the sliders and the scale
-hotkeys stop at 1, and `LoadSettings` clamps a saved scale above one to native.
+**Enlarged model (scale above one).** The scene is enlarged for the model, which
+then treats smaller, more distant subjects (characters at normal viewing
+distance) the way it treats close ones at one. The edit is still applied as a
+luminance/chroma ratio to the untouched full-resolution frame, so the gain is
+the model's behaviour on small subjects rather than extra raster detail, and the
+cost grows with the area: about 1.6 times at 1.25 and four times at 2. The
+encode pass enlarges with the neighbourhood-clamped Catmull-Rom kernel it already
+uses at native scale, and the decode pass reads the answer bilinearly, which at
+the 2x cap is already an average of the pixel's whole footprint on the model
+raster. `ScaledExtent` bounds the raster at the 16384-texel texture limit.
 
 Feature 18 is created at the model raster, so a scale change rebuilds it. The
 backend debounces the request (`SettleModelRaster`, 12 stable frames) so a

@@ -5,6 +5,7 @@
 #include "Backend.h"
 
 #include "D3D12Interop.h"
+#include "ModelScale.h"
 #include "Runtime.h"
 
 #include "Globals.h"
@@ -82,9 +83,11 @@ namespace
 	/// Frames the staged readback trails the GPU by, so a Map never waits on it.
 	constexpr std::size_t kDebugReadbackFrames = 3;
 
-	constexpr float kMinimumResolutionScale = 0.25f;
-	/// Native resolution is the maximum model scale.
-	constexpr float kMaximumResolutionScale = 1.0f;
+	constexpr float kMinimumResolutionScale = NeuralRenderingModelScale::kMinimum;
+	/// Above native the scene is enlarged for the model; see NeuralRenderingModelScale::kMaximum.
+	constexpr float kMaximumResolutionScale = NeuralRenderingModelScale::kMaximum;
+	/// Largest 2D texture extent D3D11 and D3D12 allocate, which bounds an enlarged model raster.
+	constexpr std::uint32_t kMaximumModelExtent = 16384;
 	/// Feature 18 is not created below this per-axis extent.
 	constexpr std::uint32_t kMinimumModelExtent = 64;
 	/// Stable frames required before rebuilding the model raster; avoids draining the queue on each slider
@@ -94,8 +97,8 @@ namespace
 	constexpr float kNeuralRatioGuardDisabledValue = 1.0e6f;
 
 	/**
-	 * @brief Scaled model extent, rounded to even texels and floored at kMinimumModelExtent. Scale one
-	 * preserves the active extent.
+	 * @brief Scaled model extent, rounded to even texels and kept within kMinimumModelExtent and
+	 * kMaximumModelExtent. Scale one preserves the active extent.
 	 */
 	std::uint32_t ScaledExtent(std::uint32_t active, float scale)
 	{
@@ -103,7 +106,7 @@ namespace
 		if (std::abs(scale - 1.0f) < 0.005f)
 			return active;
 		const auto scaled = static_cast<std::uint32_t>(std::lround(static_cast<double>(active) * scale)) & ~1u;
-		return std::max(scaled, kMinimumModelExtent);
+		return std::clamp(scaled, kMinimumModelExtent, kMaximumModelExtent);
 	}
 
 	constexpr const wchar_t* kEncodeColorPath = L"Data\\Shaders\\NeuralRendering\\EncodeColorCS.hlsl";
@@ -951,7 +954,8 @@ struct NeuralRenderingBackend::State
 		}
 		commandList->ResourceBarrier(static_cast<UINT>(std::size(barriers)), barriers);
 
-		// Composed motion already spans both frames; NGX only needs the UV-to-pixel scale.
+		// Composed motion already spans both frames; NGX only needs the UV-to-pixel scale. It stays the guide
+		// resolution at every model scale: the model takes the guide-to-colour ratio from the subrects.
 		const bool executed = NeuralRenderingNGX::Runtime::Instance().Execute(commandList,
 			color.resource12.Get(), depth.resource12.Get(), motionVectors.resource12.Get(), output.resource12.Get(),
 			modelWidth, modelHeight, guideWidth, guideHeight, output.desc.Width, output.desc.Height,
