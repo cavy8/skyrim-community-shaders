@@ -1097,9 +1097,9 @@ void NeuralRendering::DrawSettings()
 				"Adjust everything that belongs to you, to NPCs, or to creatures, whatever it is made of. Every pixel has one group as well as one material category, and the group's strengths multiply the category's: a Transfer Strength of 0 on NPCs removes the enhancement from NPCs and everything they wear."));
 		}
 		DrawCategoryStrengths("Player", T(TKEY("group_player"), "Player"), settings.playerStrengths,
-			T(TKEY("group_player_tooltip"), "Your character, including worn and wielded equipment."));
+			T(TKEY("group_player_tooltip"), "Your character: skin, hair, eyes, and worn and wielded equipment."));
 		DrawCategoryStrengths("NPCs", T(TKEY("group_npcs"), "NPCs"), settings.npcStrengths,
-			T(TKEY("group_npcs_tooltip"), "Characters of a humanoid race other than you, including worn and wielded equipment."));
+			T(TKEY("group_npcs_tooltip"), "Characters of a humanoid race other than you: skin, hair, eyes, and worn and wielded equipment."));
 		DrawCategoryStrengths("Creatures", T(TKEY("group_creatures"), "Creatures"), settings.creatureStrengths,
 			T(TKEY("group_creatures_tooltip"), "Animals, monsters, and other actors that are not of a humanoid race."));
 		DrawCategoryStrengths("EverythingElseGroup", T(TKEY("group_everything_else"), "Everything Else"),

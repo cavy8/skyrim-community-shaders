@@ -861,8 +861,12 @@ separation is checked over every material and group pair, because the product
 can differ where neither factor does on its own. The category debug view draws
 Player, NPC and Creature pixels as diagonal stripes over the material colour.
 
-First-person arms and weapons have no group of their own: they take whatever
-their owning actor gives them.
+A group covers everything its actor owns, whatever the material: an NPC's
+hair is Hair and NPC, so the NPC group's strengths reach it like the rest of
+the NPC. Ownership comes from the geometry's `GetUserData()`, which walks up
+to the actor's root node, so head parts, wigs and worn armour all resolve to
+it. First-person arms and weapons have no group of their own: they take
+whatever their owning actor gives them.
 
 ### Model controls per category (control mask)
 
