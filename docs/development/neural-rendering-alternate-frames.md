@@ -18,6 +18,14 @@ depth/category mismatches, and compare RGB instead of luminance alone. Missing
 captures force evaluation; incomplete motion chains reset model history. Raw
 model diagnostics and Frame Hold evaluate every frame.
 
+The depth/category test runs over the four guide texels under the stale answer's
+bilinear footprint, so a silhouette pixel keeps a partial edit instead of toggling
+on one nearest texel. When that footprint mostly shows another surface, the best
+same-surface guide texel within three texels supplies the stale answer instead
+(`NeuralMatchPreviousSurface`), which keeps thin or fast-moving objects edited
+where one-texel motion error would otherwise drop the edit. Beyond three texels,
+or with no matching texel, the pixel shows the clean input.
+
 The history uses one RGBA32F texture at guide resolution (about 31.6 MiB at
 1920x1080), one inexpensive capture pass each frame, and one composition pass on
 evaluations after a skip. Depth rejection is a conservative relative reciprocal

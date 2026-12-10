@@ -167,6 +167,13 @@ struct Harness
 		++checks;
 	}
 
+	void ExpectBetween(const char* name, float actual, float low, float high)
+	{
+		if (!std::isfinite(actual) || actual <= low + 0.0001f || actual >= high - 0.0001f)
+			throw std::runtime_error(std::string(name) + ": got " + std::to_string(actual) + ", expected between " + std::to_string(low) + " and " + std::to_string(high));
+		++checks;
+	}
+
 	void Test(bool reverse, const wchar_t* decodePath)
 	{
 		ResetParams();
@@ -204,11 +211,12 @@ struct Harness
 		original.fill({ 0.5f, 0.5f, 0.5f, 1 });
 		proxy = original;
 		auto decode = Compile(decodePath, reverse);
-		auto decodeCase = [&](const char* name, float expected) {
+		auto decodePixel = [&]() {
 			auto mv = MakeTexture(motion), prev = MakeTexture(history), z = MakeTexture(depth), cat = MakeTexture(categories);
 			auto answer = MakeTexture(model), clean = MakeTexture(original), oldProxy = MakeTexture(proxy);
-			Expect(name, Run(decode.Get(), { answer.srv.Get(), clean.srv.Get(), oldProxy.srv.Get(), z.srv.Get(), cat.srv.Get(), nullptr, nullptr, mv.srv.Get(), nullptr, prev.srv.Get() })[4 * kSize + 4][0], expected);
+			return Run(decode.Get(), { answer.srv.Get(), clean.srv.Get(), oldProxy.srv.Get(), z.srv.Get(), cat.srv.Get(), nullptr, nullptr, mv.srv.Get(), nullptr, prev.srv.Get() })[4 * kSize + 4][0];
 		};
+		auto decodeCase = [&](const char* name, float expected) { Expect(name, decodePixel(), expected); };
 		history.fill({ 0, 0, nearDepth, 0 });
 		decodeCase("matching history preserves enhancement", 0.75f);
 		history.fill({ 0, 0, farDepth, 0 });
@@ -217,6 +225,21 @@ struct Harness
 		decodeCase("same-depth different material stays clean", 0.5f);
 		motion.fill({ 2, 0, 0, 0 });
 		decodeCase("offscreen stale edit stays clean", 0.5f);
+		// A same-surface texel within three guide texels replaces a rejected nearest texel; farther ones do not.
+		motion.fill({ 0, 0, 0, 0 });
+		history.fill({ 0, 0, farDepth, 0 });
+		history[4 * kSize + 6] = { 0, 0, nearDepth, 0 };
+		decodeCase("same surface two texels away is found", 0.75f);
+		history[4 * kSize + 6] = { 0, 0, farDepth, 0 };
+		history[4 * kSize + 0] = { 0, 0, nearDepth, 0 };
+		decodeCase("same surface four texels away stays clean", 0.5f);
+		// Half the bilinear footprint on the same surface keeps part of the edit.
+		history.fill({ 0, 0, farDepth, 0 });
+		history[4 * kSize + 3] = { 0, 0, nearDepth, 0 };
+		motion.fill({ -0.5f / kSize, 0, 0, 0 });
+		ExpectBetween("partial footprint keeps a partial edit", decodePixel(), 0.5f, 0.75f);
+		motion.fill({ 2, 0, 0, 0 });
+		history.fill({ 0, 0, nearDepth, 1 });
 		params[11] = 0;
 		decodeCase("fresh evaluation keeps enhancement", 0.75f);
 		params[11] = 1;

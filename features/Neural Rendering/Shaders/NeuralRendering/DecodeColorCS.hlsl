@@ -123,9 +123,11 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint groupIndex : SV_Gro
 		answerOnScreen = NeuralPreviousGuideTexel(answerUV, GuideSize, PreviousGuideJitter.xy, previousTexel);
 		temporalWeight = 0.0;
 		if (answerOnScreen) {
-			float4 previous = PreviousGuides.Load(int3(previousTexel, 0));
 			uint category = NeuralRenderingCategories::Unpack(MaterialCategories.Load(int3(motionTexel, 0)));
-			temporalWeight = NeuralTemporalSurfaceWeight(GuideDepth.Load(int3(motionTexel, 0)), category, previous);
+			NeuralTemporalMatch match = NeuralMatchPreviousSurface(answerUV, GuideDepth.Load(int3(motionTexel, 0)), category,
+				PreviousGuides, GuideSize, PreviousGuideJitter.xy);
+			answerUV = match.uv;
+			temporalWeight = match.weight;
 		}
 		if (!answerOnScreen)
 			answerUV = uv;  // Never pass a non-finite motion coordinate to a texture sampler.
