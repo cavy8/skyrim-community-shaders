@@ -31,7 +31,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	transferStrength,
 	broadLuminosity,
 	detailLuminosity,
-	hueGuard);
+	hueGuard,
+	localTone,
+	localStructure);
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	NeuralRendering::Settings,
@@ -203,6 +205,8 @@ namespace
 			SanitizeFloat(category.transferStrength, 1.0f, 0.0f, 2.0f);
 			SanitizeFloat(category.broadLuminosity, 1.0f, 0.0f, 2.0f);
 			SanitizeFloat(category.detailLuminosity, 1.0f, 0.0f, 2.0f);
+			SanitizeFloat(category.localTone, 1.0f, 0.0f, 2.0f);
+			SanitizeFloat(category.localStructure, 1.0f, 0.0f, 2.0f);
 		}
 	}
 
@@ -339,6 +343,8 @@ namespace
 			inputs.categoryBroadLuminosity[index] = options.categoryStrengths[index].broadLuminosity;
 			inputs.categoryDetailLuminosity[index] = options.categoryStrengths[index].detailLuminosity;
 			inputs.categoryHueGuard[index] = options.categoryStrengths[index].hueGuard;
+			inputs.categoryLocalTone[index] = options.categoryStrengths[index].localTone;
+			inputs.categoryLocalStructure[index] = options.categoryStrengths[index].localStructure;
 		}
 		inputs.depthAwareResolve = options.depthAwareResolve;
 		inputs.alternateFrames = options.alternateFrames;
@@ -648,7 +654,9 @@ bool NeuralRendering::MatchesPresetValues(const PresetValues& a_values) const
 			!NearlyEqual(current.colorStrength, expected.colorStrength) ||
 			!NearlyEqual(current.transferStrength, expected.transferStrength) ||
 			!NearlyEqual(current.broadLuminosity, expected.broadLuminosity) ||
-			!NearlyEqual(current.detailLuminosity, expected.detailLuminosity))
+			!NearlyEqual(current.detailLuminosity, expected.detailLuminosity) ||
+			!NearlyEqual(current.localTone, expected.localTone) ||
+			!NearlyEqual(current.localStructure, expected.localStructure))
 			return false;
 	}
 	return true;
@@ -959,7 +967,8 @@ void NeuralRendering::DrawSettings()
 		}
 		ImGui::Checkbox(T(TKEY("automatic_mask"), "Automatic Mask"), &settings.automaticMask);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextUnformatted(T(TKEY("automatic_mask_tooltip"), "Generates the skin mask automatically."));
+			ImGui::TextUnformatted(T(TKEY("automatic_mask_tooltip"),
+				"Generates the skin mask automatically. Off while any category's Model Local Tone or Model Local Structure differs from 1; Skin Structure Strength then applies to the Skin category."));
 		}
 		const bool finishedImage = IsPlacement(Placement::kFinishedImage);
 		const char* proxyCurveLabels[] = {
@@ -1364,6 +1373,16 @@ void NeuralRendering::DrawCategoryStrengths(const char* a_id, const char* a_labe
 		&a_strengths.broadLuminosity, 0.0f, 2.0f, "%.2f");
 	ImGui::SliderFloat(T(TKEY("detail_luminosity"), "Detail Luminosity"),
 		&a_strengths.detailLuminosity, 0.0f, 2.0f, "%.2f");
+	ImGui::SliderFloat(T(TKEY("model_local_tone"), "Model Local Tone"), &a_strengths.localTone, 0.0f, 2.0f, "%.2f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("model_local_tone_tooltip"),
+			"Multiply Local Tone Strength for this category inside the model, rather than blending its result afterwards. Any value other than 1, on any category, switches the model to per-category control: Automatic Mask is then off, and Skin Structure Strength applies to the Skin category."));
+	}
+	ImGui::SliderFloat(T(TKEY("model_local_structure"), "Model Local Structure"), &a_strengths.localStructure, 0.0f, 2.0f, "%.2f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("model_local_structure_tooltip"),
+			"Multiply Local Structure Strength for this category inside the model, rather than blending its result afterwards. Any value other than 1, on any category, switches the model to per-category control: Automatic Mask is then off, and Skin Structure Strength applies to the Skin category."));
+	}
 	ImGui::Checkbox(T(TKEY("hue_guard"), "Neutral Colour Guard"), &a_strengths.hueGuard);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("hue_guard_tooltip"),

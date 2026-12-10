@@ -517,6 +517,7 @@ namespace NeuralRenderingNGX
 
 	bool Runtime::Execute(ID3D12GraphicsCommandList* commandList,
 		ID3D12Resource* color, ID3D12Resource* depth, ID3D12Resource* motionVectors, ID3D12Resource* output,
+		ID3D12Resource* controlMask,
 		std::uint32_t colorWidth, std::uint32_t colorHeight,
 		std::uint32_t guideWidth, std::uint32_t guideHeight,
 		std::uint32_t outputWidth, std::uint32_t outputHeight,
@@ -601,6 +602,15 @@ namespace NeuralRenderingNGX
 		parameters->Set("DLSSNR.OutputSubrectBaseY", 0u);
 		parameters->Set("DLSSNR.OutputSubrectWidth", colorWidth);
 		parameters->Set("DLSSNR.OutputSubrectHeight", colorHeight);
+		// Per-pixel controls cover the output region (TRP's contract). Without one the cleared block leaves
+		// the mask unbound.
+		if (controlMask) {
+			parameters->Set("DLSSNR.ControlMask", controlMask);
+			parameters->Set("DLSSNR.ControlMaskSubrectBaseX", 0u);
+			parameters->Set("DLSSNR.ControlMaskSubrectBaseY", 0u);
+			parameters->Set("DLSSNR.ControlMaskSubrectWidth", colorWidth);
+			parameters->Set("DLSSNR.ControlMaskSubrectHeight", colorHeight);
+		}
 		parameters->Set("DLSSNR.MVecScaleX", motionVectorScaleX);
 		parameters->Set("DLSSNR.MVecScaleY", motionVectorScaleY);
 		parameters->Set("DLSSNR.DepthInverted", depthInverted ? 1u : 0u);

@@ -554,8 +554,9 @@ resolution. Loading transitions request a one-frame history reset.
 
 ## Model resolution
 
-Credit: the enlarged model (scale above one), the Performance/Quality network choice and the
-surface matching on skipped frames follow [Theo's Render Pipeline](https://github.com/theosw/theosrenderpipeline)
+Credit: the enlarged model (scale above one), the Performance/Quality network choice, the
+surface matching on skipped frames, the First Person/Player/Creatures object groups and the
+per-category control mask follow [Theo's Render Pipeline](https://github.com/theosw/theosrenderpipeline)
 (GPL-3.0), whose Neural Rendering integration uses the same ideas.
 
 The `Model Resolution` controls (ported from
@@ -857,6 +858,34 @@ colour damping on the player, apply unchanged until a group is edited. Band
 separation is checked over every material and group pair, because the product
 can differ where neither factor does on its own. The category debug view draws
 groups as diagonal stripes over the material colour.
+
+### Model controls per category (control mask)
+
+The strengths above blend the model's answer after it has run. `Model Local
+Tone` and `Model Local Structure` (`CategoryStrengths::localTone` /
+`localStructure`) instead change what the model is asked for, through the
+runtime's optional `DLSSNR.ControlMask`. This follows
+theosw/theosrenderpipeline (TRP). The mask is an `R32G32B32A32_FLOAT` texture
+at the model raster holding intensity, local tone and local structure in RGB
+and one in A, with a `ControlMaskSubrect` equal to the output subrect. The
+runtime multiplies it by the global `DLSSNR.Intensity`, `LocalToneStrength`
+and `LocalStructureStrength`, so while it is bound the backend sets those to
+one and the mask carries the absolute values.
+
+`BuildControlMaskCS` fills it before each evaluation. Each model texel maps to
+the guide raster the way `EncodeColorCS` samples colour, and the same 3x3 tent
+as the decode blends each tap's global x material x group value, clamped to
+the sliders' 0..2. Intensity stays global, as in TRP: Transfer Strength already
+scales the edit per category.
+
+Binding the mask turns the runtime's automatic skin mask off (TRP does the
+same), so the mask is only built while some category's model control differs
+from one, and entering or leaving that state resets the model's history.
+Without the automatic mask, Skin Structure Strength applies to the Skin
+category through the mask. Its automatic value (-1) has no equivalent, so in
+that case Skin follows Local Structure Strength. The texture is allocated on
+first use and kept until the model raster is rebuilt, which costs 16 bytes per
+model texel (about 59 MiB at 2560x1440).
 
 ## Depth-aware silhouette preservation
 

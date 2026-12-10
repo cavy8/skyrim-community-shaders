@@ -51,6 +51,11 @@ struct NeuralRendering : Feature
 		/// Limit this category's chroma change to saturation on renderer-neutral pixels (see ResolveNeuralColor).
 		/// Off by default; Hair enables it.
 		bool hueGuard = false;
+		/// Multipliers on Local Tone and Local Structure Strength inside the model, through the DLSSNR control
+		/// mask. Any value other than one on any category switches the model to the mask (see
+		/// NeuralRenderingBackend::FrameInputs::categoryLocalTone).
+		float localTone = 1.0f;
+		float localStructure = 1.0f;
 	};
 
 	/**

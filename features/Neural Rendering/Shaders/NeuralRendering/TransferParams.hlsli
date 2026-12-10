@@ -38,6 +38,12 @@ cbuffer TransferParams : register(b0)
 	// hold data for this evaluation, w: spare.
 	float4 BandParams;
 	float4 PreviousGuideJitter;  // xy: preceding guide raster's absolute jitter in guide texels; zw spare.
+	// Per-slot multipliers on the model's local tone and structure (BuildControlMaskCS).
+	float4 CategoryLocalTone[3];
+	float4 CategoryLocalStructure[3];
+	// Control mask base values: x intensity, y local tone, z local structure, w Skin structure (negative:
+	// Skin uses z).
+	float4 ControlMaskParams;
 };
 
 /** The model-space encoding this evaluation uses (see ColorTransfer.hlsli, NeuralModelSpace). */

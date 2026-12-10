@@ -96,6 +96,9 @@ namespace NeuralRenderingNGX
 		 * @param depth Input depth buffer.
 		 * @param motionVectors Input motion vector buffer.
 		 * @param output Output colour buffer.
+		 * @param controlMask Optional DLSSNR.ControlMask (RGBA32F at the output's extent: intensity, local tone,
+		 *                    local structure, one), or null. The runtime multiplies it by the tuning's
+		 *                    intensity, local tone and local structure.
 		 * @param colorWidth Valid (written) region of the colour and output buffers - render
 		 *                   resolution when Neural Rendering runs before the upscaler, display
 		 *                   resolution when it runs after.
@@ -119,6 +122,7 @@ namespace NeuralRenderingNGX
 		 */
 		bool Execute(ID3D12GraphicsCommandList* commandList,
 			ID3D12Resource* color, ID3D12Resource* depth, ID3D12Resource* motionVectors, ID3D12Resource* output,
+			ID3D12Resource* controlMask,
 			std::uint32_t colorWidth, std::uint32_t colorHeight,
 			std::uint32_t guideWidth, std::uint32_t guideHeight,
 			std::uint32_t outputWidth, std::uint32_t outputHeight,

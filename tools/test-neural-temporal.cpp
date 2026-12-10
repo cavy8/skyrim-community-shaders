@@ -66,7 +66,10 @@ struct Harness
 	// TransferParams (TransferParams.hlsli) as dwords.
 	static constexpr unsigned kCategoryTransferStrengths = 28;
 	static constexpr unsigned kPreviousGuideJitter = 92;
-	std::array<unsigned, 96> params{};
+	static constexpr unsigned kCategoryLocalTone = 96;
+	static constexpr unsigned kCategoryLocalStructure = 108;
+	static constexpr unsigned kControlMaskParams = 120;
+	std::array<unsigned, 124> params{};
 	unsigned checks = 0;
 
 	Harness()
@@ -99,6 +102,9 @@ struct Harness
 		SetFloat(82, 1000000.0f);   // MaxRatio
 		SetFloat(85, -1.0f);        // WipePosition
 		SetFloat(88, 1.0f);         // Detail luminosity
+		for (unsigned index = kCategoryLocalTone; index < kControlMaskParams + 3; ++index)
+			SetFloat(index, 1.0f);                // Model tone/structure multipliers; mask intensity, tone, structure
+		SetFloat(kControlMaskParams + 3, -1.0f);  // Skin follows Local Structure
 	}
 
 	Texture MakeTexture(const Image& image, bool destination = false)
@@ -274,6 +280,33 @@ struct Harness
 		categories.fill({ (2.0f + 16.0f) / 65535.0f, 0, 0, 0 });  // Hair, Player
 		auto groupedCat = MakeTexture(categories);
 		Expect("capture drops the object group", Run(capture.Get(), { mv.srv.Get(), z.srv.Get(), groupedCat.srv.Get() })[4 * kSize + 4][3], 2.0f);
+
+		// Control mask: RGB = intensity, global x material x group tone, and structure; A = 1.
+		auto mask = Compile(L"features/Neural Rendering/Shaders/NeuralRendering/BuildControlMaskCS.hlsl", reverse);
+		auto maskPixel = [&]() {
+			auto cats = MakeTexture(categories);
+			return Run(mask.Get(), { cats.srv.Get() })[4 * kSize + 4];
+		};
+		SetFloat(kControlMaskParams, 0.8f);
+		SetFloat(kControlMaskParams + 1, 1.5f);
+		SetFloat(kCategoryLocalTone + 1, 0.5f);  // Skin
+		categories.fill({ 1.0f / 65535.0f, 0, 0, 0 });
+		auto pixel = maskPixel();
+		Expect("mask intensity", pixel[0], 0.8f);
+		Expect("mask tone is global x material", pixel[1], 0.75f);
+		Expect("mask structure untouched", pixel[2], 1.0f);
+		Expect("mask alpha", pixel[3], 1.0f);
+		SetFloat(kCategoryLocalStructure + 7, 0.0f);  // First Person
+		Expect("ungrouped pixel ignores group structure", maskPixel()[2], 1.0f);
+		categories.fill({ (1.0f + 8.0f) / 65535.0f, 0, 0, 0 });
+		Expect("first-person group removes structure", maskPixel()[2], 0.0f);
+		SetFloat(kCategoryLocalStructure + 7, 1.0f);
+		SetFloat(kControlMaskParams + 3, 0.25f);
+		Expect("skin carries skin structure", maskPixel()[2], 0.25f);
+		categories.fill({ 0, 0, 0, 0 });
+		Expect("other materials keep local structure", maskPixel()[2], 1.0f);
+		SetFloat(kCategoryLocalTone, 2.0f);  // Everything Else: 1.5 x 2 clamps to 2
+		Expect("mask tone clamps to two", maskPixel()[1], 2.0f);
 	}
 };
 
