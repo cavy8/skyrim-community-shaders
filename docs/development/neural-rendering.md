@@ -761,14 +761,24 @@ category in the low three bits of the existing `R16_UNORM` `Masks2.x` value and
 the object group (below) in the next two. The upper eleven bits continue to
 carry vertex AO, limiting the maximum AO representation change to `31/65535`.
 Untagged pixels resolve as Everything Else with no group. `Masks2` inherits each material's alpha
-blend state, so `Lighting.hlsl` writes it with the same stochastic 0/1 coverage
-the normals use rather than the material alpha: a lerp of two packed values
-scrambles the discrete category, turning a blended hairline strand at alpha
-below 0.5 over the face into Skin, or into an arbitrary category once the two
-surfaces' AO bits differ. Each pixel therefore holds one surface's exact AO and
-category; the dither is temporal (`FrameCount`-seeded), so the AO lerp is
-recovered in expectation under DLSS/TAA, and only blended materials with a
-vertex AO below 1 see any change at all.
+blend state, so `Lighting.hlsl` writes it with a stochastic 0/1 coverage
+rather than the material alpha: a lerp of two packed values scrambles the
+discrete category, turning a blended hairline strand at alpha below 0.5 over
+the face into Skin, or into an arbitrary category once the two surfaces' AO
+bits differ. Each pixel therefore holds one surface's exact AO and category;
+the dither is temporal (`FrameCount`-seeded), so the AO lerp is recovered in
+expectation under DLSS/TAA, and only blended materials with a vertex AO below
+1 see any change at all.
+
+The coverage noise is white noise seeded by pixel, frame and depth, so every
+translucent layer at a pixel draws its own value and passes with probability
+equal to its alpha. Stacked hair cards then own the pixel in proportion to
+their composited opacity, `1 - prod(1 - alpha)`. The screen-space noise the
+normals use is the same for every layer at a pixel, so with it a stack of
+cards would win only as often as its single most opaque card, and dense hair,
+which looks opaque, would keep the background's category and group in a large
+share of its pixels, most visibly where it hangs over the world rather than
+the head.
 
 Alpha-blended lighting geometry is not part of the deferred pass at all: the
 engine sorts it and draws it after `Deferred::EndDeferred`, through the forward
