@@ -39,6 +39,12 @@ public:
 	 */
 	struct FrameInputs
 	{
+		/// Category slots: seven materials, then the First Person, Player and Creature object groups
+		/// (NeuralRendering::MaterialCategory order).
+		static constexpr std::size_t kCategoryCount = 10;
+		/// Slots below this are materials; a pixel's group slot multiplies its material slot.
+		static constexpr std::size_t kMaterialCount = 7;
+
 		ID3D11Resource* colorIn = nullptr;                          ///< Scene colour to enhance.
 		ID3D11Resource* colorOut = nullptr;                         ///< Distinct destination for the result.
 		ID3D11Resource* depth = nullptr;                            ///< Game depth buffer.
@@ -101,15 +107,16 @@ public:
 		float maxRatio = 2.0f;
 		/// Whether maxRatio is applied at all; see NeuralRendering::Options::ratioGuardEnabled.
 		bool ratioGuardEnabled = false;
-		std::array<float, 7> categoryColorStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		std::array<float, 7> categoryTransferStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, kCategoryCount> categoryColorStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, kCategoryCount> categoryTransferStrengths{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 		/// Per-category multipliers on Broad and Detail Luminosity (see
 		/// NeuralRendering::CategoryStrengths::broadLuminosity).
-		std::array<float, 7> categoryBroadLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		std::array<float, 7> categoryDetailLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		/// Per-category hue guard (see ColorTransfer.hlsli, ResolveNeuralColor). Indexed by
-		/// NeuralRendering::MaterialCategory; only Hair (index 2) defaults on.
-		std::array<bool, 7> categoryHueGuard{ false, false, true, false, false, false, false };
+		std::array<float, kCategoryCount> categoryBroadLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, kCategoryCount> categoryDetailLuminosity{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		/// Per-category hue guard (see ColorTransfer.hlsli, ResolveNeuralColor); a grouped pixel is guarded
+		/// when its material or its group is. Indexed by NeuralRendering::MaterialCategory; only Hair
+		/// (index 2) defaults on.
+		std::array<bool, kCategoryCount> categoryHueGuard{ false, false, true, false, false, false, false, false, false, false };
 		/// Experimental, off by default: fade the edit across depth silhouettes when
 		/// the model runs below the colour resolution; no effect at native scale.
 		bool depthAwareResolve = false;

@@ -14,13 +14,14 @@ cbuffer TransferParams : register(b0)
 	uint2 GuideSize;           // Valid region of the depth/motion/category guides (render resolution).
 	uint DepthAwareResolve;    // Non-zero: fade the edit across depth silhouettes (see NeuralSilhouetteWeight).
 	uint StaleAnswer;          // Non-zero: the model answer is the previous frame's; reproject it through MotionVectors.
-	uint HueGuardMask;         // Bit i set: category i (NeuralRenderingCategories) hue-guards its chroma change.
+	uint HueGuardMask;         // Bit i set: category slot i (materials, then object groups) hue-guards its chroma change.
 	float2 GuideJitterOffset;  // Projection offset of the guide rasters relative to the colour raster, in guide texels.
 	uint ColorDomain;          // kNeuralColorDomain* - how the colour input and output are encoded.
-	float4 CategoryColorStrengths[2];
-	float4 CategoryTransferStrengths[2];
-	float4 CategoryBroadLuminosity[2];
-	float4 CategoryDetailLuminosity[2];
+	// Per-slot strengths: seven materials, then the object groups (see CategoryStrengths.hlsli).
+	float4 CategoryColorStrengths[3];
+	float4 CategoryTransferStrengths[3];
+	float4 CategoryBroadLuminosity[3];
+	float4 CategoryDetailLuminosity[3];
 	float4 DisplayParam;      // x: replicate the vanilla tonemap, y: ISHDR Param.y (white point), z: ISHDR Param.z (Hejl-Burgess-Dawson).
 	float4 DisplayCinematic;  // ISHDR Cinematic: x saturation, z contrast, w brightness.
 	float4 DisplayTint;       // ISHDR Tint: xyz colour, w amount.

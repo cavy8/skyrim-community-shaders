@@ -754,12 +754,12 @@ a material boundary softens the guard instead of flipping it outright, and
 `ResolveNeuralColor` takes that blended amount (`hueGuardAmount`) instead of a
 plain bool.
 
-Classification stays entirely inside Community Shaders and does not use a DLSS
-control-mask parameter. `Lighting.hlsl` and `RunGrass.hlsl` already know their
-material permutations, so they store the category in the low three bits of the
-existing `R16_UNORM` `Masks2` value. The upper thirteen bits continue to carry
-vertex AO, limiting the maximum AO representation change to `7/65535`. Untagged
-pixels resolve as Everything Else. `Masks2` inherits each material's alpha
+Classification stays entirely inside Community Shaders. `Lighting.hlsl` and
+`RunGrass.hlsl` already know their material permutations, so they store the
+category in the low three bits of the existing `R16_UNORM` `Masks2.x` value and
+the object group (below) in the next two. The upper eleven bits continue to
+carry vertex AO, limiting the maximum AO representation change to `31/65535`.
+Untagged pixels resolve as Everything Else with no group. `Masks2` inherits each material's alpha
 blend state, so `Lighting.hlsl` writes it with the same stochastic 0/1 coverage
 the normals use rather than the material alpha: a lerp of two packed values
 scrambles the discrete category, turning a blended hairline strand at alpha
@@ -836,6 +836,27 @@ from the geometry's owning actor:
   cleared) or Everything Else, which is what the category debug view showed
   along the hairline and braid. `IsHair` overrides the technique-derived
   category in every permutation except `HAIR` itself.
+- The object group is a two-bit value in `ExtraFlags::NeuralObjectGroupLow`
+  (bit 28) and `NeuralObjectGroupHigh` (bit 10). Geometry under the player's
+  first-person root (`Get3D(true)`) is First Person; otherwise geometry owned
+  by the player is Player, and geometry owned by an actor without
+  `ActorTypeNPC` is Creature. This follows theosw/theosrenderpipeline (TRP),
+  which classifies the same groups by walking the geometry's ancestry.
+
+### Object groups
+
+First Person, Player and Creatures say who geometry belongs to rather than
+what it is made of, so they sit beside the material instead of replacing it:
+the player's face is Skin and Player, and a wolf's body is Skin and Creature. Each group has the same `CategoryStrengths`
+block as a material, in settings slots 7-9 after the seven materials
+(`NeuralRendering::MaterialCategory`). `DecodeColorCS` multiplies a tap's
+material strengths by its group's (`CategoryStrengths.hlsli`,
+`NeuralCategoryStrength`), and a group's hue guard adds to its material's.
+The groups default to neutral, so the material settings, including Skin's
+colour damping on the player, apply unchanged until a group is edited. Band
+separation is checked over every material and group pair, because the product
+can differ where neither factor does on its own. The category debug view draws
+groups as diagonal stripes over the material colour.
 
 ## Depth-aware silhouette preservation
 

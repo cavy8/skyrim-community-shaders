@@ -63,7 +63,10 @@ struct Harness
 	ComPtr<ID3D11DeviceContext> context;
 	ComPtr<ID3D11Buffer> constants;
 	ComPtr<ID3D11SamplerState> sampler;
-	std::array<unsigned, 80> params{};
+	// TransferParams (TransferParams.hlsli) as dwords.
+	static constexpr unsigned kCategoryTransferStrengths = 28;
+	static constexpr unsigned kPreviousGuideJitter = 92;
+	std::array<unsigned, 96> params{};
 	unsigned checks = 0;
 
 	Harness()
@@ -90,12 +93,12 @@ struct Harness
 		SetFloat(3, 1.0f);
 		params[11] = 1;  // StaleAnswer
 		params[15] = 1;  // Display gamma
-		for (unsigned index = 16; index < 48; ++index)
-			SetFloat(index, 1.0f);
-		SetFloat(64, 1.0f);
-		SetFloat(66, 1000000.0f);
-		SetFloat(69, -1.0f);
-		SetFloat(72, 1.0f);
+		for (unsigned index = 16; index < 64; ++index)
+			SetFloat(index, 1.0f);  // Category strengths
+		SetFloat(80, 1.0f);         // BroadLuminosity
+		SetFloat(82, 1000000.0f);   // MaxRatio
+		SetFloat(85, -1.0f);        // WipePosition
+		SetFloat(88, 1.0f);         // Detail luminosity
 	}
 
 	Texture MakeTexture(const Image& image, bool destination = false)
@@ -191,9 +194,9 @@ struct Harness
 		composeCase("acceleration uses both frames", -0.375f);
 		history[4 * kSize + 4][0] = 0.5f;
 		composeCase("previous motion sampled along trajectory", -0.375f);
-		SetFloat(76, 0.75f);
+		SetFloat(kPreviousGuideJitter, 0.75f);
 		composeCase("previous raster jitter", 0.375f);
-		SetFloat(76, 0.0f);
+		SetFloat(kPreviousGuideJitter, 0.0f);
 		history.fill({ 0.125f, 0, nearDepth, 0 });
 		composeCase("direction reversal", 0.0f);
 		history.fill({ 0, 0, farDepth, 0 });
@@ -242,6 +245,16 @@ struct Harness
 		history.fill({ 0, 0, nearDepth, 1 });
 		params[11] = 0;
 		decodeCase("fresh evaluation keeps enhancement", 0.75f);
+		// An object group's strengths multiply its material's; a pixel without a group ignores them.
+		categories.fill({ (1.0f + 8.0f) / 65535.0f, 0, 0, 0 });  // Skin, First Person
+		SetFloat(kCategoryTransferStrengths + 7, 0.0f);
+		decodeCase("first-person group strength removes the edit", 0.5f);
+		SetFloat(kCategoryTransferStrengths + 7, 0.5f);
+		ExpectBetween("group strength scales the edit", decodePixel(), 0.5f, 0.75f);
+		categories.fill({ 1.0f / 65535.0f, 0, 0, 0 });  // Skin, no group
+		decodeCase("ungrouped pixel ignores group strengths", 0.75f);
+		SetFloat(kCategoryTransferStrengths + 7, 1.0f);
+		categories.fill({ 0, 0, 0, 0 });
 		params[11] = 1;
 		motion.fill({ 0, 0, 0, 0 });
 		history.fill({ 0, 0, nearDepth, 0 });
@@ -258,6 +271,9 @@ struct Harness
 		Expect("capture motion y", captured[1], -0.25f);
 		Expect("capture depth", captured[2], nearDepth);
 		Expect("capture unpacked category", captured[3], 2.0f);
+		categories.fill({ (2.0f + 16.0f) / 65535.0f, 0, 0, 0 });  // Hair, Player
+		auto groupedCat = MakeTexture(categories);
+		Expect("capture drops the object group", Run(capture.Get(), { mv.srv.Get(), z.srv.Get(), groupedCat.srv.Get() })[4 * kSize + 4][3], 2.0f);
 	}
 };
 

@@ -4101,7 +4101,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.NormalGlossiness.w = stochasticBlend;
 #	endif  // defined(DEFERRED)
 
-	// Material category, packed into the low bits of Masks2 next to vertex AO (stored as 1 - vertexAO so
+	// Material category and object group, packed into the low bits of Masks2 next to vertex AO (stored as 1 - vertexAO so
 	// the cleared 0 means no occlusion). Runs for every lighting draw: forward-sorted geometry such as
 	// hair writes it through the Masks2 binding set up by NeuralRendering.
 	uint neuralRenderingCategory = NeuralRenderingCategories::EverythingElse;
@@ -4144,7 +4144,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// DecodeColorCS's tent filter recovers a coverage-weighted mix. Additive layers keep the surface beneath.
 	const bool masks2Additive = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
 	float masks2Coverage = !masks2Additive && (screenNoise * screenNoise) < psout.Diffuse.w ? 1.0 : 0.0;
-	psout.Masks2 = float4(NeuralRenderingCategories::Pack(1.0 - vertexAO, neuralRenderingCategory), characterLightFill / (1.0 + characterLightFill), 0, masks2Coverage);
+	// Object group (first person, player, creature) is independent of the material above.
+	uint neuralRenderingGroup = ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupLow) ? 1u : 0u) |
+	                            ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NeuralObjectGroupHigh) ? 2u : 0u);
+	psout.Masks2 = float4(NeuralRenderingCategories::Pack(1.0 - vertexAO, neuralRenderingCategory, neuralRenderingGroup), characterLightFill / (1.0 + characterLightFill), 0, masks2Coverage);
 
 #	if defined(ENABLE_LL)
 	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))

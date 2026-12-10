@@ -53,7 +53,14 @@ struct NeuralRendering : Feature
 		bool hueGuard = false;
 	};
 
-	/** @brief Material categories encoded in the deferred Masks2 target. */
+	/**
+	 * @brief Settings slots of the categories encoded in the deferred Masks2 target, mirrored by
+	 * NeuralRenderingCategories.hlsli.
+	 *
+	 * The first seven are materials: every pixel has exactly one. From kFirstPerson on they are object
+	 * groups, stored beside the material: a grouped pixel keeps its material, and the group's strengths
+	 * multiply the material's.
+	 */
 	enum class MaterialCategory : std::uint32_t
 	{
 		kEverythingElse = 0,
@@ -63,10 +70,26 @@ struct NeuralRendering : Feature
 		kFoliage,
 		kLandscape,
 		kEquipment,
+		kFirstPerson,
+		kPlayer,
+		kCreature,
 		kCount
 	};
 
+	/** @brief Object group a lighting draw belongs to, as Masks2 stores it (0 = none). */
+	enum class ObjectGroup : std::uint32_t
+	{
+		kNone = 0,
+		kFirstPerson,  ///< The player's first-person arms, hands and weapons.
+		kPlayer,       ///< The player's third-person body and equipment.
+		kCreature,     ///< Actors whose race lacks the ActorTypeNPC keyword.
+	};
+
 	static constexpr std::size_t kMaterialCategoryCount = static_cast<std::size_t>(MaterialCategory::kCount);
+	/// Slots below this are materials; the rest are object groups.
+	static constexpr std::size_t kMaterialSlotCount = static_cast<std::size_t>(MaterialCategory::kFirstPerson);
+	/// Object group values, including kNone.
+	static constexpr std::size_t kObjectGroupCount = kMaterialCategoryCount - kMaterialSlotCount + 1;
 	using CategoryStrengthArray = std::array<CategoryStrengths, kMaterialCategoryCount>;
 
 	/** @brief How the colour handed to Evaluate() is encoded; mirrored by ColorTransfer.hlsli. */
@@ -272,6 +295,10 @@ struct NeuralRendering : Feature
 		CategoryStrengths foliageStrengths;
 		CategoryStrengths landscapeStrengths;
 		CategoryStrengths equipmentStrengths;
+		/// Object groups; neutral by default, so the material strengths apply unchanged.
+		CategoryStrengths firstPersonStrengths;
+		CategoryStrengths playerStrengths;
+		CategoryStrengths creatureStrengths;
 		bool depthAwareResolve = false;  // Experimental; see Options::depthAwareResolve.
 		bool alternateFrames = false;
 		/// Debug view: render the classified material category instead of the model's edit.

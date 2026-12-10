@@ -45,10 +45,12 @@ namespace
 		std::uint32_t hueGuardMask = 0;       ///< Bit i set: category i (NeuralRendering::MaterialCategory) hue-guards its chroma change.
 		float guideJitterOffset[2]{};         ///< Projection offset of the guide rasters relative to the colour raster, in guide texels.
 		std::uint32_t colorDomain = 0;        ///< NeuralRendering::ColorDomain: how the colour input is encoded.
-		float categoryColorStrengths[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		float categoryTransferStrengths[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		float categoryBroadLuminosity[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-		float categoryDetailLuminosity[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		/// Per-slot strengths: seven materials, then the object groups (FrameInputs::kCategoryCount), padded
+		/// to three float4s.
+		float categoryColorStrengths[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		float categoryTransferStrengths[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		float categoryBroadLuminosity[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		float categoryDetailLuminosity[12]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 		// Display transform of the scene-linear proxy (ColorTransfer.hlsli, MakeNeuralDisplayTransform).
 		float displayParam[4]{};                              ///< x vanilla grading on/off, y ISHDR Param.y, z ISHDR Param.z.
 		float displayCinematic[4]{ 1.0f, 0.0f, 1.0f, 1.0f };  ///< ISHDR Cinematic.
@@ -68,7 +70,8 @@ namespace
 		/// xy: preceding guide raster's absolute jitter in guide texels; zw: spare.
 		float previousGuideJitter[4]{};
 	};
-	static_assert(sizeof(TransferParams) == 320);
+	static_assert(sizeof(TransferParams) == 384);
+	static_assert(NeuralRenderingBackend::FrameInputs::kCategoryCount <= std::size(TransferParams{}.categoryColorStrengths));
 
 	/// kNeuralDebug* in ColorTransfer.hlsli; keep the two in sync.
 	constexpr std::uint32_t kDebugFlagGuardClamp = 1u << 0;
@@ -1126,12 +1129,24 @@ struct NeuralRenderingBackend::State
 		transferParams.broadLuminosity = std::clamp(inputs.broadLuminosity, 0.0f, 2.0f);
 		transferParams.bandParams[0] = std::clamp(inputs.detailLuminosity, 0.0f, 2.0f);
 		transferParams.bandParams[1] = std::clamp(inputs.bandRadius, 2.0f, 32.0f);
-		bool bandsSeparated = false;
 		for (std::size_t index = 0; index < inputs.categoryBroadLuminosity.size(); ++index) {
 			transferParams.categoryBroadLuminosity[index] = std::clamp(inputs.categoryBroadLuminosity[index], 0.0f, 2.0f);
 			transferParams.categoryDetailLuminosity[index] = std::clamp(inputs.categoryDetailLuminosity[index], 0.0f, 2.0f);
-			bandsSeparated |= std::abs(transferParams.broadLuminosity * transferParams.categoryBroadLuminosity[index] -
-									   transferParams.bandParams[0] * transferParams.categoryDetailLuminosity[index]) > 1e-4f;
+		}
+		// A pixel's effective strength is global x material x group (one without a group), so check every
+		// pair; mirrors NeuralRendering::BandsSeparated.
+		bool bandsSeparated = false;
+		constexpr std::size_t materialCount = FrameInputs::kMaterialCount;
+		for (std::size_t material = 0; material < materialCount; ++material) {
+			for (std::size_t group = 0; group <= FrameInputs::kCategoryCount - materialCount; ++group) {
+				const std::size_t slot = materialCount - 1 + group;  // Group g's slot; unused for g = 0.
+				const bool grouped = group != 0;
+				const float broad = transferParams.categoryBroadLuminosity[material] *
+				                    (grouped ? transferParams.categoryBroadLuminosity[slot] : 1.0f);
+				const float detail = transferParams.categoryDetailLuminosity[material] *
+				                     (grouped ? transferParams.categoryDetailLuminosity[slot] : 1.0f);
+				bandsSeparated |= std::abs(transferParams.broadLuminosity * broad - transferParams.bandParams[0] * detail) > 1e-4f;
+			}
 		}
 		const bool toneReady = bandsSeparated && EnsureToneResources(modelWidth, modelHeight) &&
 		                       GetShader(prepareToneDataCS, prepareToneDataAttempted, kPrepareToneDataPath, "PrepareToneDataCS") &&

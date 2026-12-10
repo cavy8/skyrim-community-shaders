@@ -1,4 +1,5 @@
 #include "Common/NeuralRenderingCategories.hlsli"
+#include "NeuralRendering/CategoryStrengths.hlsli"
 #include "NeuralRendering/ColorTransfer.hlsli"
 #include "NeuralRendering/TemporalReprojection.hlsli"
 #include "NeuralRendering/TransferParams.hlsli"
@@ -7,7 +8,7 @@ Texture2D<float4> ModelColor : register(t0);                   // Feature 18 ans
 Texture2D<float4> OriginalColor : register(t1);                // Untouched linear scene colour, jittered raster.
 Texture2D<float4> ProxyColor : register(t2);                   // The exact proxy EncodeColorCS handed the model.
 Texture2D<float> GuideDepth : register(t3);                    // Game depth at the guide resolution.
-Texture2D<float> MaterialCategories : register(t4);            // Masks2: category in the low three R16_UNORM bits.
+Texture2D<float> MaterialCategories : register(t4);            // Masks2: category and object group in the low five R16_UNORM bits.
 Texture2D<float2> VanillaAdaptation : register(t5);            // Same inputs EncodeColorCS used for the display transform,
 StructuredBuffer<float> PostProcessAdaptation : register(t6);  // so a stale proxy can be compared with a fresh encode.
 Texture2D<float2> MotionVectors : register(t7);                // Game motion vectors at the guide resolution (current -> previous, normalised UV).
@@ -94,17 +95,21 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint groupIndex : SV_Gro
 		}
 	}
 
-	// Show nearest material category IDs, not filtered strengths. Missing guide extents default to
-	// EverythingElse.
+	// Show nearest material category IDs, not filtered strengths, with object groups as diagonal stripes.
+	// Missing guide extents default to EverythingElse.
 	if (DebugCategoryView != 0) {
-		uint category = NeuralRenderingCategories::EverythingElse;
+		NeuralCategoryCode code;
+		code.material = NeuralRenderingCategories::EverythingElse;
+		code.group = NeuralRenderingCategories::NoGroup;
 		if (all(GuideSize > 0)) {
 			float2 guideCoord = NeuralGuidePosition(dispatchThreadID.xy, GuideSize, ActiveSize, GuideJitterOffset) - 0.5;
 			int2 guideTexel = clamp((int2)round(guideCoord), int2(0, 0), int2(GuideSize) - 1);
-			category = NeuralRenderingCategories::Unpack(MaterialCategories.Load(int3(guideTexel, 0)));
-			category = category < 7 ? category : NeuralRenderingCategories::EverythingElse;
+			code = NeuralUnpackCategoryCode(MaterialCategories.Load(int3(guideTexel, 0)));
 		}
-		DestinationColor[dispatchThreadID.xy] = float4(NeuralRenderingCategories::DebugColor(category), 1.0);
+		float3 debugColor = NeuralRenderingCategories::DebugColor(code.material);
+		if (code.group != NeuralRenderingCategories::NoGroup && ((dispatchThreadID.x + dispatchThreadID.y) & 8u) != 0)
+			debugColor = NeuralRenderingCategories::GroupDebugColor(code.group);
+		DestinationColor[dispatchThreadID.xy] = float4(debugColor, 1.0);
 		return;
 	}
 
@@ -153,11 +158,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint groupIndex : SV_Gro
 	float categoryHueGuardAmount = 1.0;
 	if (all(GuideSize > 0)) {
 		// Tent-filter resolved category strengths and guard amounts across 3x3 guide texels to reduce jitter
-		// at thin boundaries. Never interpolate category IDs. NeuralGuidePosition already accounts for guide
-		// jitter.
+		// at thin boundaries; each tap's strength is its material's times its object group's.
+		// NeuralGuidePosition already accounts for guide jitter.
 		float2 guideCoord = NeuralGuidePosition(dispatchThreadID.xy, GuideSize, ActiveSize, GuideJitterOffset) - 0.5;
-		int2 guideCenter = (int2)round(guideCoord);
-		int2 guideMax = int2(GuideSize) - 1;
 
 		categoryColorStrength = 0.0;
 		categoryTransferStrength = 0.0;
@@ -166,23 +169,15 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint groupIndex : SV_Gro
 		categoryHueGuardAmount = 0.0;
 		float totalTapWeight = 0.0;
 		[unroll]
-		for (int dy = -1; dy <= 1; ++dy) {
-			[unroll]
-			for (int dx = -1; dx <= 1; ++dx) {
-				int2 tapTexel = clamp(guideCenter + int2(dx, dy), int2(0, 0), guideMax);
-				float2 tapOffset = guideCoord - float2(tapTexel);
-				float tapWeight = max(0.0, 1.5 - abs(tapOffset.x)) * max(0.0, 1.5 - abs(tapOffset.y));
-				if (tapWeight <= 0.0)
-					continue;
-				uint tapCategory = NeuralRenderingCategories::Unpack(MaterialCategories.Load(int3(tapTexel, 0)));
-				tapCategory = tapCategory < 7 ? tapCategory : NeuralRenderingCategories::EverythingElse;
-				categoryColorStrength += tapWeight * CategoryColorStrengths[tapCategory >> 2][tapCategory & 3];
-				categoryTransferStrength += tapWeight * CategoryTransferStrengths[tapCategory >> 2][tapCategory & 3];
-				categoryBroadLuminosity += tapWeight * CategoryBroadLuminosity[tapCategory >> 2][tapCategory & 3];
-				categoryDetailLuminosity += tapWeight * CategoryDetailLuminosity[tapCategory >> 2][tapCategory & 3];
-				categoryHueGuardAmount += tapWeight * float((HueGuardMask >> tapCategory) & 1u);
-				totalTapWeight += tapWeight;
-			}
+		for (uint tap = 0; tap < 9; ++tap) {
+			NeuralCategoryCode code;
+			float tapWeight = NeuralCategoryTap(MaterialCategories, guideCoord, GuideSize, tap, code);
+			categoryColorStrength += tapWeight * NeuralCategoryStrength(CategoryColorStrengths, code);
+			categoryTransferStrength += tapWeight * NeuralCategoryStrength(CategoryTransferStrengths, code);
+			categoryBroadLuminosity += tapWeight * NeuralCategoryStrength(CategoryBroadLuminosity, code);
+			categoryDetailLuminosity += tapWeight * NeuralCategoryStrength(CategoryDetailLuminosity, code);
+			categoryHueGuardAmount += tapWeight * NeuralCategoryFlag(HueGuardMask, code);
+			totalTapWeight += tapWeight;
 		}
 		categoryColorStrength /= max(totalTapWeight, 1e-5);
 		categoryTransferStrength /= max(totalTapWeight, 1e-5);

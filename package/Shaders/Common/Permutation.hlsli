@@ -88,6 +88,10 @@ namespace Permutation
 		static const uint IsHumanoidActor = (1u << 31);
 		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
 		static const uint IsHair = (1u << 30);
+		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 10 high), set by
+		// NeuralRendering::SetupGeometryCategory.
+		static const uint NeuralObjectGroupLow = (1u << 28);
+		static const uint NeuralObjectGroupHigh = (1u << 10);
 		static const uint SnowRooftop = (1 << 13);
 		static const uint SnowLODTree = (1 << 14);
 		static const uint SourceAlphaBlend = (1 << 15);
