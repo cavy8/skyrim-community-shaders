@@ -6718,6 +6718,8 @@
     "feature.neural_rendering.group_player_tooltip": "Your character, including worn and wielded equipment.",
     "feature.neural_rendering.hue_guard": "Neutral Colour Guard",
     "feature.neural_rendering.hue_guard_tooltip": "Reduce unwanted tinting of gray and near-gray shading in this category. Enabled for Hair by default.",
+    "feature.neural_rendering.idle": "Paused: nothing on screen would change.",
+    "feature.neural_rendering.idle_tooltip": "Neural Rendering stops running while nothing on screen would change: everything visible has a Transfer Strength of 0, or both Local Tone and Local Structure of 0, counting the global value, its material category and its object group. With Automatic Mask on, skin also needs Skin Structure Strength at 0. It resumes a few frames after something it would change comes into view. Diagnostic views and comparisons keep it running.",
     "feature.neural_rendering.intensity": "NR Intensity",
     "feature.neural_rendering.intensity_tooltip": "Adjust the overall enhancement intensity. Changes apply on the next Neural Rendering evaluation.",
     "feature.neural_rendering.key_feature_1": "Enhance the image before or after upscaling, or at the final image stage",

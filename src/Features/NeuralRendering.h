@@ -18,6 +18,7 @@
 #include <winrt/base.h>
 
 class NeuralRenderingBackend;
+class NeuralRenderingCategoryPresence;
 
 /**
   * @brief DLSS Neural Rendering (NGX Feature 18), using a D3D11/D3D12 backend.
@@ -732,6 +733,22 @@ private:
 	 */
 	bool BandsSeparated() const;
 
+	/**
+	 * @brief The category codes whose pixels the current settings would change, one bit per code at
+	 * material | group << 3 (as CategoryPresenceCS.hlsl reports them).
+	 *
+	 * A code is unaffected when its Transfer Strength is zero, or when its model Local Tone and Local
+	 * Structure are both zero; each value is global times material times group, as the decode and the
+	 * control mask apply them.
+	 */
+	std::uint32_t AffectedCategoryCodes() const;
+
+	/**
+	 * @brief Decide whether Neural Rendering stands down this frame because nothing on screen would
+	 * change (see @ref idle). Called from BeginFrame(), once the frame's categories are captured.
+	 */
+	void UpdateIdle();
+
 	/** @brief The stored proxy curve, or Display-matched when it is out of range. */
 	ProxyCurve ResolveProxyCurve() const;
 
@@ -808,6 +825,16 @@ private:
 
 	bool resourcesActive = false;
 	uint activePlacement = UINT_MAX;
+
+	/** Which category codes cover the frame, read back a few frames late (see UpdateIdle()). */
+	std::unique_ptr<NeuralRenderingCategoryPresence> categoryPresence;
+	/**
+	 * Nothing on screen would change this frame, so no placement evaluates and the frame passes through
+	 * untouched. The shared resources are kept, and the first evaluation afterwards resets history.
+	 */
+	bool idle = false;
+	/** Consecutive frames whose latest presence scan held no affected code. */
+	uint32_t unaffectedFrames = 0;
 	/** Whether DLSS was the upscale method last frame; leaving it releases every resource. */
 	bool dlssWasActive = false;
 

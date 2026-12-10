@@ -169,6 +169,54 @@ struct Harness
 		return image;
 	}
 
+	// CategoryPresenceCS: the code bits it ORs into its one-element buffer. Its Extent is params[0..1].
+	unsigned RunPresence(ID3D11ComputeShader* shader, ID3D11ShaderResourceView* categories)
+	{
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = sizeof(unsigned);
+		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		desc.StructureByteStride = sizeof(unsigned);
+		const unsigned zero = 0;
+		D3D11_SUBRESOURCE_DATA data{ &zero, 0, 0 };
+		ComPtr<ID3D11Buffer> buffer;
+		Check(device->CreateBuffer(&desc, &data, &buffer));
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+		uavDesc.Buffer.NumElements = 1;
+		ComPtr<ID3D11UnorderedAccessView> uav;
+		Check(device->CreateUnorderedAccessView(buffer.Get(), &uavDesc, &uav));
+		context->UpdateSubresource(constants.Get(), 0, nullptr, params.data(), 0, 0);
+		auto* cb = constants.Get();
+		auto* view = uav.Get();
+		context->CSSetShader(shader, nullptr, 0);
+		context->CSSetShaderResources(0, 1, &categories);
+		context->CSSetUnorderedAccessViews(0, 1, &view, nullptr);
+		context->CSSetConstantBuffers(0, 1, &cb);
+		context->Dispatch(1, 1, 1);
+		context->ClearState();
+		desc.BindFlags = 0;
+		desc.MiscFlags = 0;
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ComPtr<ID3D11Buffer> readback;
+		Check(device->CreateBuffer(&desc, nullptr, &readback));
+		context->CopyResource(readback.Get(), buffer.Get());
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		Check(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+		const unsigned codes = *static_cast<const unsigned*>(mapped.pData);
+		context->Unmap(readback.Get(), 0);
+		return codes;
+	}
+
+	void ExpectBits(const char* name, unsigned actual, unsigned expected)
+	{
+		if (actual != expected)
+			throw std::runtime_error(std::string(name) + ": got " + std::to_string(actual) + ", expected " + std::to_string(expected));
+		++checks;
+	}
+
 	void Expect(const char* name, float actual, float expected)
 	{
 		if (!std::isfinite(actual) || std::abs(actual - expected) > 0.0001f)
@@ -315,6 +363,20 @@ struct Harness
 		Expect("other materials keep local structure", maskPixel()[2], 1.0f);
 		SetFloat(kCategoryLocalTone, 2.0f);  // Everything Else: 1.5 x 2 clamps to 2
 		Expect("mask tone clamps to two", maskPixel()[1], 2.0f);
+
+		// Category presence: one bit per code at material | group << 3, inside Extent only.
+		auto presence = Compile(L"features/Neural Rendering/Shaders/NeuralRendering/CategoryPresenceCS.hlsl", reverse);
+		params[0] = params[1] = kSize - 1;
+		categories.fill({ 1.0f / 65535.0f, 0, 0, 0 });                       // Skin, Everything Else: bit 1
+		categories[2 * kSize + 3] = { (2.0f + 16.0f) / 65535.0f, 0, 0, 0 };  // Hair, NPC: bit 18
+		categories[5 * kSize + 1] = { (7.0f + 8.0f) / 65535.0f, 0, 0, 0 };   // Invalid material, Player: bit 8
+		categories[7 * kSize + 7] = { (3.0f + 24.0f) / 65535.0f, 0, 0, 0 };  // Eyes, Creature: outside Extent
+		auto presenceCats = MakeTexture(categories);
+		ExpectBits("presence reports each code once", RunPresence(presence.Get(), presenceCats.srv.Get()),
+			(1u << 1) | (1u << 18) | (1u << 8));
+		params[0] = params[1] = kSize;
+		ExpectBits("presence covers the whole extent", RunPresence(presence.Get(), presenceCats.srv.Get()),
+			(1u << 1) | (1u << 18) | (1u << 8) | (1u << 27));
 	}
 };
 

@@ -892,6 +892,29 @@ that case Skin follows Local Structure Strength. The texture is allocated on
 first use and kept until the model raster is rebuilt, which costs 16 bytes per
 model texel (about 59 MiB at 2560x1440).
 
+### Standing down when nothing would change
+
+A material and group pair changes nothing when its Transfer Strength is zero,
+or when its Local Tone and Local Structure are both zero. Each of those values
+is global x material x group, as the decode and the control mask apply them
+(`NeuralRendering::AffectedCategoryCodes`). Skin under the automatic skin mask
+takes Skin Structure Strength instead, and its automatic value (-1) is counted
+as nonzero, because the runtime chooses it. While no pair on screen is
+affected, no placement evaluates: the frame passes through untouched, the
+shared resources stay allocated, and the first evaluation afterwards resets
+history.
+
+What is on screen comes from `CategoryPresenceCS`. It runs in `BeginFrame`,
+once `FinishCategoryCapture` has completed the category snapshot, and ORs one
+bit per code (material | group << 3) over the active guide extent into a
+single `uint`. A three-slot staging ring reads that back without stalling
+(`NeuralRenderingCategoryPresence`), so a character that walks into view is
+picked up about three frames late. Standing down waits for 30 consecutive
+unaffected frames, so a character at the edge of the frame does not toggle
+the model and its history. When no pair is affected anywhere, the model
+stands down at once without a scan. Diagnostic views, Split Screen, Frame
+Hold, peak measurement and the comparison screenshot keep it running.
+
 ## Depth-aware silhouette preservation
 
 Experimental and off by default (`depthAwareResolve = false`) since 2026-09-26;

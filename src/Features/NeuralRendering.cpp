@@ -1,6 +1,7 @@
 #include "NeuralRendering.h"
 
 #include "NeuralRendering/Backend.h"
+#include "NeuralRendering/CategoryPresence.h"
 
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
@@ -450,7 +451,8 @@ namespace
 }
 
 NeuralRendering::NeuralRendering() :
-	backend(std::make_unique<NeuralRenderingBackend>())
+	backend(std::make_unique<NeuralRenderingBackend>()),
+	categoryPresence(std::make_unique<NeuralRenderingCategoryPresence>())
 {}
 
 NeuralRendering::~NeuralRendering() = default;
@@ -544,6 +546,42 @@ bool NeuralRendering::BandsSeparated() const
 		}
 	}
 	return false;
+}
+
+std::uint32_t NeuralRendering::AffectedCategoryCodes() const
+{
+	// Mirrors the backend's switch to the control mask: any per-category model control off one.
+	const auto categories = CategorySettings();
+	const bool controlMask = std::ranges::any_of(categories, [](const CategoryStrengths* category) {
+		return !NearlyEqual(category->localTone, 1.0f) || !NearlyEqual(category->localStructure, 1.0f);
+	});
+	constexpr std::uint32_t kGroupCount = kMaterialCategoryCount - kMaterialSlotCount;
+	constexpr std::uint32_t kGroupShift = 3;  // NeuralRenderingCategories::GroupShift
+	constexpr auto kSkin = static_cast<std::size_t>(MaterialCategory::kSkin);
+
+	std::uint32_t codes = 0;
+	for (std::uint32_t group = 0; group < kGroupCount; ++group) {
+		const auto& groupStrengths = *categories[kMaterialSlotCount + group];
+		for (std::uint32_t material = 0; material < kMaterialSlotCount; ++material) {
+			const auto& materialStrengths = *categories[material];
+			const float transfer = settings.transferStrength * materialStrengths.transferStrength * groupStrengths.transferStrength;
+			const float tone = settings.localToneStrength * materialStrengths.localTone * groupStrengths.localTone;
+			// Skin takes Skin Structure Strength through the automatic skin mask, or through the control mask
+			// when one is set. The automatic value (-1) is the model's own and taken as nonzero; under the
+			// control mask the automatic mask is off and Skin follows Local Structure Strength.
+			float structureBase = settings.localStructureStrength;
+			if (material == kSkin && settings.automaticMask) {
+				if (settings.skinStructureStrength >= 0.0f)
+					structureBase = settings.skinStructureStrength;
+				else if (!controlMask)
+					structureBase = 1.0f;
+			}
+			const float structure = structureBase * materialStrengths.localStructure * groupStrengths.localStructure;
+			if (transfer > 0.0f && (tone > 0.0f || structure > 0.0f))
+				codes |= 1u << (material | (group << kGroupShift));
+		}
+	}
+	return codes;
 }
 
 const NeuralRendering::PresetValues& NeuralRendering::GetPreset(Preset a_preset)
@@ -807,6 +845,13 @@ void NeuralRendering::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("enabled_tooltip"),
 			"Enhances lighting, color, and detail with DLSS Neural Rendering. Requires a compatible nvngx_dlssnr.dll."));
+	}
+	if (settings.enabled && idle) {
+		ImGui::TextDisabled("%s", T(TKEY("idle"), "Paused: nothing on screen would change."));
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(T(TKEY("idle_tooltip"),
+				"Neural Rendering stops running while nothing on screen would change: everything visible has a Transfer Strength of 0, or both Local Tone and Local Structure of 0, counting the global value, its material category and its object group. With Automatic Mask on, skin also needs Skin Structure Strength at 0. It resumes a few frames after something it would change comes into view. Diagnostic views and comparisons keep it running."));
+		}
 	}
 
 	ImGui::BeginDisabled(!backendAvailable);
@@ -1490,6 +1535,9 @@ void NeuralRendering::DestroyFrameResources()
 	ReleaseTexture(finishedImageDepthSnapshot);
 	finishedImageGuidesReady = false;
 	ReleaseTexture(materialCategoriesSnapshot);
+	categoryPresence->Release();
+	idle = false;
+	unaffectedFrames = 0;
 	ReleaseTexture(heldColor);
 	ReleaseTexture(heldDepth);
 	ReleaseTexture(heldCategories);
@@ -1525,6 +1573,59 @@ void NeuralRendering::BeginFrame()
 	if (heldColor && (!compareView.frameHold || !settings.enabled || !frameHoldPlacement ||
 						 heldPlacement != settings.placement))
 		ReleaseFrameHold();
+
+	UpdateIdle();
+}
+
+void NeuralRendering::UpdateIdle()
+{
+	// How long the screen must hold nothing affected before Neural Rendering stands down, so a character
+	// at the edge of the frame does not toggle it: every restart resets the model's history.
+	constexpr uint32_t kIdleDelayFrames = 30;
+
+	const bool wasIdle = idle;
+	idle = false;
+	// Diagnostic views and comparisons show the model's work, however little there is.
+	const bool showingModel = settings.debugCategoryView || settings.rawModelOutput || compareView.wipe ||
+	                          compareView.frameHold || debugState.guardClampView || debugState.broadBandView ||
+	                          debugState.detailBandView || debugState.measurePeak || compareStep != 0;
+	if (!settings.enabled || !IsDLSSActive() || !IsAvailable() || showingModel) {
+		unaffectedFrames = 0;
+		categoryPresence->Reset();
+		return;
+	}
+
+	const auto affected = AffectedCategoryCodes();
+	if (affected == 0) {
+		// Nothing anywhere would change. Drop old scans so a later change waits for a fresh one.
+		idle = true;
+		unaffectedFrames = 0;
+		categoryPresence->Reset();
+		return;
+	}
+
+	// The snapshot is complete here: FinishCategoryCapture() has added the forward draws.
+	std::optional<std::uint32_t> present;
+	if (materialCategoriesSnapshot && materialCategoriesSnapshot->srv) {
+		const auto guide = Util::ConvertToDynamic(float2{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight });
+		const auto width = std::min(static_cast<uint32_t>(guide.x), materialCategoriesSnapshot->desc.Width);
+		const auto height = std::min(static_cast<uint32_t>(guide.y), materialCategoriesSnapshot->desc.Height);
+		globals::profiler->BeginPass("NeuralRendering::CategoryPresence");
+		const bool scanned = categoryPresence->Scan(materialCategoriesSnapshot->srv.get(), width, height);
+		globals::profiler->EndPass();
+		if (scanned)
+			present = categoryPresence->Latest();
+	}
+	// A scan is a few frames old, so an affected character is picked up that late; without a scan, run.
+	if (present && (*present & affected) == 0)
+		unaffectedFrames = std::min(unaffectedFrames + 1, kIdleDelayFrames);
+	else
+		unaffectedFrames = 0;
+	idle = unaffectedFrames >= kIdleDelayFrames;
+
+	// The model's history stopped with it, so restart it clean.
+	if (wasIdle && !idle)
+		resetThisFrame = true;
 }
 
 Texture2D* NeuralRendering::EnsureOutputTexture()
@@ -1553,7 +1654,7 @@ Texture2D* NeuralRendering::EnsureOutputTexture()
 
 ID3D11Resource* NeuralRendering::PrepareUpscaleInput(ID3D11Resource* a_color, ID3D11Resource* a_superResolutionMotionVectors)
 {
-	if (!loaded || !settings.enabled ||
+	if (!loaded || !settings.enabled || idle ||
 		!(IsPlacement(Placement::kBeforeUpscaling) || IsPlacement(Placement::kSeparateUpscaling)) ||
 		!IsDLSSActive() || !IsAvailable())
 		return a_color;
@@ -1629,7 +1730,8 @@ void NeuralRendering::ResolveUpscaledFrame(Texture2D* a_upscaled)
 	if (!loaded)
 		return;
 
-	if (a_upscaled && settings.enabled && IsDLSSActive() &&
+	// Idle, Separate Upscaling must not apply a residual left from an earlier frame.
+	if (a_upscaled && settings.enabled && !idle && IsDLSSActive() &&
 		(IsPlacement(Placement::kAfterUpscaling) || IsPlacement(Placement::kSeparateUpscaling))) {
 		auto* output = EnsureOutputTexture();
 		bool resultValid = false;
@@ -2339,7 +2441,7 @@ Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DES
 
 void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
 {
-	if (!loaded || !settings.enabled || !IsPlacement(Placement::kFinishedImage))
+	if (!loaded || !settings.enabled || idle || !IsPlacement(Placement::kFinishedImage))
 		return;
 	// Matches every pipeline pass's own DisableInMainLoadingMenu()-style guard - nothing should
 	// be editing the main menu background or a loading screen.
