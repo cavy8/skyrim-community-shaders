@@ -262,13 +262,13 @@ namespace SharedData
 		float EnvIBLSaturation;
 		float SkyIBLSaturation;
 		float FogAmount;
-		uint DALCMode;       // 0: Luminance Ratio, 1: Color Ratio, 2: DALC + Sky
+		uint DALCMode;       // 0: Luminance Ratio, 1: Color Ratio, 2: DALC + Sky, 3: DALC + Sky (Directional)
 		uint ENBSkyFalloff;  // Effects 11 owns IBL: darken sky irradiance from below
 		float SkySpecularIBLScale;
-		uint SkylightingAffectsEnv;
 		uint EnableReflectionFallback;
 		float ReflectionFallbackDistance;
 		float pad0;
+		float pad1;
 	};
 
 	struct ExtendedTranslucencySettings

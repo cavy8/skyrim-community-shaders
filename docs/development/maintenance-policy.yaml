@@ -51,7 +51,7 @@ features:
                       "Neural Rendering seam S1",
                       "globals::features::neuralRendering.PrepareUpscaleInput(",
                   ]
-              replaces: ["streamline.Upscale(main.texture,"]
+              replaces: ["streamline.Upscale(REX::W32::AsReal(main.texture),"]
             - path: src/Features/Upscaling.cpp
               anchor: "S2+S3 - PerformUpscaling(), between Upscale() and UpscaleDepth()"
               match:
@@ -193,6 +193,11 @@ features:
 
 shared_integrations:
     cmake/scene_settings_catalog_floors.json:
+        ibl_catalog_baseline:
+            source: personal
+            anchor: "IBL directional DALC mode replaces the SkylightingAffectsEnv toggle"
+            match: ['"ImageBasedLighting": 14,']
+            removes: ['"ImageBasedLighting": 15,']
         nr_scene_catalog:
             source: personal
             anchor: "Minimum scene-controllable Neural Rendering bindings"
@@ -343,6 +348,14 @@ repository:
         source: personal
         reason: "Neural Rendering: NGX SDK include path; never commit the user-supplied nvngx_dlssnr.dll"
         paths: [cmake/Streamline/CMakeLists.txt, .gitignore]
+    retained_nrd_gitlink:
+        source: personal
+        reason: "Inherited target-branch NRD gitlink; preserved during upstream sync"
+        paths: [extern/NRD]
+    runtime_shader_manifest_formatting:
+        source: personal
+        reason: "Prettier formatting only; runtime shader variants match Bottle"
+        paths: [.github/configs/runtime-shader-variants.json]
     maintenance_records:
         source: personal
         reason: "this catalogue, provenance, upstream pins, the removed-features record and their docs"

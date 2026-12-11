@@ -196,6 +196,7 @@ jobs:
                   fi
                   hlslkit-compile --fxc "${{ steps.find_fxc.outputs.fxc_path }}" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config .github/configs/shader-validation.yaml --max-warnings 0 --suppress-warnings X1519
                   hlslkit-compile --fxc "${{ steps.find_fxc.outputs.fxc_path }}" --shader-dir build/ALL/aio/Shaders/ParticleSim --extra-includes build/ALL/aio/Shaders --output-dir build/ShaderCache/ParticleSim --config .github/configs/particle-sim-shader-validation.yaml --max-warnings 0 --suppress-warnings X1519
+                  python tools/validate-runtime-shaders.py --fxc "${{ steps.find_fxc.outputs.fxc_path }}" --shader-dir build/ALL/aio/Shaders
 
             - name: Upload shader validation logs
               if: failure() && steps.check-hlsl.outputs.skip != 'true'

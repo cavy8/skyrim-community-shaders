@@ -1635,15 +1635,15 @@ Texture2D* NeuralRendering::EnsureOutputTexture()
 
 	// Always a full-size, non-aliasing texture matching kMAIN.
 	auto& main = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-	if (!main.texture || !main.SRV || !main.UAV)
+	if (!REX::W32::AsReal(main.texture) || !REX::W32::AsReal(main.SRV) || !REX::W32::AsReal(main.UAV))
 		return nullptr;
 
 	D3D11_TEXTURE2D_DESC texDesc{};
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	main.texture->GetDesc(&texDesc);
-	main.SRV->GetDesc(&srvDesc);
-	main.UAV->GetDesc(&uavDesc);
+	REX::W32::AsReal(main.texture)->GetDesc(&texDesc);
+	REX::W32::AsReal(main.SRV)->GetDesc(&srvDesc);
+	REX::W32::AsReal(main.UAV)->GetDesc(&uavDesc);
 	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
 	outputTexture = new Texture2D(texDesc, "NeuralRendering::Output");
@@ -1694,11 +1694,11 @@ ID3D11Resource* NeuralRendering::PrepareUpscaleInput(ID3D11Resource* a_color, ID
 	if (IsPlacement(Placement::kBeforeUpscaling)) {
 		if (Evaluate(a_color,
 				output->resource.get(),
-				depth.texture,
-				depth.depthSRV,
+				REX::W32::AsReal(depth.texture),
+				REX::W32::AsReal(depth.depthSRV),
 				materialCategoriesSRV,
-				motionVector.texture,
-				motionVector.SRV,
+				REX::W32::AsReal(motionVector.texture),
+				REX::W32::AsReal(motionVector.SRV),
 				renderWidth,
 				renderHeight,
 				options)) {
@@ -1709,11 +1709,11 @@ ID3D11Resource* NeuralRendering::PrepareUpscaleInput(ID3D11Resource* a_color, ID
 		const uint32_t nativeHeight = static_cast<uint32_t>(globals::game::graphicsState->screenHeight);
 		PrepareSeparateUpscaling(a_color,
 			output->resource.get(),
-			depth.texture,
-			depth.depthSRV,
+			REX::W32::AsReal(depth.texture),
+			REX::W32::AsReal(depth.depthSRV),
 			materialCategoriesSRV,
-			motionVector.texture,
-			motionVector.SRV,
+			REX::W32::AsReal(motionVector.texture),
+			REX::W32::AsReal(motionVector.SRV),
 			a_superResolutionMotionVectors,
 			renderWidth,
 			renderHeight,
@@ -1762,15 +1762,15 @@ void NeuralRendering::ResolveUpscaledFrame(Texture2D* a_upscaled)
 
 			// Hold color and guides together; release the hold if their dimensions change.
 			ID3D11Texture2D* colorIn = a_upscaled->resource.get();
-			ID3D11Texture2D* depthTexture = depth.texture;
-			ID3D11ShaderResourceView* depthSRV = depth.depthSRV;
+			ID3D11Texture2D* depthTexture = REX::W32::AsReal(depth.texture);
+			ID3D11ShaderResourceView* depthSRV = REX::W32::AsReal(depth.depthSRV);
 			if (compareView.frameHold) {
 				const bool heldMatches = heldColor && heldColor->desc.Width == a_upscaled->desc.Width &&
 				                         heldColor->desc.Height == a_upscaled->desc.Height &&
 				                         heldColor->desc.Format == a_upscaled->desc.Format;
 				if (heldColor && !heldMatches)
 					ReleaseFrameHold();
-				if (!heldColor && CaptureFrameHold(colorIn, depth.texture, depth.depthSRV)) {
+				if (!heldColor && CaptureFrameHold(colorIn, REX::W32::AsReal(depth.texture), REX::W32::AsReal(depth.depthSRV))) {
 					heldGuideWidth = options.guideWidth;
 					heldGuideHeight = options.guideHeight;
 					heldGuideJitterX = options.guideJitterOffsetX;
@@ -1798,8 +1798,8 @@ void NeuralRendering::ResolveUpscaledFrame(Texture2D* a_upscaled)
 				depthTexture,
 				depthSRV,
 				materialCategoriesSRV,
-				motionVector.texture,
-				motionVector.SRV,
+				REX::W32::AsReal(motionVector.texture),
+				REX::W32::AsReal(motionVector.SRV),
 				nativeWidth,
 				nativeHeight,
 				options);
@@ -1885,14 +1885,14 @@ void NeuralRendering::CaptureCategories()
 
 	auto renderer = globals::game::renderer;
 	auto& masks2 = renderer->GetRuntimeData().renderTargets[MASKS2];
-	if (!masks2.texture)
+	if (!REX::W32::AsReal(masks2.texture))
 		return;
 
 	// Allocate after opaque rendering: the repurposed Masks2 target may not exist during native target
 	// creation.
 	if (!materialCategoriesSnapshot) {
 		D3D11_TEXTURE2D_DESC texDesc{};
-		masks2.texture->GetDesc(&texDesc);
+		REX::W32::AsReal(masks2.texture)->GetDesc(&texDesc);
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
@@ -1906,7 +1906,7 @@ void NeuralRendering::CaptureCategories()
 	}
 
 	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
-	globals::d3d::context->CopyResource(materialCategoriesSnapshot->resource.get(), masks2.texture);
+	globals::d3d::context->CopyResource(materialCategoriesSnapshot->resource.get(), REX::W32::AsReal(masks2.texture));
 	globals::profiler->EndPass();
 }
 
@@ -1917,13 +1917,13 @@ void NeuralRendering::RestoreCategories()
 		return;
 
 	auto& masks2 = globals::game::renderer->GetRuntimeData().renderTargets[MASKS2];
-	if (!masks2.texture)
+	if (!REX::W32::AsReal(masks2.texture))
 		return;
 
 	// Masks2 is unbound here (EndDeferred cleared the OM before DeferredPasses),
 	// and the composite has already read the decal-blended AO it held.
 	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
-	globals::d3d::context->CopyResource(masks2.texture, materialCategoriesSnapshot->resource.get());
+	globals::d3d::context->CopyResource(REX::W32::AsReal(masks2.texture), materialCategoriesSnapshot->resource.get());
 	globals::profiler->EndPass();
 	forwardCaptureActive = true;
 }
@@ -1935,11 +1935,11 @@ void NeuralRendering::FinishCategoryCapture()
 	forwardCaptureActive = false;
 
 	auto& masks2 = globals::game::renderer->GetRuntimeData().renderTargets[MASKS2];
-	if (!materialCategoriesSnapshot || !masks2.texture)
+	if (!materialCategoriesSnapshot || !REX::W32::AsReal(masks2.texture))
 		return;
 
 	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
-	globals::d3d::context->CopyResource(materialCategoriesSnapshot->resource.get(), masks2.texture);
+	globals::d3d::context->CopyResource(materialCategoriesSnapshot->resource.get(), REX::W32::AsReal(masks2.texture));
 	globals::profiler->EndPass();
 }
 
@@ -2172,11 +2172,11 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 	auto* depthTexture = finishedImageDepthSnapshot->resource.get();
 	auto* depthSRV = finishedImageDepthSnapshot->srv.get();
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-	if (!depthTexture || !depthSRV || !motionVector.texture || !motionVector.SRV) {
+	if (!depthTexture || !depthSRV || !REX::W32::AsReal(motionVector.texture) || !REX::W32::AsReal(motionVector.SRV)) {
 		logger::debug(
 			"[NeuralRendering] Finished Image skipped: depth or motion-vector guide missing "
 			"(depthSnapshot={} depthSnapshotSRV={} motionVector.texture={} motionVector.SRV={})",
-			(void*)depthTexture, (void*)depthSRV, (void*)motionVector.texture, (void*)motionVector.SRV);
+			(void*)depthTexture, (void*)depthSRV, (void*)REX::W32::AsReal(motionVector.texture), (void*)REX::W32::AsReal(motionVector.SRV));
 		return false;
 	}
 
@@ -2251,7 +2251,7 @@ bool NeuralRendering::EvaluateFinishedImage(ID3D11Texture2D* a_colorIn, ID3D11Sh
 
 	globals::profiler->BeginPass("NeuralRendering::Generate");
 	const bool evaluated = Evaluate(colorIn, a_colorOut,
-		depthTexture, depthSRV, materialCategoriesSRV, motionVector.texture, motionVector.SRV,
+		depthTexture, depthSRV, materialCategoriesSRV, REX::W32::AsReal(motionVector.texture), REX::W32::AsReal(motionVector.SRV),
 		nativeWidth, nativeHeight, options);
 	globals::profiler->EndPass();
 	if (!evaluated) {
@@ -2335,11 +2335,11 @@ void NeuralRendering::CaptureFinishedImageGuides()
 		return;
 
 	auto& depth = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	if (!depth.texture || !depth.depthSRV)
+	if (!REX::W32::AsReal(depth.texture) || !REX::W32::AsReal(depth.depthSRV))
 		return;
 
 	D3D11_TEXTURE2D_DESC depthDesc{};
-	depth.texture->GetDesc(&depthDesc);
+	REX::W32::AsReal(depth.texture)->GetDesc(&depthDesc);
 	auto*& snapshot = finishedImageDepthSnapshot;
 	if (snapshot && (snapshot->desc.Width != depthDesc.Width || snapshot->desc.Height != depthDesc.Height ||
 						snapshot->desc.Format != depthDesc.Format)) {
@@ -2347,7 +2347,7 @@ void NeuralRendering::CaptureFinishedImageGuides()
 	}
 	if (!snapshot) {
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		depth.depthSRV->GetDesc(&srvDesc);
+		REX::W32::AsReal(depth.depthSRV)->GetDesc(&srvDesc);
 		try {
 			// The source's own description, bind flags included, the same way kMAIN_COPY's depth
 			// mirrors kMAIN's, so the whole-resource copy below is valid for a depth-stencil source.
@@ -2364,7 +2364,7 @@ void NeuralRendering::CaptureFinishedImageGuides()
 		}
 	}
 
-	globals::d3d::context->CopyResource(snapshot->resource.get(), depth.texture);
+	globals::d3d::context->CopyResource(snapshot->resource.get(), REX::W32::AsReal(depth.texture));
 
 	// The same render-resolution extent the After Upscaling placement passes, computed at the
 	// same point in the frame - before dynamicResolutionLock turns dynamic resolution off.
@@ -2451,7 +2451,7 @@ void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
 	}
 
 	auto& targetRT = globals::game::renderer->GetRuntimeData().renderTargets[a_target];
-	if (!targetRT.SRV) {
+	if (!REX::W32::AsReal(targetRT.SRV)) {
 		logger::debug("[NeuralRendering] Finished Image skipped: render target {} has no SRV",
 			static_cast<int>(a_target));
 		return;
@@ -2460,10 +2460,10 @@ void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
 	// kFRAMEBUFFER on flat can alias the swap-chain backbuffer through its views alone, with a
 	// null texture pointer (see ScreenshotFeature's ResolveSlotTexture); recover it from the SRV.
 	winrt::com_ptr<ID3D11Texture2D> targetTextureHolder;
-	ID3D11Texture2D* targetTexture = targetRT.texture;
+	ID3D11Texture2D* targetTexture = REX::W32::AsReal(targetRT.texture);
 	if (!targetTexture) {
 		winrt::com_ptr<ID3D11Resource> resource;
-		targetRT.SRV->GetResource(resource.put());
+		REX::W32::AsReal(targetRT.SRV)->GetResource(resource.put());
 		if (resource)
 			targetTextureHolder = resource.try_as<ID3D11Texture2D>();
 		targetTexture = targetTextureHolder.get();
@@ -2481,7 +2481,7 @@ void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
 	if (!finishedImage)
 		return;
 
-	if (!EvaluateFinishedImage(targetTexture, targetRT.SRV, finishedImage->resource.get()))
+	if (!EvaluateFinishedImage(targetTexture, REX::W32::AsReal(targetRT.SRV), finishedImage->resource.get()))
 		return;
 
 	globals::d3d::context->CopyResource(targetTexture, finishedImage->resource.get());
