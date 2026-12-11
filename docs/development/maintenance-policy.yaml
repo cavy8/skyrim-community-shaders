@@ -348,10 +348,6 @@ repository:
         source: personal
         reason: "Neural Rendering: NGX SDK include path; never commit the user-supplied nvngx_dlssnr.dll"
         paths: [cmake/Streamline/CMakeLists.txt, .gitignore]
-    retained_nrd_gitlink:
-        source: personal
-        reason: "Inherited target-branch NRD gitlink; preserved during upstream sync"
-        paths: [extern/NRD]
     runtime_shader_manifest_formatting:
         source: personal
         reason: "Prettier formatting only; runtime shader variants match Bottle"
