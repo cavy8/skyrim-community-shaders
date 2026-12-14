@@ -1048,7 +1048,7 @@ void SettingsTabRenderer::RenderKeybindingsSection(SettingsState& state)
 	}
 }
 
-void SettingsTabRenderer::RenderLanguageSection()
+void SettingsTabRenderer::RenderLanguageCombo(const char* label)
 {
 	auto* i18n = I18n::GetSingleton();
 	auto locales = i18n->GetAvailableLocales();
@@ -1063,7 +1063,7 @@ void SettingsTabRenderer::RenderLanguageSection()
 		}
 	}
 
-	if (ImGui::BeginCombo(T("menu.settings.language", "Language"), currentDisplayName.c_str())) {
+	if (ImGui::BeginCombo(label, currentDisplayName.c_str())) {
 		for (const auto& [code, name] : locales) {
 			bool isSelected = (code == currentLocale);
 			auto displayName = GetLocaleDisplayLabel(code, name);
@@ -1079,6 +1079,12 @@ void SettingsTabRenderer::RenderLanguageSection()
 		}
 		ImGui::EndCombo();
 	}
+}
+
+void SettingsTabRenderer::RenderLanguageSection()
+{
+	auto* i18n = I18n::GetSingleton();
+	RenderLanguageCombo(T("menu.settings.language", "Language"));
 	if (const int coverage = i18n->GetCoveragePercent(); coverage < 100) {
 		ImGui::TextDisabled("%s", i18n->Format("menu.settings.language_coverage",
 										  { { "percent", std::to_string(coverage) } },

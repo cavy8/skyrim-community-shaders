@@ -15,6 +15,8 @@ namespace SceneSettingsPolicy
 		{ "TerrainVariation" },
 		{ "ImageBasedLighting", "DisableInWorldMap" },
 		{ "ImageBasedLighting", "DisableInLoadingScreen" },
+		{ "InteriorSun", "GlobalDirectionalIntensity" },
+		{ "InteriorSun", "GlobalVolumetricIntensity" },
 		{ "PhysicalSky", "enableAllExteriorCells" },
 		{ "PhysicalSky", "forceEnableAllInteriorCells" },
 		{ "PhysicalSky", "fallbackZBottom" },
@@ -91,6 +93,14 @@ namespace SceneSettingsPolicy
 		{ "HorizonFix" },
 		{ "ImageBasedLighting" },
 		{ "NeuralRendering" },
+		{ "InteriorSun", "DetectOpenings" },
+		{ "InteriorSun", "TraceOpeningRims" },
+		{ "InteriorSun", "MinimumOpeningWidth" },
+		{ "InteriorSun", "MaximumOpeningWidth" },
+		{ "InteriorSun", "MinimumDepthDrop" },
+		{ "InteriorSun", "MinimumRimCoverage" },
+		{ "InteriorSun", "InteriorDirectionalIntensity" },
+		{ "InteriorSun", "InteriorVolumetricIntensity" },
 		{ "LinearLighting" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
@@ -99,6 +109,7 @@ namespace SceneSettingsPolicy
 		// Sky north only: the rest of Sky Sync (sun path, moon light, shadow fades) stays global.
 		{ "SkySync", "OverrideSkyNorth" },
 		{ "SkySync", "SkyNorthAngle" },
+		{ "SnowCover" },
 		{ "SubsurfaceScattering" },
 	};
 
@@ -113,6 +124,7 @@ namespace SceneSettingsPolicy
 		{ "RadianceCascades" },
 		{ "ScreenSpaceShadows" },
 		{ "Skylighting" },
+		{ "SnowCover" },
 		{ "SubsurfaceScattering" },
 		{ "WetnessEffects" },
 	};
