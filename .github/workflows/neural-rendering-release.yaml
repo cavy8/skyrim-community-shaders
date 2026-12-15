@@ -1,6 +1,7 @@
 name: "Neural Rendering: Automatic Prerelease"
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - "PR/NeuralRendering-Dev"
@@ -15,6 +16,7 @@ concurrency:
 jobs:
   build:
     name: Build and validate
+    if: ${{ github.ref == 'refs/heads/PR/NeuralRendering-Dev' }}
     uses: ./.github/workflows/_shared-build.yaml
     with:
       ref: ${{ github.sha }}
@@ -71,7 +73,7 @@ jobs:
             exit 0
           fi
 
-          printf 'Automated Neural Rendering preview from `PR/NeuralRendering`.\n\nCommit: `%s`\nCMake version: `%s`\n' \
+          printf 'Automated Neural Rendering preview from `PR/NeuralRendering-Dev`.\n\nCommit: `%s`\nCMake version: `%s`\n' \
             "$COMMIT_SHA" "$BUILD_VERSION" > release-notes.md
 
           gh release create "$tag" "${assets[@]}" \
