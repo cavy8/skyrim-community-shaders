@@ -1,0 +1,17 @@
+name: "Neural Rendering: Automatic Prerelease"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  select-dev-branch:
+    name: Select the Neural Rendering Dev branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain branch selection
+        run: |
+          echo "::error::Select PR/NeuralRendering-Dev in the Run workflow branch menu to build and publish a Neural Rendering prerelease."
+          exit 1
