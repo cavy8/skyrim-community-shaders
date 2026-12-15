@@ -90,7 +90,8 @@ namespace SharedData
 	struct CubemapCreatorSettings
 	{
 		uint Enabled;
-		float3 pad0;
+		uint EnabledSSR;
+		uint2 pad0;
 
 		float4 CubemapColor;
 	};
@@ -122,7 +123,7 @@ namespace SharedData
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		uint ContactShadowBackFaces;
+		uint pad1;
 	};
 
 	struct WetnessEffectsSettings
