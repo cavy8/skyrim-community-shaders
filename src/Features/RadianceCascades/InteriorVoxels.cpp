@@ -644,7 +644,7 @@ void InteriorVoxels::Voxelize(const Collection& a_collection)
 		if (a_collection.pbr[i] != 0 || !linearLighting.IsLinearLightingActive() || !property->emissiveColor) {
 			continue;
 		}
-		const auto color = linearLighting.SRGBToWorking(*property->emissiveColor) * (property->emissiveMult * linearLighting.settings.emitColorMult);
+		const auto color = linearLighting.EmissiveToWorking(*property);
 		emit.color[0] = color.red;
 		emit.color[1] = color.green;
 		emit.color[2] = color.blue;
@@ -982,6 +982,29 @@ void InteriorVoxels::TakeShadowMap(RE::BSShadowLight* a_light, Slot& a_slot) con
 	a_slot.mapSlice = descriptor.shadowmapIndex;
 	a_slot.mapBias = runtimeData.shadowBiasScale * LightLimitFix::LOCAL_SHADOW_DEPTH_BIAS;
 	a_slot.mapTransform = descriptor.lightTransform;
+}
+
+bool InteriorVoxels::NeedsFullUpdate() const
+{
+	if (sidesDirty) {
+		return true;
+	}
+	for (const auto& light : globals::game::smState->shadowSceneNode[0]->GetRuntimeData().activeShadowLights) {
+		const auto entry = slotOf.find(light.get());
+		if (entry == slotOf.end()) {
+			continue;
+		}
+		const auto& slot = slots[entry->second];
+		if (slot.mapTraced && !slot.retracePending) {
+			continue;
+		}
+		Slot drawn{};
+		TakeShadowMap(light.get(), drawn);
+		if (drawn.mapSlice != kNoMap) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // one group per brick in the box around the light's reach

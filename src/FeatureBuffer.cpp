@@ -6,12 +6,12 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/GrassLighting.h"
 #include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
@@ -23,6 +23,7 @@
 #include "Features/RainRefraction.h"
 #include "Features/Skin.h"
 #include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
@@ -81,7 +82,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::vanillaFresnel.settings,
 		globals::features::snowCover.GetCommonBufferData(a_inWorld),
 		globals::features::volumetricLighting.GetCommonBufferData(),
-		globals::features::horizonFix.GetCommonBufferData(),
+		globals::features::extendedHorizon.GetCommonBufferData(),
 		globals::features::hairBacklighting.settings,
 		globals::features::rainRefraction.GetCommonBufferData(),
 		globals::features::nightEye.GetCommonBufferData(),
@@ -93,5 +94,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::eyeShading.GetCommonBufferData(),
 		globals::features::snowCover.ice.GetCommonBufferData(),
 		globals::features::waterEffects.GetCommonBufferData(),
-		globals::features::radianceCascades.GetCommonBufferData());
+		globals::features::radianceCascades.GetCommonBufferData(),
+		globals::features::softBody.GetCommonBufferData());
 }

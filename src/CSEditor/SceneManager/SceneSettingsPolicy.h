@@ -90,7 +90,7 @@ namespace SceneSettingsPolicy
 
 	inline const std::vector<SettingPolicyPath> kLocationFeatureWhitelist = {
 		{ "ExponentialHeightFog" },
-		{ "HorizonFix" },
+		{ "ExtendedHorizon" },
 		{ "ImageBasedLighting" },
 		{ "NeuralRendering" },
 		{ "InteriorSun", "DetectOpenings" },
@@ -101,6 +101,12 @@ namespace SceneSettingsPolicy
 		{ "InteriorSun", "MinimumRimCoverage" },
 		{ "InteriorSun", "InteriorDirectionalIntensity" },
 		{ "InteriorSun", "InteriorVolumetricIntensity" },
+		{ "InteriorSun", "OverrideEffects11Volumetrics" },
+		{ "InteriorSun", "Effects11VolumetricIntensity" },
+		{ "InteriorSun", "Effects11VolumetricRangeFactor" },
+		{ "InteriorSun", "Effects11VolumetricDesaturation" },
+		{ "InteriorSun", "Effects11VolumetricColorFilter" },
+		{ "InteriorSun", "Effects11VolumetricDisableDithering" },
 		{ "LinearLighting" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },

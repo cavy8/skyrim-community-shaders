@@ -15,6 +15,10 @@
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
+
+#if defined(SOFT_BODY)
+#	include "SoftBody/SoftBody.hlsli"
+#endif
 #include "Common/Triplanar.hlsli"
 
 #if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
@@ -79,7 +83,7 @@ struct VS_INPUT
 };
 #endif
 
-struct VS_OUTPUT
+struct RasterOutput
 {
 	float4 Position: SV_POSITION0;
 #if (defined(PROJECTED_UV) && !defined(SKINNED)) || defined(LANDSCAPE)
@@ -117,7 +121,20 @@ struct VS_OUTPUT
 	nointerpolation float FurShell: TEXCOORD13;
 	float4 FurRoot: TEXCOORD14;
 #endif
+
+#if defined(SOFT_BODY) && defined(SKINNED)
+	float4 SoftBodyContact: TEXCOORD19;  // pressure, stretch, curve weight; w: 1 on a shape the soft body plugin publishes
+#endif
 };
+
+#if defined(SOFT_BODY) && defined(SKINNED) && !defined(PSHADER)
+struct VS_OUTPUT : RasterOutput
+{
+	SoftBody::CurvePoint SoftBodyCurve;
+};
+#else
+typedef RasterOutput VS_OUTPUT;
+#endif
 #ifdef VSHADER
 
 cbuffer PerTechnique : register(b0)
@@ -170,11 +187,14 @@ float2 GetTreeShiftVector(float4 position, float4 color)
 }
 #	endif  // TREE_ANIM
 
+VS_OUTPUT main(VS_INPUT input
 #	if defined(FUR_SHELLS)
-VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
-#	else
-VS_OUTPUT main(VS_INPUT input)
+	, uint instanceID : SV_InstanceID
 #	endif
+#	if defined(SOFT_BODY_VS)
+	, uint vertexID : SV_VertexID
+#	endif
+)
 {
 	VS_OUTPUT vsout;
 
@@ -218,11 +238,21 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
+#		if defined(SOFT_BODY_VS)
+	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	previousWorldPosition.xyz += softBody.PreviousOffset;
+	worldPosition.xyz += softBody.Offset;
+#		endif
+
 #		if defined(FUR_SHELLS)
 	float furDroop = FurShells::GetDroop(furShell);
 	worldPosition.z -= furDroop;
 	previousWorldPosition.z -= furDroop;
-	float4 furRootViewPos = mul(ViewProj, float4(mul(furRootPosition, transpose(worldMatrix)), 1));
+	float4 furRootWorldPosition = float4(mul(furRootPosition, transpose(worldMatrix)), 1);
+#			if defined(SOFT_BODY_VS)
+	furRootWorldPosition.xyz += softBody.Offset;
+#			endif
+	float4 furRootViewPos = mul(ViewProj, furRootWorldPosition);
 #		endif
 
 	float4 viewPos = mul(ViewProj, worldPosition);
@@ -264,7 +294,11 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 
 #	if defined(SKINNED)
+#		if defined(SOFT_BODY_VS)
+	float3x3 boneRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
+#		else
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
+#		endif
 #	endif
 
 #	if !defined(MODELSPACENORMALS)
@@ -346,9 +380,57 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.FurRoot = furRootViewPos;
 #	endif
 
+#	if defined(SOFT_BODY_VS)
+	vsout.SoftBodyContact = float4(softBody.Contact, softBody.Published);
+	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, boneRSMatrix, ViewProj);
+#	endif
+
 	return vsout;
 }
 #endif  // VSHADER
+
+#if defined(SOFT_BODY_CURVE)
+#	define SOFT_BODY_CLIP Position
+#	define SOFT_BODY_WORLD WorldPosition
+#	include "SoftBody/Hull.hlsli"
+
+#	if defined(DOMAINSHADER)
+[domain("tri")] RasterOutput main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
+	RasterOutput vsout;
+	SOFT_BODY_BLEND(Position);
+	SOFT_BODY_BLEND(TexCoord0);
+	SOFT_BODY_BLEND(TBN0);
+	SOFT_BODY_BLEND(TBN1);
+	SOFT_BODY_BLEND(TBN2);
+#		if defined(EYE)
+	SOFT_BODY_BLEND(EyeNormal);
+#		endif
+	// Keep this blend's mad sequence independent of the precise curve calculation.
+	precise float4 interpolatedWorldPosition = mad(uvw.z, patch[2].WorldPosition, mad(uvw.x, patch[0].WorldPosition, uvw.y * patch[1].WorldPosition));
+	vsout.WorldPosition = interpolatedWorldPosition;
+	SOFT_BODY_BLEND(PreviousWorldPosition);
+	SOFT_BODY_BLEND(Color);
+	SOFT_BODY_BLEND(FogParam);
+	SOFT_BODY_BLEND(ModelPosition);
+#		if defined(FUR_SHELLS)
+	vsout.FurShell = patch[0].FurShell;
+	SOFT_BODY_BLEND(FurRoot);
+#		endif
+	SOFT_BODY_BLEND(SoftBodyContact);
+
+	SoftBody::Bulge bulge = SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].WorldPosition.xyz, patch[1].WorldPosition.xyz, patch[2].WorldPosition.xyz, uvw);
+	vsout.Position += bulge.Clip;
+	vsout.WorldPosition.xyz += bulge.World;
+#		if defined(FUR_SHELLS)
+	vsout.FurRoot += bulge.Clip;
+#		endif
+	vsout.PreviousWorldPosition.xyz += SoftBody::GetPreviousBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].PreviousWorldPosition.xyz, patch[1].PreviousWorldPosition.xyz, patch[2].PreviousWorldPosition.xyz, uvw);
+	return vsout;
+}
+#	endif
+#endif
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -2205,6 +2287,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(SOFT_BODY) && defined(SKINNED)
+	// Skin as Subsurface Scattering finds it: the face and skin tint techniques keep the skin mask in the
+	// diffuse alpha. Beast races' fur and scales do not blanch.
+	float contactSkin = 0.0;
+#		if defined(SKIN)
+	if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace))
+		contactSkin = saturate(baseColor.a);
+#		endif
+	SoftBody::ShadeContact(baseColor.xyz, input.SoftBodyContact, contactSkin);
+#	endif
+
 	MaterialProperties material = (MaterialProperties)0;
 
 	material.F0 = 0;
@@ -2958,6 +3051,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirDetailedShadow = 1.0;
 	float dirTransmissionContactShadow = 1.0;
+#	if defined(TRUE_PBR)
+	float dirFrontContactShadow = 1.0;
+#	endif
 
 	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
 		dirDetailedShadow *= shadowColor.x;
@@ -2982,9 +3078,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(TRUE_PBR)
 		if (thinSurfaceNormals) {
 			float faceLightAngle = dot(thinSurfaceFaceNormal, DirLightDirection);
-			dirDetailedShadow *= ScreenSpaceShadows::GetThinSurfaceScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise, faceLightAngle);
-			float2 screenSpaceShadows = ScreenSpaceShadows::GetScreenSpaceShadows(input.Position.xyz, screenUV, screenNoise);
-			dirTransmissionContactShadow = faceLightAngle >= 0.0 ? screenSpaceShadows.x : screenSpaceShadows.y;
+			float contactShadow = ScreenSpaceShadows::GetThinSurfaceScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise, faceLightAngle);
+			if (isFoliage) {
+				// Keep the contact-shadow cap on transmitted sunlight through foliage.
+				dirDetailedShadow *= contactShadow;
+				float2 screenSpaceShadows = ScreenSpaceShadows::GetScreenSpaceShadows(input.Position.xyz, screenUV, screenNoise);
+				dirTransmissionContactShadow = faceLightAngle >= 0.0 ? screenSpaceShadows.x : screenSpaceShadows.y;
+			} else {
+				dirFrontContactShadow = contactShadow;
+			}
 		} else
 #		endif
 		{
@@ -3095,13 +3197,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(TRUE_PBR)
 	[branch] if (isFoliage && (PBRFlags & PBR::Flags::Subsurface) != 0)
 	{
+		// Probe sunlight visibility caps canopy transmission.
 		float foliageLeakCap = 1.0;
 #		if defined(SKYLIGHTING_SHADOW_VIS)
 		foliageLeakCap = skylightingShadowVisibility;
 #		endif
-		dirDetailedShadow = min(PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness), max(dirDetailedShadow, foliageLeakCap));
-		dirSoftShadow = min(PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness), max(dirSoftShadow, foliageLeakCap));
+		dirDetailedShadow = PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness, foliageLeakCap);
+		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness, foliageLeakCap);
 	}
+	dirDetailedShadow *= dirFrontContactShadow;
 #	endif
 
 	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
@@ -3122,6 +3226,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	DirectLightingOutput dirLightOutput;
 #	if defined(TRUE_PBR)
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
+	dirLightContext.frontTransmissionVisibility = dirFrontContactShadow;
 	float directNdotV = dot(dirLightContext.worldNormal, dirLightContext.viewDir);
 	if (!isThinSurface)
 		material.DirectSpecularEnergyCompensation = SharedData::truePBRSettings.EnableMultiScatter != 0 ? BRDF::GGXEnergyCompensation(material.Roughness, PBR::GetDirectSpecularNdotV(directNdotV), material.F0) : 1.0;
@@ -3478,8 +3583,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 
 #	if defined(IBL)
-	// Eyes keep the game's ambient; IBL would add sky light through the occluding lids.
-	const bool iblAmbient = SharedData::iblSettings.EnableIBL && !IsEyeMaterial();
+	// Outdoors eyes keep the game's ambient; IBL would add sky light through the occluding lids. Interiors have no
+	// sky term, so there eyes take the same ambient as the skin around them.
+	const bool iblAmbient = SharedData::iblSettings.EnableIBL && (!IsEyeMaterial() || (SharedData::InInterior && inWorld));
 	if (iblAmbient) {
 		if (SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection) {
 			directionalAmbientColor = ImageBasedLighting::GetStaticDiffuseIBL(ambientNormal, SampColorSampler);
@@ -3523,7 +3629,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, input.WorldPosition.xyz, ambientNormal, vertexAO);
 #			if defined(TRUE_PBR)
 	[branch] if (isFoliage && (PBRFlags & PBR::Flags::Subsurface) != 0)
-		skylightingDiffuse = PBR::GetFoliageShadowVisibility(skylightingDiffuse, material.Thickness);
+		skylightingDiffuse = PBR::GetFoliageSkyVisibility(skylightingDiffuse, material.Thickness);
 #			endif
 #		endif
 #	endif  // defined (HAIR)
@@ -3540,6 +3646,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	float ambientKept = 1.0;
+#	if !defined(DEFERRED)
+	// Eyes are alpha blended, so they draw after the composite that gives way to Radiance Cascades' traced light.
+	if (IsEyeMaterial() && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient)
+		ambientKept = SharedData::radianceCascadesSettings.AmbientKept;
+#	endif
+
 	float characterLightFill = 0;
 	float3 characterLightIrradiance = 0;
 #	if !defined(LANDSCAPE)
@@ -3550,9 +3663,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::CharacterLightEquipment)
 			characterLightFill *= saturate(CharacterLightParams.w);
 		characterLightIrradiance = directionalAmbientColor * characterLightFill;
-		directionalAmbientColor *= 1.0 + characterLightFill;
 	}
 #	endif
+	// As in the composite, the character light's share stays whole.
+	directionalAmbientColor *= ambientKept + characterLightFill;
 
 	directionalAmbientColor += ShadowSampling::GetCloudScatterLighting(cloudScatterColor, cloudScatter, ambientNormal);
 
@@ -3649,6 +3763,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(TRUE_PBR)
 	float3 transmittedAmbientColor = 0.0f;
+	float3 backAmbientColor = 0.0f;
 	[unroll] for (uint side = 0; side < 2; ++side)
 	{
 		float3 transmissionWeight = side == 0 ? indirectLobeWeights.frontTransmission : indirectLobeWeights.backTransmission;
@@ -3656,9 +3771,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			float3 transmissionNormal = side == 0 ? ambientNormal : -ambientNormal;
 			float3 ambientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(transmissionNormal, 1.0))));
-			float3 transmittedAmbient;
-			float3 indirectTransmissionColor = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
-				input.WorldPosition.xyz, vertexAO, isFoliage ? material.Thickness : 1.0f, transmittedAmbient
+			float3 transmittedAmbient = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
+				input.WorldPosition.xyz, vertexAO, isFoliage ? material.Thickness : 1.0f
 #		if defined(IBL)
 				,
 				SampColorSampler, SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection
@@ -3668,8 +3782,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				skylightingSH
 #		endif
 			);
-			color.xyz += indirectTransmissionColor;
-			transmittedAmbientColor += transmittedAmbient;
+			if (side == 0) {
+				color.xyz += transmittedAmbient;
+				transmittedAmbientColor = transmittedAmbient;
+			} else {
+				backAmbientColor = transmittedAmbient;
+			}
 		}
 	}
 #	endif
@@ -3748,6 +3866,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	specularColor += indirectLobeWeights.specular * ColorManagement::SceneToLinear(characterLightIrradiance);
 #	endif
 
+#	if defined(TRUE_PBR)
+	// Add back-face transmission after Skylighting has occluded the reflected ambient.
+	transmittedAmbientColor *= Color::PBRLightingScale * vertexColor;
+	[branch] if (any(backAmbientColor > 0.0f))
+	{
+		backAmbientColor = PBR::GetThinSurfaceBackAmbient(directionalAmbientColor + transmittedAmbientColor, backAmbientColor * Color::PBRLightingScale * vertexColor);
+		color.xyz += backAmbientColor;
+		transmittedAmbientColor += backAmbientColor;
+	}
+#	endif
+
 #	if !defined(DEFERRED)
 	color.xyz = ColorManagement::SceneToLinear(color.xyz);
 	color.xyz += specularColor;
@@ -3764,13 +3893,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	)
 #		if defined(DYNAMIC_CUBEMAPS)
 #			if defined(SKYLIGHTING)
-		color.xyz += indirectLobeWeights.specular * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(specularNormal, viewDirection, material.Roughness, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut);
+		color.xyz += indirectLobeWeights.specular * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(specularNormal, viewDirection, material.Roughness, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut, IsEyeMaterial());
 #				if defined(WETNESS_EFFECTS)
 	if (waterRoughnessSpecular < 1)
 		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut);
 #				endif
 #			else
-		color.xyz += indirectLobeWeights.specular * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(specularNormal, viewDirection, material.Roughness, input.WorldPosition.xyz);
+		color.xyz += indirectLobeWeights.specular * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(specularNormal, viewDirection, material.Roughness, input.WorldPosition.xyz, IsEyeMaterial());
 #				if defined(WETNESS_EFFECTS)
 	if (waterRoughnessSpecular < 1)
 		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz);
@@ -4014,7 +4143,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), saturate(1.0 - material.Roughness), psout.Diffuse.w);
 
 #		if defined(TRUE_PBR)
-	float masksZ = Color::RGBToYCoCg(directionalAmbientColor + transmittedAmbientColor * Color::PBRLightingScale * vertexColor).x;
+	float masksZ = Color::RGBToYCoCg(directionalAmbientColor + transmittedAmbientColor).x;
 #		else
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
 #		endif
