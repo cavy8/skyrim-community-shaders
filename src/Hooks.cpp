@@ -191,7 +191,7 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 	auto state = globals::state;
 	auto shaderCache = globals::shaderCache;
 
-	// Landscape Seams: draw the vanilla terrain permutation while the seams one is compiling or failed.
+	// Landscape Seams: drop the seams bit while the terrain shader is compiling or failed.
 	constexpr auto landscapeSeamsFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
 	if (shader->shaderType.get() == RE::BSShader::Type::Lighting && (pixelDescriptor & landscapeSeamsFlag) != 0) {
 		auto probeVertexDescriptor = vertexDescriptor;
@@ -1360,6 +1360,8 @@ namespace Hooks
 						}
 						return 0;
 					}
+					if (pass == HiZOcclusion::kCameraPass && hiz.IsTightBoxHidden(geo))
+						return 0;
 				}
 			}
 

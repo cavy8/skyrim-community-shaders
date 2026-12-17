@@ -9,6 +9,9 @@ namespace SceneSettingsPolicy
 	/// A bare feature name covers everything the feature exposes.
 	using SettingPolicyPath = std::vector<std::string_view>;
 
+	/// Feature whose LUT path and blend settings are resolved as a pair.
+	inline constexpr char kLutFeatureShortName[] = "PostProcessing";
+
 	/// Settings that must never be scene-overridden, matched by catalog address prefix.
 	inline const std::vector<SettingPolicyPath> kSettingBlacklist = {
 		{ "GrassOptimizations" },

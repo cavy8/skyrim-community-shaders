@@ -202,7 +202,16 @@ shared_integrations:
             source: personal
             anchor: "Minimum scene-controllable Neural Rendering bindings"
             match: ['"NeuralRendering": 60,']
+    src/CSEditor/SceneManager/SceneSettingsResolve.cpp:
+        lut_feature_policy:
+            source: personal
+            anchor: "LUT identities use the centralized feature identifier"
+            match: ["SceneSettingsPolicy::kLutFeatureShortName"]
     src/CSEditor/SceneManager/SceneSettingsPolicy.h:
+        lut_feature_policy:
+            source: personal
+            anchor: "Feature identifier for paired LUT settings"
+            match: ["kLutFeatureShortName"]
         scene_debug_exclusions:
             source: personal
             anchor: "Keep particle simulation test overrides out of scene looks; Streamline logging is excluded by Bottle"
