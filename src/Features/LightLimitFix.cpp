@@ -1204,8 +1204,9 @@ bool LightLimitFix::QueueParticleLight(const RE::BSRenderPass* a_pass, VertexCol
 bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 {
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-	if (!settings.EnableParticleLights || !a_pass || !a_pass->geometry || !a_pass->shaderProperty ||
-		!a_pass->shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
+	if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
+		return false;
+	if (!settings.EnableParticleLights || !a_pass->shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
 		return false;
 
 	return ShouldCullParticleLight(a_pass);

@@ -130,6 +130,7 @@ namespace SceneSettingsPolicy
 		{ "NeuralRendering" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
+		{ "ProceduralSun" },
 		{ "RadianceCascades" },
 		{ "ScreenSpaceShadows" },
 		{ "Skylighting" },

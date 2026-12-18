@@ -40,6 +40,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
@@ -59,6 +60,7 @@
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
+#include "Features/TreeWind.h"
 #include "Features/TerrainVariation.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -117,6 +119,7 @@ namespace globals
 		TerrainBlending terrainBlending{};
 		TerrainHelper terrainHelper{};
 		TerrainShadows terrainShadows{};
+		TreeWind treeWind{};
 		UnifiedWater unifiedWater{};
 		VanillaFresnel vanillaFresnel{};
 		VolumetricLighting volumetricLighting{};
@@ -146,6 +149,7 @@ namespace globals
 		ParticleSim particleSim{};
 		ProceduralLightning proceduralLightning{};
 		ProceduralNightSky proceduralNightSky{};
+		ProceduralSun proceduralSun{};
 		HeatHaze heatHaze{};
 		Rainbows rainbows{};
 		CameraFX cameraFX{};
@@ -201,6 +205,13 @@ namespace globals
 
 		D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer = nullptr;
 		FrameBufferCache frameBufferCached{};
+		FrameBufferCache worldFrameBufferCached{};
+		uint32_t worldFrameBufferFrame = UINT32_MAX;
+
+		const FrameBufferCache& GetWorldFrameBuffer()
+		{
+			return worldFrameBufferFrame == globals::state->frameCount ? worldFrameBufferCached : frameBufferCached;
+		}
 	}
 
 	static void RefreshTES()

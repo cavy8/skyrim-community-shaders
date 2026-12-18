@@ -12,7 +12,7 @@ Texture2D<float3> SpecularTexture : register(t0);
 Texture2D<unorm float3> AlbedoTexture : register(t1);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
 Texture2D<float3> MasksTexture : register(t3);
-Texture2D<unorm float2> Masks2Texture : register(t14);  // x: 1 - vertex AO, y: share of the ambient term that is character light
+Texture2D<unorm float2> Masks2Texture : register(t14);  // x: 1 - vertex AO
 
 RWTexture2D<float4> MainRW : register(u0);
 RWTexture2D<float4> NormalTAAMaskSpecularMaskRW : register(u1);
@@ -99,6 +99,11 @@ bool RrActive()
 }
 #endif
 
+bool IsSkinMask(float2 mask)
+{
+	return mask.x > 0.0 && mask.y < 1.5;
+}
+
 #if defined(RADIANCE_CASCADES)
 // Radiance Cascades GI at full resolution: rgb irradiance / pi (linear), AO in w. Bound only while
 // it lights the scene; an unbound slot reports zero size, which turns the whole path off.
@@ -119,11 +124,6 @@ bool RcAmbientActive()
 	uint w, h;
 	RcAmbientTexture.GetDimensions(w, h);
 	return w > 0;
-}
-
-bool IsSkinMask(float2 mask)
-{
-	return mask.x > 0.0 && mask.y < 1.5;
 }
 
 float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
@@ -187,6 +187,11 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 	specularColor *= capsuleVisibility.y;
 #endif
 	float3 albedo = AlbedoTexture[dispatchID.xy];
+	// Masks2.x is 1 - vertex AO, or on SSS skin 1 - the skin AO Lighting kept out of the albedo (FaceGen has no vertex AO).
+	const bool subsurfaceSkin = IsSkinMask(MasksTexture[dispatchID.xy].xy);
+	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
+	if (subsurfaceSkin)
+		albedo *= masks2AO;
 
 #if defined(DEBUG_VIEW)
 	float3 inputDiffuseColor = diffuseColor;
@@ -253,15 +258,14 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		else
 			rc = RcTexture[dispatchID.xy];
 		float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
-		const float2 masks2 = Masks2Texture[dispatchID.xy];
-		float vertexAO = 1.0 - masks2.x;
+		float vertexAO = subsurfaceSkin ? 1.0 : masks2AO;
 		ao = saturate(rc.a / max(vertexAO, EPSILON_DIVISION));
 #	if defined(CAPSULE_SHADOWS)
 		ao *= capsuleVisibility.x;
 #	endif
 		float3 multiBounceAo = MultiBounceAO(linAlbedo, ao);
 		// Replace Ambient: the cascades supply the bounced light themselves, so the ambient gets the plain
-		// traced visibility and only the kept share of the game's term; the character light's share stays whole.
+		// traced visibility and only the kept share of the game's term.
 		const bool replaceAmbient = SharedData::radianceCascadesSettings.ReplaceAmbient != 0;
 		float3 ambientVisibility = replaceAmbient ? ao : multiBounceAo;
 		[branch] if (RcAmbientActive())
@@ -274,7 +278,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			ambientVisibility = min(1.0, (replaceAmbient ? tracedVisibility : MultiBounceAO(linAlbedo, tracedVisibility)) * (tracedAmbient / tracedLuminance));
 		}
 		if (replaceAmbient)
-			ambientVisibility *= lerp(SharedData::radianceCascadesSettings.AmbientKept, 1.0, masks2.y);
+			ambientVisibility *= SharedData::radianceCascadesSettings.AmbientKept;
 
 		// The ambient's share of the diffuse target is its luminance (Masks.z) over the target's, split off with the target's own colour so no chroma is left behind as direct light.
 		const float diffuseLuma = Color::RGBToYCoCg(diffuseColor).x;

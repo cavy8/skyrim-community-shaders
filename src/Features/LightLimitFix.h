@@ -46,6 +46,7 @@ struct LightLimitFix : OverlayFeature
 
 	bool IsParticleLightEmitter(RE::BSGeometry* a_geometry);
 
+
 	/** @brief Inspect particle lights before their geometry draws. */
 	bool WantsRenderPassSkipHook() const override { return true; }
 	/** @brief Queue particle lights and skip only their culled source passes. */

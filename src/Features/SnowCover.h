@@ -235,6 +235,8 @@ public:
 	void UploadFireMelt();
 	/** @brief Fire list key for a model path: lowercase, backslashes, no meshes prefix. */
 	static std::string GetFireModelKey(std::string_view a_model);
+	/** @brief Reads every fire list json (shipped lists, then the user list) into model key -> melt radius. */
+	static void ReadFireModels(std::unordered_map<std::string, float>& a_models, std::unordered_set<std::string>* a_userModels = nullptr);
 	void LoadFireModels();
 	void SaveUserFire(const std::string& a_model, std::optional<float> a_radius);
 	void DrawFireModels();

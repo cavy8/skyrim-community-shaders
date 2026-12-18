@@ -82,6 +82,7 @@ namespace Permutation
 		static const uint IsEye = (1 << 7);
 		static const uint NoSnow = (1 << 8);
 		static const uint NoFoliageTint = (1 << 9);
+		static const uint WaterFlowmapAtlas = (1 << 10);
 		static const uint IsMoon = (1 << 11);
 		static const uint NoSkyScattering = (1 << 12);
 		// Allocated downward from bit 31; keep in sync with State::ExtraShaderDescriptors (State.h).
@@ -89,10 +90,10 @@ namespace Permutation
 		static const uint IsHumanoidActor = (1u << 31);
 		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
 		static const uint IsHair = (1u << 30);
-		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 10 high), set by
+		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 27 high), set by
 		// NeuralRendering::SetupGeometryCategory.
 		static const uint NeuralObjectGroupLow = (1u << 28);
-		static const uint NeuralObjectGroupHigh = (1u << 10);
+		static const uint NeuralObjectGroupHigh = (1u << 27);
 		static const uint SnowRooftop = (1 << 13);
 		static const uint SnowLODTree = (1 << 14);
 		static const uint SourceAlphaBlend = (1 << 15);
@@ -107,7 +108,6 @@ namespace Permutation
 		static const uint IsStarField = (1 << 24);
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
-		static const uint CharacterLightEquipment = (1 << 27);
 		static const uint SnowInactive = (1u << 29);
 	}
 

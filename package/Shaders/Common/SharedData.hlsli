@@ -490,9 +490,9 @@ namespace SharedData
 		float volumetricLocalLightScatteringIntensity;
 		float volumetricFogNoiseScale;
 		float volumetricFogNoiseThreshold;
-		float pad3;
+		float valleyMistDensity;
 		float3 volumetricFogNoiseVelocity;
-		float pad0;
+		float valleyMistThickness;
 		uint useVanillaFogSettings;
 		float vanillaFogMaxOpacity;
 		float vanillaFogDensity;
@@ -500,7 +500,7 @@ namespace SharedData
 		float vanillaFogFar;
 		float vanillaFogPower;
 		float vanillaFogStrength;
-		float pad4;
+		float valleyMistDepth;
 		float4 vanillaFogNearColor;
 		float4 vanillaFogFarColor;
 		float fogLightingInfluence;
@@ -510,7 +510,7 @@ namespace SharedData
 		float4 originalFogColorOverride;
 		float interiorFogStrength;
 		float interiorFogBrightness;
-		float2 pad5;
+		float2 valleyMistHeightRange;
 		float4 interiorFogTint;
 	};
 
@@ -844,6 +844,23 @@ namespace SharedData
 		float2 pad;
 	};
 
+	struct ProceduralSunSettings
+	{
+		uint enabled;
+		float sunDiskCos;
+		float diskIntensity;
+		float edgeSoftness;
+
+		uint haloEnabled;
+		float sunHaloCos;
+		float haloIntensity;
+		float haloFalloff;
+
+		float cloudOcclusionStrength;
+		float sunQuadModelRadius;
+		float2 pad0;
+	};
+
 	struct SoftBodySettings
 	{
 		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
@@ -889,7 +906,7 @@ namespace SharedData
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
 		SoftBodySettings softBodySettings;
-		uint4 unifiedWaterRuntime;
+		ProceduralSunSettings proceduralSunSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

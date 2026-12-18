@@ -31,6 +31,7 @@ struct SubsurfaceScattering;
 struct TerrainBlending;
 struct TerrainHelper;
 struct TerrainShadows;
+struct TreeWind;
 struct UnifiedWater;
 struct VanillaFresnel;
 struct VolumetricLighting;
@@ -57,6 +58,7 @@ struct SoftBody;
 struct ParticleSim;
 struct ProceduralLightning;
 struct ProceduralNightSky;
+struct ProceduralSun;
 struct HeatHaze;
 struct Rainbows;
 struct CameraFX;
@@ -151,6 +153,7 @@ namespace globals
 		extern TerrainBlending terrainBlending;
 		extern TerrainHelper terrainHelper;
 		extern TerrainShadows terrainShadows;
+		extern TreeWind treeWind;
 		extern UnifiedWater unifiedWater;
 		extern VanillaFresnel vanillaFresnel;
 		extern VolumetricLighting volumetricLighting;
@@ -181,6 +184,7 @@ namespace globals
 		extern ParticleSim particleSim;
 		extern ProceduralLightning proceduralLightning;
 		extern ProceduralNightSky proceduralNightSky;
+		extern ProceduralSun proceduralSun;
 		extern HeatHaze heatHaze;
 		extern Rainbows rainbows;
 		extern CameraFX cameraFX;
@@ -289,6 +293,13 @@ namespace globals
 
 		extern D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer;
 		extern FrameBufferCache frameBufferCached;
+		/** @brief PerFrame as the world batches left it; frameBufferCached also sees screen-space and menu cameras. */
+		extern FrameBufferCache worldFrameBufferCached;
+		/** @brief State::frameCount when worldFrameBufferCached was captured. */
+		extern uint32_t worldFrameBufferFrame;
+
+		/** @brief This frame's world PerFrame, or frameBufferCached when no world was rendered this frame. */
+		const FrameBufferCache& GetWorldFrameBuffer();
 	}
 
 	namespace rtti

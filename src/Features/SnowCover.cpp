@@ -373,11 +373,18 @@ std::string SnowCover::GetFireModelKey(std::string_view a_model)
 
 void SnowCover::LoadFireModels()
 {
-	fireModels.clear();
-	userFireModels.clear();
 	fireBaseCache.clear();
 	fireSources.clear();
 	fireTracking.store(false, std::memory_order_relaxed);
+	ReadFireModels(fireModels, &userFireModels);
+}
+
+void SnowCover::ReadFireModels(std::unordered_map<std::string, float>& a_models, std::unordered_set<std::string>* a_userModels)
+{
+	a_models.clear();
+	if (a_userModels) {
+		a_userModels->clear();
+	}
 	const auto folder = GetFiresPath();
 	std::vector<std::filesystem::path> files;
 	std::error_code ec;
@@ -413,9 +420,9 @@ void SnowCover::LoadFireModels()
 				logger::warn("[Snow Cover] Skipping a malformed fire entry in {}", file.generic_string());
 				continue;
 			}
-			fireModels[key] = std::clamp(radius, FIRE_MELT_MIN_RADIUS, FIRE_MELT_MAX_RADIUS);
-			if (user) {
-				userFireModels.insert(key);
+			a_models[key] = std::clamp(radius, FIRE_MELT_MIN_RADIUS, FIRE_MELT_MAX_RADIUS);
+			if (user && a_userModels) {
+				a_userModels->insert(key);
 			}
 		}
 	}

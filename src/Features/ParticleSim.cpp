@@ -5,6 +5,7 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
+#include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
@@ -53,11 +54,15 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FirefliesWarmMonthsOnly,
 	ForceIntensity,
 	PollenIntensity,
+	DustMoteIntensity,
 	InsectIntensity,
 	ButterflyIntensity,
 	MothIntensity,
 	DragonflyIntensity,
 	BirdIntensity,
+	BatIntensity,
+	FishIntensity,
+	EmberIntensity,
 	BloodInWater,
 	UndeadBleed,
 	ParticleSize,
@@ -141,6 +146,11 @@ namespace
 	constexpr float kFireflyCluster = 4.0f;
 	constexpr uint32_t kMaxFireflyCluster = 8;
 	constexpr float kPollenProbesPerSecond = 10.0f;
+	constexpr float kMoteProbesPerSecond = 6.0f;
+	constexpr uint32_t kMoteCluster = 20;
+	constexpr float kMoteNear = 60.0f;
+	constexpr float kMoteFar = 500.0f;
+	constexpr float kMoteHover = 260.0f;
 	constexpr float kGnatProbesPerSecond = 1.2f;
 	constexpr uint32_t kMaxPollenCluster = 16;
 	constexpr float kPollenHover = 160.0f;
@@ -167,6 +177,38 @@ namespace
 	constexpr size_t kMaxMothLights = 32;
 	constexpr float kBirdFlocksPerSecond = 1.0f / 30.0f;
 	constexpr float kBirdTestRate = 10.0f;
+	constexpr float kBatFlocksPerSecond = 1.0f / 10.0f;
+	constexpr float kFishJumpsPerSecond = 1.0f / 3.0f;
+	constexpr float kFishNear = 250.0f;
+	constexpr float kFishFar = 1400.0f;
+	constexpr uint32_t kFishProbesPerFrame = 6;
+	constexpr float kFishMinDepth = 60.0f;
+	constexpr uint32_t kFishSplashSlots = 20;
+	// The engine's own ripple stamp size, passed by every vanilla caller; ripples only form within fWadingWaterQuadSize of the player.
+	constexpr float kRippleScale = 0.01f;
+	constexpr float kEmberReach = 1800.0f;
+	constexpr float kEmberMergeDistance = 60.0f;
+	constexpr uint32_t kMaxEmberSources = 24;
+	constexpr float kEmberSourcesPerSecond = 2.5f;
+	constexpr float kEmberCrackleChance = 0.08f;
+	constexpr float kEmberScanInterval = 0.5f;
+	void CollectFlameBounds(RE::NiAVObject* a_object, std::vector<RE::NiBound>& a_bounds)
+	{
+		if (!a_object || a_object->GetAppCulled())
+			return;
+		if (auto* geometry = a_object->AsGeometry()) {
+			auto& data = geometry->GetGeometryRuntimeData();
+			auto* property = data.shaderProperty.get();
+			auto* alpha = data.alphaProperty.get();
+			if (property && alpha && property->GetRTTI() == globals::rtti::BSEffectShaderPropertyRTTI.get() && (alpha->alphaFlags & 0x1E0) == 0 && geometry->worldBound.radius > 0.0f)
+				a_bounds.push_back(geometry->worldBound);
+			return;
+		}
+		if (auto* node = a_object->AsNode()) {
+			for (auto& child : node->GetChildren())
+				CollectFlameBounds(child.get(), a_bounds);
+		}
+	}
 	bool GetNodePosition(RE::NiAVObject* a_root, const RE::BSFixedString& a_name, RE::NiPoint3& o_position)
 	{
 		const auto node = a_root ? a_root->GetObjectByName(a_name) : nullptr;
@@ -1634,7 +1676,7 @@ void ParticleSim::BuildFireflyEvents(const RE::NiPoint3& a_cameraPosition, float
 {
 	auto tes = globals::game::tes;
 	auto camera = RE::Main::WorldRootCamera();
-	if (settings.FireflyIntensity <= 0.0f || !tes || !camera || Util::IsInterior()) {
+	if (settings.FireflyIntensity <= 0.0f || !tes || !camera || Util::IsInterior() || !IsWildlifeWorld()) {
 		fireflyBudget = 0.0f;
 		return;
 	}
@@ -2252,20 +2294,48 @@ void ParticleSim::BuildDeathLeaks(const RE::NiPoint3& a_cameraPosition, float a_
 	}
 }
 
+bool ParticleSim::IsWildlifeWorld()
+{
+	static constexpr std::array<std::string_view, 18> kLifelessWords{ "apocrypha", "soulcairn", "soul cairn", "boneyard", "oblivion", "deadlands", "coldharbo", "sovngarde", "aetherius", "nightmare", "pocket", "dimension", "quagmire", "moonshadow", "evergloam", "ashpit", "burning wasteland", "underworld" };
+	auto player = globals::game::player;
+	const RE::TESWorldSpace* world = player ? player->GetWorldspace() : nullptr;
+	if (world == wildlifeWorld)
+		return wildlifeAllowed;
+	wildlifeWorld = world;
+	wildlifeAllowed = true;
+
+	for (int depth = 0; world && depth < 4; ++depth, world = world->parentWorld) {
+		if (world->flags.any(RE::TESWorldSpace::Flag::kNoSky)) {
+			wildlifeAllowed = false;
+			break;
+		}
+		std::string names = std::string(world->editorID.c_str() ? world->editorID.c_str() : "") + '|' + (world->GetFullName() ? world->GetFullName() : "");
+		std::transform(names.begin(), names.end(), names.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (std::any_of(kLifelessWords.begin(), kLifelessWords.end(), [&](std::string_view a_word) { return names.find(a_word) != std::string::npos; })) {
+			wildlifeAllowed = false;
+			break;
+		}
+	}
+	return wildlifeAllowed;
+}
+
 void ParticleSim::BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
 {
 	auto tes = globals::game::tes;
 	auto camera = RE::Main::WorldRootCamera();
 	auto calendar = RE::Calendar::GetSingleton();
 	debug.daylight = 0.0f;
-	const bool anyLife = settings.PollenIntensity > 0.0f || settings.InsectIntensity > 0.0f || settings.ButterflyIntensity > 0.0f || settings.MothIntensity > 0.0f || settings.DragonflyIntensity > 0.0f || settings.BirdIntensity > 0.0f;
-	if (!anyLife || !tes || !camera || !calendar || Util::IsInterior()) {
+	const bool anyLife = settings.PollenIntensity > 0.0f || settings.InsectIntensity > 0.0f || settings.ButterflyIntensity > 0.0f || settings.MothIntensity > 0.0f || settings.DragonflyIntensity > 0.0f || settings.BirdIntensity > 0.0f || settings.BatIntensity > 0.0f || settings.FishIntensity > 0.0f;
+	if (!anyLife || !tes || !camera || !calendar || Util::IsInterior() || !IsWildlifeWorld()) {
 		pollenBudget = 0.0f;
 		gnatBudget = 0.0f;
 		butterflyBudget = 0.0f;
 		mothBudget = 0.0f;
 		dragonflyBudget = 0.0f;
 		birdBudget = 0.0f;
+		batBudget = 0.0f;
+		fishBudget = 0.0f;
+		pendingRipples.clear();
 		debug.mothLights = 0;
 		return;
 	}
@@ -2294,6 +2364,10 @@ void ParticleSim::BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	const float dragonflyActivity = forced(LeafKind::Dragonfly) ? 1.0f : precipitation ? 0.0f : smoothstep(8.0f, 10.0f, hour) * (1.0f - smoothstep(17.5f, 19.5f, hour)) * season * (1.0f - smoothstep(0.5f, 0.8f, windStrength));
 	const float night = std::max(smoothstep(19.5f, 21.0f, hour), 1.0f - smoothstep(3.5f, 5.0f, hour));
 	const float mothActivity = forced(LeafKind::Moth) ? 1.0f : precipitation ? 0.0f : night * (0.25f + 0.75f * season) * (1.0f - smoothstep(0.5f, 0.8f, windStrength));
+	const bool snowing = sky && sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow);
+	const float batHours = std::max(smoothstep(18.0f, 19.0f, hour) * (1.0f - smoothstep(22.0f, 23.5f, hour)), 0.6f * smoothstep(4.0f, 5.0f, hour) * (1.0f - smoothstep(6.0f, 7.0f, hour)));
+	const float batActivity = forced(LeafKind::Bat) ? 1.0f : precipitation ? 0.0f : batHours * (0.4f + 0.6f * season) * (1.0f - smoothstep(0.6f, 0.85f, windStrength));
+	const float fishActivity = forced(LeafKind::Fish) ? 1.0f : snowing ? 0.0f : std::min(0.5f * day + dusk, 1.0f) * (0.3f + 0.7f * season) * (1.0f - smoothstep(0.4f, 0.7f, windStrength)) * (precipitation ? 0.4f : 1.0f);
 	const float birdActivity = precipitation ? 0.0f : smoothstep(5.0f, 6.5f, hour) * (1.0f - smoothstep(19.5f, 21.0f, hour)) * (0.6f + 0.4f * dusk) * (0.5f + 0.5f * season) * (1.0f - smoothstep(0.8f, 1.0f, windStrength));
 
 	auto random = [this]() {
@@ -2424,6 +2498,358 @@ void ParticleSim::BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	}
 	BuildMothEvents(a_cameraPosition, a_deltaTime, settings.MothIntensity > 0.0f ? mothActivity : 0.0f, windStrength);
 	BuildBirdEvents(a_cameraPosition, a_deltaTime, settings.BirdIntensity > 0.0f ? birdActivity : 0.0f, cameraYaw);
+	BuildBatEvents(a_cameraPosition, a_deltaTime, settings.BatIntensity > 0.0f || forced(LeafKind::Bat) ? batActivity : 0.0f, cameraYaw);
+	BuildFishEvents(a_cameraPosition, a_deltaTime, settings.FishIntensity > 0.0f || forced(LeafKind::Fish) ? fishActivity : 0.0f, cameraYaw);
+}
+
+void ParticleSim::BuildMoteEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
+{
+	auto camera = RE::Main::WorldRootCamera();
+	auto calendar = RE::Calendar::GetSingleton();
+	auto player = globals::game::player;
+	if (settings.DustMoteIntensity <= 0.0f || !camera || !calendar || !player || !Util::IsInterior() || !globals::features::interiorSun.IsActiveInteriorSun()) {
+		moteBudget = 0.0f;
+		return;
+	}
+	if (a_deltaTime <= 0.0f)
+		return;
+
+	const float hour = calendar->GetHour();
+	const float edge0 = std::clamp((hour - 5.5f) / 2.0f, 0.0f, 1.0f);
+	const float edge1 = std::clamp((hour - 18.0f) / 2.0f, 0.0f, 1.0f);
+	const float day = edge0 * edge0 * (3.0f - 2.0f * edge0) * (1.0f - edge1 * edge1 * (3.0f - 2.0f * edge1));
+	moteBudget = day > 0.0f ? std::min(moteBudget + kMoteProbesPerSecond * settings.DustMoteIntensity * day * a_deltaTime, 3.0f) : 0.0f;
+
+	auto random = [this]() {
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		return static_cast<float>((eventSeed >> 8) & 0xFFFFu) / 65535.0f;
+	};
+	const auto& rotate = camera->world.rotate;
+	const float cameraYaw = std::atan2(rotate.entry[1][0], rotate.entry[0][0]);
+	const float floorZ = player->GetPositionZ();
+
+	for (uint32_t emitted = 0; moteBudget >= 1.0f && emitted < 2 && frameEvents.size() < kMaxEventsPerFrame; ++emitted) {
+		moteBudget -= 1.0f;
+		const float angle = random() < 0.8f ? cameraYaw + (random() * 2.0f - 1.0f) * 1.0f : random() * 6.2831853f;
+		const float distance = kMoteNear + (kMoteFar - kMoteNear) * std::sqrt(random());
+
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		SpawnEvent moteEvent{};
+		moteEvent.Position = { a_cameraPosition.x + std::cos(angle) * distance, a_cameraPosition.y + std::sin(angle) * distance, floorZ };
+		moteEvent.Surface = static_cast<uint>(Surface::Hard);
+		moteEvent.Forward = { 1.0f, 0.0f };
+		moteEvent.Scale = 1.0f;
+		moteEvent.Seed = eventSeed;
+		moteEvent.Clearance = kMoteHover;
+		moteEvent.LeafSlot = ReserveLeafSlots(kMoteCluster);
+		moteEvent.LeafCount = kMoteCluster;
+		moteEvent.LeafKind = static_cast<uint32_t>(LeafKind::Mote);
+		moteEvent.WaterZ = kNoWater;
+		moteEvent.LandSlope = { 0.0f, 0.0f };
+		moteEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
+		frameEvents.push_back(moteEvent);
+		lastLeafTime = simulationTime;
+	}
+}
+
+namespace
+{
+	/** How readily bats come out around the player's current location: dungeons, ruins and lairs most, towns less, open country least. */
+	float BatLocationFactor(const RE::BGSLocation* a_location)
+	{
+		static constexpr std::array<std::string_view, 9> kRoosts{ "LocTypeDungeon", "LocTypeDraugrCrypt", "LocTypeVampireLair", "LocTypeFalmerHive", "LocTypeDwarvenAutomatons",
+			"LocTypeMine", "LocTypeAnimalDen", "LocTypeCastle", "LocTypeNordicRuin" };
+		static constexpr std::array<std::string_view, 3> kSettled{ "LocTypeCity", "LocTypeTown", "LocTypeSettlement" };
+		if (!a_location)
+			return 0.5f;
+		auto has = [a_location](std::string_view a_keyword) { return a_location->HasKeywordString(a_keyword); };
+		if (std::any_of(kRoosts.begin(), kRoosts.end(), has))
+			return 1.0f;
+		if (std::any_of(kSettled.begin(), kSettled.end(), has))
+			return 0.6f;
+		return 0.5f;
+	}
+}
+
+void ParticleSim::BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw)
+{
+	auto tes = globals::game::tes;
+	auto player = globals::game::player;
+	if (a_activity <= 0.0f || !tes || !player) {
+		batBudget = 0.0f;
+		return;
+	}
+	const auto* location = player->GetCurrentLocation();
+	if (location != batLocation) {
+		batLocation = location;
+		batLocationFactor = BatLocationFactor(location);
+	}
+	const bool testing = leafOverride == static_cast<uint32_t>(LeafKind::Bat);
+	batBudget = std::min(batBudget + kBatFlocksPerSecond * (testing ? kBirdTestRate : settings.BatIntensity * batLocationFactor) * a_activity * a_deltaTime, 1.0f);
+	if (batBudget < 1.0f || frameEvents.size() >= kMaxEventsPerFrame)
+		return;
+	batBudget -= 1.0f;
+
+	auto random = [this]() {
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		return static_cast<float>((eventSeed >> 8) & 0xFFFFu) / 65535.0f;
+	};
+	const float angle = random() < 0.75f ? a_cameraYaw + (random() * 2.0f - 1.0f) * 0.9f : random() * 6.2831853f;
+	const float distance = 400.0f + 1000.0f * random();
+	RE::NiPoint3 point{ a_cameraPosition.x + std::cos(angle) * distance, a_cameraPosition.y + std::sin(angle) * distance, a_cameraPosition.z };
+	float landZ = a_cameraPosition.z;
+	if (!tes->GetLandHeight(point, landZ) || !std::isfinite(landZ))
+		landZ = a_cameraPosition.z;
+	point.z = std::max(landZ, a_cameraPosition.z - 200.0f) + 200.0f + 350.0f * random();
+	const uint32_t count = 3 + static_cast<uint32_t>(random() * 6.0f);
+
+	eventSeed = eventSeed * 1664525u + 1013904223u;
+	SpawnEvent batEvent{};
+	batEvent.Position = { point.x, point.y, point.z };
+	batEvent.Surface = static_cast<uint>(Surface::Hard);
+	batEvent.Forward = { 1.0f, 0.0f };
+	batEvent.Strength = 1.0f;
+	batEvent.Scale = 1.0f;
+	batEvent.Seed = eventSeed;
+	batEvent.LeafSlot = ReserveLeafSlots(count);
+	batEvent.LeafCount = count;
+	batEvent.LeafKind = static_cast<uint32_t>(LeafKind::Bat);
+	batEvent.WaterZ = kNoWater;
+	batEvent.LandSlope = { 0.0f, 0.0f };
+	batEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
+	frameEvents.push_back(batEvent);
+	lastLeafTime = simulationTime;
+	debug.batFlocks++;
+}
+
+void ParticleSim::BuildFishEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw)
+{
+	auto splash = [this](const RE::NiPoint3& a_position, float a_strength, float a_scale) {
+		if (frameEvents.size() >= kMaxEventsPerFrame)
+			return;
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		SpawnEvent splashEvent{};
+		splashEvent.Position = { a_position.x, a_position.y, a_position.z };
+		splashEvent.FirstSlot = ReserveSlots(kFishSplashSlots);
+		splashEvent.Surface = static_cast<uint>(Surface::Water);
+		splashEvent.Forward = { 1.0f, 0.0f };
+		splashEvent.Strength = a_strength;
+		splashEvent.Scale = a_scale;
+		splashEvent.Seed = eventSeed;
+		splashEvent.SlotCount = kFishSplashSlots;
+		splashEvent.WaterZ = a_position.z;
+		frameEvents.push_back(splashEvent);
+		if (frameEvents.size() >= kMaxEventsPerFrame)
+			return;
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		SpawnEvent rippleEvent{};
+		rippleEvent.Position = { a_position.x, a_position.y, a_position.z };
+		rippleEvent.Surface = static_cast<uint>(Surface::Water);
+		rippleEvent.Forward = { 1.0f, 0.0f };
+		rippleEvent.Strength = a_strength;
+		rippleEvent.Scale = a_strength;
+		rippleEvent.Seed = eventSeed;
+		rippleEvent.LeafSlot = ReserveLeafSlots(1);
+		rippleEvent.LeafCount = 1;
+		rippleEvent.LeafKind = static_cast<uint32_t>(LeafKind::Ripple);
+		rippleEvent.WaterZ = a_position.z;
+		rippleEvent.LandSlope = { 0.0f, 0.0f };
+		rippleEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
+		frameEvents.push_back(rippleEvent);
+		lastLeafTime = simulationTime;
+	};
+
+	std::vector<PendingRipple> due;
+	for (auto it = pendingRipples.begin(); it != pendingRipples.end();) {
+		if (it->time <= simulationTime) {
+			splash(it->position, it->splash, 0.7f);
+			due.push_back(*it);
+			it = pendingRipples.erase(it);
+		} else {
+			++it;
+		}
+	}
+	if (!due.empty()) {
+		SKSE::GetTaskInterface()->AddTask([due = std::move(due)]() {
+			if (auto water = RE::TESWaterSystem::GetSingleton())
+				for (const auto& ripple : due)
+					water->AddRipple(ripple.position, kRippleScale);
+		});
+	}
+
+	auto tes = globals::game::tes;
+	if (a_activity <= 0.0f || !tes || a_deltaTime <= 0.0f) {
+		fishBudget = 0.0f;
+		return;
+	}
+	const bool testing = leafOverride == static_cast<uint32_t>(LeafKind::Fish);
+	fishBudget = std::min(fishBudget + kFishJumpsPerSecond * (testing ? kBirdTestRate : settings.FishIntensity) * a_activity * a_deltaTime, 2.0f);
+	if (fishBudget < 1.0f || frameEvents.size() + 2 >= kMaxEventsPerFrame)
+		return;
+
+	auto random = [this]() {
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		return static_cast<float>((eventSeed >> 8) & 0xFFFFu) / 65535.0f;
+	};
+	RE::NiPoint3 point{};
+	float waterZ = 0.0f;
+	bool found = false;
+	for (uint32_t probe = 0; probe < kFishProbesPerFrame && !found; probe++) {
+		const float angle = random() < 0.75f ? a_cameraYaw + (random() * 2.0f - 1.0f) * 0.8f : random() * 6.2831853f;
+		const float distance = kFishNear + (kFishFar - kFishNear) * random();
+		point = { a_cameraPosition.x + std::cos(angle) * distance, a_cameraPosition.y + std::sin(angle) * distance, a_cameraPosition.z };
+		float landZ = 0.0f;
+		auto cell = tes->GetLandHeight(point, landZ) && std::isfinite(landZ) ? tes->GetCell(RE::NiPoint3{ point.x, point.y, landZ }) : nullptr;
+		found = cell && cell->IsExteriorCell() && cell->GetWaterHeight(point, waterZ) && std::isfinite(waterZ) && waterZ >= landZ + kFishMinDepth;
+	}
+	if (!found)
+		return;
+	fishBudget -= 1.0f;
+	point.z = waterZ;
+
+	const float heading = random() * 6.2831853f;
+	const float rise = 240.0f + 90.0f * random();
+	const float glide = 60.0f + 80.0f * random();
+	const RE::NiPoint3 launch{ std::cos(heading) * glide, std::sin(heading) * glide, rise };
+	const float airTime = 2.0f * rise / kGravity;
+
+	eventSeed = eventSeed * 1664525u + 1013904223u;
+	SpawnEvent fishEvent{};
+	fishEvent.Position = { point.x, point.y, point.z };
+	fishEvent.Velocity = { launch.x, launch.y, launch.z };
+	fishEvent.Surface = static_cast<uint>(Surface::Water);
+	fishEvent.Forward = { std::cos(heading), std::sin(heading) };
+	fishEvent.Strength = 1.0f;
+	fishEvent.Scale = 0.8f + 0.5f * random();
+	fishEvent.Seed = eventSeed;
+	fishEvent.LeafSlot = ReserveLeafSlots(1);
+	fishEvent.LeafCount = 1;
+	fishEvent.LeafKind = static_cast<uint32_t>(LeafKind::Fish);
+	fishEvent.WaterZ = waterZ;
+	fishEvent.LandSlope = { 0.0f, 0.0f };
+	fishEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
+	frameEvents.push_back(fishEvent);
+	lastLeafTime = simulationTime;
+	debug.fishJumps++;
+
+	pendingRipples.push_back({ point, simulationTime, 0.35f });
+	pendingRipples.push_back({ point + RE::NiPoint3{ launch.x, launch.y, 0.0f } * airTime, simulationTime + airTime, 0.6f * fishEvent.Scale });
+}
+
+void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
+{
+	emberSources.clear();
+	auto* tes = globals::game::tes;
+	auto* player = globals::game::player;
+	if (!tes || !player)
+		return;
+	if (!emberFireModelsLoaded) {
+		SnowCover::ReadFireModels(emberFireModels);
+		emberFireModelsLoaded = true;
+	}
+	if (emberFireModels.empty())
+		return;
+
+	std::vector<RE::NiBound> flames;
+	tes->ForEachReferenceInRange(player, kEmberReach, [&](RE::TESObjectREFR* a_ref) {
+		if (emberSources.size() >= kMaxEmberSources)
+			return RE::BSContainer::ForEachResult::kStop;
+		if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
+			return RE::BSContainer::ForEachResult::kContinue;
+		auto* base = a_ref->GetBaseObject();
+		if (!Util::IsPlacedFireCandidate(base))
+			return RE::BSContainer::ForEachResult::kContinue;
+		auto known = emberFireBases.find(base->GetFormID());
+		if (known == emberFireBases.end()) {
+			const auto* model = base->As<RE::TESModel>();
+			const bool fire = model && model->GetModel() && emberFireModels.contains(SnowCover::GetFireModelKey(model->GetModel()));
+			known = emberFireBases.emplace(base->GetFormID(), fire).first;
+		}
+		auto* root = known->second ? a_ref->Get3D() : nullptr;
+		if (!root)
+			return RE::BSContainer::ForEachResult::kContinue;
+
+		flames.clear();
+		CollectFlameBounds(root, flames);
+		const auto origin = a_ref->GetPosition();
+		std::erase_if(flames, [&](const RE::NiBound& a_flame) { return a_flame.center.GetDistance(origin) > 512.0f; });
+		if (flames.empty())
+			return RE::BSContainer::ForEachResult::kContinue;
+		RE::NiPoint3 lo{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
+		RE::NiPoint3 hi{ -lo.x, -lo.y, -lo.z };
+		for (const auto& flame : flames) {
+			lo = { std::min(lo.x, flame.center.x - flame.radius), std::min(lo.y, flame.center.y - flame.radius), std::min(lo.z, flame.center.z - flame.radius * 0.5f) };
+			hi = { std::max(hi.x, flame.center.x + flame.radius), std::max(hi.y, flame.center.y + flame.radius), std::max(hi.z, flame.center.z) };
+		}
+		const RE::NiPoint3 position{ (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, std::max(lo.z, origin.z) };
+		if (position.GetDistance(a_cameraPosition) > kEmberReach)
+			return RE::BSContainer::ForEachResult::kContinue;
+		const RE::NiPoint4 source{ position.x, position.y, position.z, std::clamp(0.25f * std::max(hi.x - lo.x, hi.y - lo.y), 6.0f, 120.0f) };
+		auto merged = std::find_if(emberSources.begin(), emberSources.end(), [&](const RE::NiPoint4& a_source) {
+			const float dx = a_source.x - position.x, dy = a_source.y - position.y;
+			return dx * dx + dy * dy < kEmberMergeDistance * kEmberMergeDistance;
+		});
+		if (merged == emberSources.end())
+			emberSources.push_back(source);
+		else if (source.z < merged->z)
+			*merged = source;
+		return RE::BSContainer::ForEachResult::kContinue;
+	});
+}
+
+void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
+{
+	if (settings.EmberIntensity <= 0.0f) {
+		emberSources.clear();
+		emberBudget = 0.0f;
+		emberScanTimer = kEmberScanInterval;
+		debug.emberSources = 0;
+		return;
+	}
+
+	emberScanTimer += a_deltaTime;
+	if (emberScanTimer >= kEmberScanInterval) {
+		emberScanTimer = 0.0f;
+		ScanEmberFires(a_cameraPosition);
+	}
+	debug.emberSources = static_cast<uint32_t>(emberSources.size());
+	if (emberSources.empty() || a_deltaTime <= 0.0f) {
+		emberBudget = 0.0f;
+		return;
+	}
+
+	auto sky = globals::game::sky;
+	const bool raining = sky && sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy) && !Util::IsInterior();
+	emberBudget = std::min(emberBudget + kEmberSourcesPerSecond * settings.EmberIntensity * (raining ? 0.5f : 1.0f) * std::min(static_cast<float>(emberSources.size()), 6.0f) * a_deltaTime, 3.0f);
+
+	auto random = [this]() {
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		return static_cast<float>((eventSeed >> 8) & 0xFFFFu) / 65535.0f;
+	};
+	for (uint32_t emitted = 0; emberBudget >= 1.0f && emitted < 3 && frameEvents.size() < kMaxEventsPerFrame; ++emitted) {
+		emberBudget -= 1.0f;
+		const auto& source = emberSources[std::min(static_cast<size_t>(random() * static_cast<float>(emberSources.size())), emberSources.size() - 1)];
+		const bool crackle = random() < kEmberCrackleChance;
+		const uint32_t count = crackle ? 5 + static_cast<uint32_t>(random() * 5.0f) : 1 + static_cast<uint32_t>(random() * random() * 4.0f);
+
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		SpawnEvent emberEvent{};
+		emberEvent.Position = { source.x, source.y, source.z };
+		emberEvent.Surface = static_cast<uint>(Surface::Hard);
+		emberEvent.Forward = { 1.0f, 0.0f };
+		emberEvent.Strength = crackle ? 0.8f : 0.2f;
+		emberEvent.Scale = 1.0f;
+		emberEvent.Seed = eventSeed;
+		emberEvent.Clearance = source.w;
+		emberEvent.LeafSlot = ReserveLeafSlots(count);
+		emberEvent.LeafCount = count;
+		emberEvent.LeafKind = static_cast<uint32_t>(LeafKind::Ember);
+		emberEvent.WaterZ = kNoWater;
+		emberEvent.LandSlope = { 0.0f, 0.0f };
+		emberEvent.LeafEventFlags = kLeafEventAmbient | kLeafEventLandSlope;
+		frameEvents.push_back(emberEvent);
+		lastLeafTime = simulationTime;
+	}
 }
 
 void ParticleSim::BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw)
@@ -2703,6 +3129,7 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 			pendingHits.clear();
 		}
 		forces.clear();
+		pendingRipples.clear();
 		std::scoped_lock lock(pendingMutex);
 		pendingFootsteps.clear();
 		// Frozen particles would otherwise reappear at their old positions when the feature is switched back on.
@@ -2786,6 +3213,8 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	BuildAmbientEvents(cameraPosition, deltaTime);
 	BuildFireflyEvents(cameraPosition, deltaTime);
 	BuildLifeEvents(cameraPosition, deltaTime);
+	BuildMoteEvents(cameraPosition, deltaTime);
+	BuildEmberEvents(cameraPosition, deltaTime);
 	UpdateForces(deltaTime);
 	if (!frameEvents.empty())
 		lastSpawnTime = simulationTime;
@@ -3053,6 +3482,9 @@ void ParticleSim::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("pollen_intensity"), "Pollen"), &settings.PollenIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("pollen_intensity_tooltip"), "Pollen drifting over grass and meadows on dry days from spring to autumn, catching the light when the sun is behind it. 0 turns it off."));
+		ImGui::SliderFloat(T(TKEY("dust_mote_intensity"), "Dust Motes"), &settings.DustMoteIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("dust_mote_intensity_tooltip"), "Dust hanging in the air indoors by day, seen only where shafts of sunlight from Interior Sun catch it. 0 turns it off."));
 		ImGui::SliderFloat(T(TKEY("insect_intensity"), "Gnat Swarms"), &settings.InsectIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("insect_intensity_tooltip"), "Small swarms of gnats hovering over water, shores and mud in the warm months, most of all around dawn and dusk. Rain, snow and wind keep them away. 0 turns them off."));
@@ -3068,6 +3500,15 @@ void ParticleSim::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("bird_intensity"), "Bird Flocks"), &settings.BirdIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("bird_intensity_tooltip"), "Distant flocks crossing the sky in formation or circling high up, from dawn to dusk and most of all around sunrise and sunset. Rain, snow and gales keep them down. 0 turns them off."));
+		ImGui::SliderFloat(T(TKEY("bat_intensity"), "Bats at Dusk"), &settings.BatIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("bat_intensity_tooltip"), "Small groups of bats flitting in erratic loops after sunset and before dawn, most of all near caves, ruins and lairs, fewer near towns. Few in winter; rain and wind keep them away. 0 turns them off."));
+		ImGui::SliderFloat(T(TKEY("fish_intensity"), "Leaping Fish"), &settings.FishIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("fish_intensity_tooltip"), "Fish jumping out of calm, open water near you, mostly at dawn and dusk, with a splash and rings where they leave and fall back in. Wind, rain and snow calm them. 0 turns them off."));
+		ImGui::SliderFloat(T(TKEY("ember_intensity"), "Fire Embers"), &settings.EmberIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("ember_intensity_tooltip"), "Glowing embers rising from the flames of campfires, braziers and forges, with the odd crackle throwing out a shower of fast sparks. They cool from yellow to deep red as they climb and drift with the wind. Only ordinary fire sends them up, not magical or coloured flames. Fewer in rain. Needs Light Limit Fix. 0 turns them off."));
 		ImGui::TreePop();
 	}
 
@@ -3091,10 +3532,16 @@ void ParticleSim::DrawDebugSection()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("surface_override_tooltip"), "Forces every footstep to use one surface type, for testing."));
 
-	const char* leafOverrideNames[] = { T(TKEY("leaf_override_auto"), "Auto"), T(TKEY("leaf_override_autumn"), "Autumn Leaves"), T(TKEY("leaf_override_green"), "Green Leaves and Needles"), T(TKEY("leaf_override_grass"), "Seed Puffs"), T(TKEY("leaf_override_firefly"), "Fireflies"), T(TKEY("leaf_override_pollen"), "Pollen"), T(TKEY("leaf_override_gnat"), "Gnats"), T(TKEY("leaf_override_butterfly"), "Butterflies"), T(TKEY("leaf_override_moth"), "Moths"), T(TKEY("leaf_override_dragonfly"), "Dragonflies"), T(TKEY("leaf_override_bird"), "Bird Flocks") };
-	int leafOverrideIndex = static_cast<int>(leafOverride);
+	const char* leafOverrideNames[] = { T(TKEY("leaf_override_auto"), "Auto"), T(TKEY("leaf_override_autumn"), "Autumn Leaves"), T(TKEY("leaf_override_green"), "Green Leaves and Needles"), T(TKEY("leaf_override_grass"), "Seed Puffs"), T(TKEY("leaf_override_firefly"), "Fireflies"), T(TKEY("leaf_override_pollen"), "Pollen"), T(TKEY("leaf_override_gnat"), "Gnats"), T(TKEY("leaf_override_butterfly"), "Butterflies"), T(TKEY("leaf_override_moth"), "Moths"), T(TKEY("leaf_override_dragonfly"), "Dragonflies"), T(TKEY("leaf_override_bird"), "Bird Flocks"), T(TKEY("leaf_override_bat"), "Bats"), T(TKEY("leaf_override_fish"), "Leaping Fish") };
+	constexpr LeafKind leafOverrideKinds[] = { LeafKind::None, LeafKind::Autumn, LeafKind::Green, LeafKind::Grass, LeafKind::Firefly, LeafKind::Pollen, LeafKind::Gnat, LeafKind::Butterfly, LeafKind::Moth, LeafKind::Dragonfly, LeafKind::Bird, LeafKind::Bat, LeafKind::Fish };
+	static_assert(std::size(leafOverrideNames) == std::size(leafOverrideKinds));
+	int leafOverrideIndex = 0;
+	for (int i = 0; i < static_cast<int>(std::size(leafOverrideKinds)); i++) {
+		if (static_cast<uint32_t>(leafOverrideKinds[i]) == leafOverride)
+			leafOverrideIndex = i;
+	}
 	if (ImGui::Combo(T(TKEY("leaf_override"), "Leaf Override"), &leafOverrideIndex, leafOverrideNames, static_cast<int>(std::size(leafOverrideNames))))
-		leafOverride = static_cast<uint32_t>(std::clamp(leafOverrideIndex, 0, static_cast<int>(LeafKind::Count) - 1));
+		leafOverride = static_cast<uint32_t>(leafOverrideKinds[std::clamp(leafOverrideIndex, 0, static_cast<int>(std::size(leafOverrideKinds)) - 1)]);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("leaf_override_tooltip"), "Makes footsteps on land, falling leaves, seed puffs and fireflies use one kind, whatever the ground texture. Seed Puffs and Fireflies only affect the ambient effects. Not saved."));
 
@@ -3125,6 +3572,8 @@ void ParticleSim::DrawDebugSection()
 	ImGui::Text(T(TKEY("life_status"), "Pollen per second: %u, gnats per second: %u (daylight %.2f)"), debug.pollenLastSecond, debug.gnatsLastSecond, debug.daylight);
 	ImGui::Text(T(TKEY("winged_status"), "Butterflies, moths and dragonflies per second: %u, lights moths can circle: %u"), debug.wingedLastSecond, debug.mothLights);
 	ImGui::Text(T(TKEY("bird_status"), "Bird flocks sent out this session: %u"), debug.birdFlocks);
+	ImGui::Text(T(TKEY("bat_fish_status"), "Bat groups this session: %u, fish jumps this session: %u"), debug.batFlocks, debug.fishJumps);
+	ImGui::Text(T(TKEY("ember_status"), "Fires sending up embers: %u"), debug.emberSources);
 	ImGui::Text(T(TKEY("drift_status"), "Blowing snow per second: %u (wind %.2f)"), debug.driftLastSecond, debug.driftWind);
 	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
 }
@@ -3153,11 +3602,15 @@ void ParticleSim::LoadSettings(json& o_json)
 	sanitize(settings.FireflyBrightness, defaults.FireflyBrightness, 0.1f, 4.0f);
 	sanitize(settings.ForceIntensity, defaults.ForceIntensity, 0.0f, 3.0f);
 	sanitize(settings.PollenIntensity, defaults.PollenIntensity, 0.0f, 3.0f);
+	sanitize(settings.DustMoteIntensity, defaults.DustMoteIntensity, 0.0f, 3.0f);
 	sanitize(settings.InsectIntensity, defaults.InsectIntensity, 0.0f, 3.0f);
 	sanitize(settings.ButterflyIntensity, defaults.ButterflyIntensity, 0.0f, 3.0f);
 	sanitize(settings.MothIntensity, defaults.MothIntensity, 0.0f, 3.0f);
 	sanitize(settings.DragonflyIntensity, defaults.DragonflyIntensity, 0.0f, 3.0f);
 	sanitize(settings.BirdIntensity, defaults.BirdIntensity, 0.0f, 3.0f);
+	sanitize(settings.BatIntensity, defaults.BatIntensity, 0.0f, 3.0f);
+	sanitize(settings.FishIntensity, defaults.FishIntensity, 0.0f, 3.0f);
+	sanitize(settings.EmberIntensity, defaults.EmberIntensity, 0.0f, 3.0f);
 	sanitize(settings.ParticleSize, defaults.ParticleSize, 0.25f, 3.0f);
 	sanitize(settings.Lifetime, defaults.Lifetime, 0.25f, 2.0f);
 	sanitize(settings.Opacity, defaults.Opacity, 0.0f, 2.0f);

@@ -40,6 +40,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
@@ -57,6 +58,7 @@
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
+#include "Features/TreeWind.h"
 #include "Features/TerrainVariation.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -267,6 +269,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::unifiedWater,
 		&globals::features::extendedHorizon,
 		&globals::features::lightBleedFix,
+		&globals::features::treeWind,
 		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,
@@ -277,6 +280,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::particleSim,
 		&globals::features::proceduralLightning,
 		&globals::features::proceduralNightSky,
+		&globals::features::proceduralSun,
 		&globals::features::heatHaze,
 		&globals::features::rainbows,
 		&globals::features::cameraFX,

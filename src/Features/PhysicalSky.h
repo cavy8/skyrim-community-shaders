@@ -44,6 +44,7 @@ struct PhysicalSky final : public Feature
 	void RestoreDefaultSettings() override;
 	void LoadSettings(json& o_json) override;
 	void SaveSettings(json& o_json) override;
+	json GetSettingMapEntrySchemas() const override;
 
 	/** @brief Whether Physical Sky can run with the current lighting mode and cell settings. */
 	bool IsActive() const;
@@ -335,7 +336,6 @@ struct PhysicalSky final : public Feature
 		float3 fullMean{};
 		float3 currentMean{};
 		std::string texturePath;  // bound texture the values were measured for
-		bool linearLighting = false;
 	};
 	std::array<MoonPhotometry, 2> moonPhotometry;  // Masser, Secunda
 

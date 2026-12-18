@@ -153,6 +153,13 @@ float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float
 	}
 #endif
 
+	// Birds and bats are seen against the sky, which carries its own inscatter: fog fades them out rather than tinting them fog-coloured.
+	if (input.Type & (ParticleSim::FlagBird | ParticleSim::FlagBat)) {
+		alpha *= 1.0 - fogFactor;
+		coverage *= 1.0 - fogFactor;
+		fogFactor = 0.0;
+		heightFogColor = color;
+	}
 	color = lerp(color, fogColor, fogFactor);
 	color = lerp(color, heightFogColor, heightFogFactor);
 	highlight *= (1.0 - fogFactor) * (1.0 - heightFogFactor);
@@ -337,10 +344,14 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	bool needle = (input.Type & ParticleSim::FlagNeedle) != 0;
 	bool fluff = (input.Type & ParticleSim::FlagFluff) != 0;
 	bool firefly = (input.Type & ParticleSim::FlagFirefly) != 0;
+	bool ember = (input.Type & ParticleSim::FlagEmber) != 0;
 	bool gnat = (input.Type & ParticleSim::FlagGnat) != 0;
 	bool winged = (input.Type & ParticleSim::FlagWinged) != 0;
 	bool dragonfly = (input.Type & ParticleSim::FlagDragonfly) != 0;
 	bool bird = (input.Type & ParticleSim::FlagBird) != 0;
+	bool bat = (input.Type & ParticleSim::FlagBat) != 0;
+	bool fish = (input.Type & ParticleSim::FlagFish) != 0;
+	bool ripple = (input.Type & ParticleSim::FlagRipple) != 0;
 	bool sliver = needle && !fluff;
 	bool seedPuff = fluff && (input.Type & ParticleSim::FlagPollen) == 0;
 	float2 uv = input.TexCoord;
@@ -355,7 +366,32 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	float insectDark = 0.0;
 	float wingFilm = 0.0;
 	float3 insectColor = 1.0;
-	if (bird) {
+	if (ripple) {
+		float radius = length(uv);
+		float width = max(0.045, aaWidth);
+		float3 rings = (radius - float3(0.92, 0.64, 0.38)) / (width * float3(1.0, 1.3, 1.6));
+		float outer = exp(-rings.x * rings.x);
+		float middle = exp(-rings.y * rings.y) * 0.55;
+		float inner = exp(-rings.z * rings.z) * 0.25;
+		coverage = (outer + middle + inner) * 0.4;
+	} else if (bat) {
+		float span = abs(uv.y) / max(input.SphereCoord.x, 0.3);
+		float halfChord = 0.34 * sqrt(saturate(1.0 - span * span));
+		float centreLine = 0.05 - 0.15 * span;
+		float scallop = 0.09 * abs(sin(span * 7.85));
+		float wing = span < 1.0 ? min(halfChord - (uv.x - centreLine), halfChord - scallop - (centreLine - uv.x)) : -1.0;
+		float body = (1.0 - length(float2((uv.x - 0.02) / 0.32, uv.y / 0.09))) * 0.09;
+		coverage = saturate(max(wing, body) / aaWidth + 0.5);
+	} else if (fish) {
+		float tailT = saturate((-0.55 - uv.x) / 0.45);
+		float bend = input.SphereCoord.x * 0.25 * saturate((0.2 - uv.x) / 1.2);
+		float y = uv.y - bend;
+		float body = (1.0 - length(float2((uv.x - 0.1) / 0.68, y / 0.9))) * 0.3;
+		float tail = (uv.x < -0.5 && uv.x > -1.0) ? min(tailT * 0.85 + 0.12 - abs(y), abs(y) + 0.25 - tailT * 0.55) : -1.0;
+		coverage = saturate(max(body, tail) / aaWidth + 0.5);
+		float back = smoothstep(-0.35, 0.45, y * input.SphereCoord.y);
+		insectColor = lerp(1.0, float3(0.18, 0.2, 0.17), back);
+	} else if (bird) {
 		float span = abs(uv.y) / max(input.SphereCoord.x, 0.3);
 		float halfChord = 0.3 * sqrt(saturate(1.0 - span * span)) * (1.0 - 0.35 * span);
 		float wing = span < 1.0 ? halfChord - abs(uv.x - (0.12 - 0.3 * span * sqrt(span))) : -1.0;
@@ -456,7 +492,7 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 		if (glow <= 0.002)
 			discard;
 		float peak = max(input.Color.r, max(input.Color.g, input.Color.b));
-		float3 tint = lerp(input.Color.rgb, peak * float3(1.0, 1.0, 0.82), saturate(fireflyCore) * 0.75);
+		float3 tint = lerp(input.Color.rgb, peak * float3(1.0, 1.0, 0.82), saturate(fireflyCore) * 0.75 * (ember ? saturate(input.SphereCoord.y) : 1.0));
 		return Finish(input, 0.0, tint, 0.0, glow);
 	}
 	coverage = saturate(coverage * softness);
@@ -509,7 +545,7 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 		diffuse = 0.65;
 		transmission *= 1.0 - insectDark;
 	}
-	if (bird)
+	if (bird || fish)
 		transmission = 0.0;
 	if (dragonfly) {
 		diffuse = 0.65;
@@ -523,6 +559,20 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	float sheen = pow(saturate(dot(reflect(viewDirection, normal), lightDirection)), 24.0) * 0.05;
 	float backGlow = pow(saturate(dot(viewDirection, lightDirection)), 6.0) * seedFibre * (1.0 - seedBody);
 	float3 highlight = directional * shadow * (sheen + wingGlint * 0.8 + backGlow);
+	if (fish)
+		highlight += directional * shadow * pow(saturate(dot(reflect(viewDirection, normal), lightDirection)), 24.0) * 0.15;
+	if (ripple) {
+		color = albedo * (ambient + directional * shadow * 0.25);
+		highlight = directional * shadow * pow(saturate(dot(reflect(viewDirection, float3(0.0, 0.0, 1.0)), lightDirection)), 32.0) * 0.4;
+	}
+	// Dust is seen by the sunlight it scatters toward the eye, so it all but vanishes outside the beams.
+	[branch] if (input.Type & ParticleSim::FlagMote)
+	{
+		float forward = pow(saturate(dot(viewDirection, lightDirection)), 4.0);
+		color = albedo * ambient * 0.15;
+		highlight = directional * shadow * albedo * (0.25 + 1.5 * forward);
+		alpha *= lerp(0.1, 1.0, shadow);
+	}
 
 	return Finish(input, color, highlight, alpha, coverage);
 }
