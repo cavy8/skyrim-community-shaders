@@ -428,12 +428,15 @@ namespace HairStrandsSim
 	const float support = LocalIterations > 0 ? saturate(LocalStiffness * 2.0) : 0.0;
 	// The chord shortens the lever arm on curled guides. Bound it for loops and scalp hair.
 	const float span = distance(RestPoints[base].Position, RestPoints[base + n - 1].Position);
-	const float recovery = load * support / max(max(0.5 * span, 0.2 * Strands[guide].Length), 4.0);
+	const float recovery = load * support / clamp(max(0.5 * span, 0.2 * Strands[guide].Length), 4.0, 20.0);
 	// Coarse chains resist bending too much. Scale by inverse cubed sample spacing
 	// relative to the 20-point reference, capped to keep the local solve stable.
 	const float resolution = (n - 1) / 19.0;
 	const float density = resolution * resolution * resolution;
-	const float localStiffness = 0.5 * min(LocalStiffness, 0.95) * saturate(density);
+	// Sparse long locks can hit the point budget. Their larger edge lever
+	// otherwise injects energy into tight bends even after motion stops.
+	const float spacing = saturate(1.75 * (n - 1) / max(Strands[guide].Length, 1e-5));
+	const float localStiffness = 0.5 * min(LocalStiffness, 0.95) * min(density, spacing * spacing * spacing);
 	// For denser chains the same iteration budget propagates corrections over less
 	// of the strand. Relax only the pre-field limit, up to five percent.
 	const float fieldStretch = min(1.05, 1.0 + (HairStrandsSkin::MaxStretch - 1.0) * max(density, 1.0));
@@ -514,7 +517,9 @@ namespace HairStrandsSim
 				const float3 bindPosPlusOne = lerp(targetStart[i + 1], targetEnd[i + 1], f);
 				frame = HairStrandsSim::Transport(frame, bindPos - bindPosMinusOne, position[i] - position[i - 1]);
 				const float3 orgPos = HairStrandsSkin::Rotate(frame, bindPosPlusOne - bindPos) + position[i];
-				const float3 del = localStiffness * (orgPos - position[i + 1]);
+				// Bound angular feedback from a nearly collapsed parent edge.
+				const float leverage = saturate(4.0 * length(bindPos - bindPosMinusOne) / max(length(bindPosPlusOne - bindPos), 1e-5));
+				const float3 del = localStiffness * leverage * (orgPos - position[i + 1]);
 				if (i >= 2)
 					position[i] -= del;
 				position[i + 1] += del;

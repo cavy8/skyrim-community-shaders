@@ -843,9 +843,10 @@ class Guide:
         gravity_scale = 0.25 + 0.75 * np.clip((self.length - 4.0) / (FULL_GRAVITY_LENGTH - 4.0), 0.0, 1.0)
         load = style["gravity"] * gravity_scale * h * h
         support = min(style["local"] * 2, 1.0) if style["local_iterations"] else 0.0
-        recovery = load * support / max(0.5 * np.linalg.norm(self.rest[-1, :3] - self.rest[0, :3]), 0.2 * self.length, 4.0)
+        recovery = load * support / np.clip(max(0.5 * np.linalg.norm(self.rest[-1, :3] - self.rest[0, :3]), 0.2 * self.length), 4., 20.)
         density = ((n - 1) / 19.0) ** 3
-        local = 0.5 * min(style["local"], 0.95) * min(1.0, density)
+        spacing = 1.75 * (n - 1) / max(self.length, 1e-5)
+        local = 0.5 * min(style["local"], 0.95) * min(1.0, density, spacing ** 3)
         field_stretch = min(FIELD_STRETCH, 1.0 + (MAX_STRETCH - 1.0) * max(density, 1.0))
         # A strand shorter than SHORT_STRAND_LENGTH: the global range of one that long, VSP by its length.
         length_scale = min(max(self.length / SHORT_STRAND_LENGTH, 0.0), 1.0)
@@ -904,18 +905,19 @@ class Guide:
             previous[2:] += (rotate(q, previous[2:]) + translation - previous[2:]) * vsp
 
             # LocalShapeConstraints.
+            rest = np.linalg.norm(np.diff(t, axis=0), axis=1)
+            leverage = np.minimum(1., 4. * rest[:-1] / np.maximum(rest[1:], 1e-5))
             for _ in range(style["local_iterations"]):
                 frame = np.array([0., 0., 0., 1.])
                 for i in range(1, n - 1):
                     frame = transport(frame, t[i] - t[i - 1], position[i] - position[i - 1])
                     org = rotate(frame, t[i + 1] - t[i]) + position[i]
-                    d = local * (org - position[i + 1])
+                    d = local * leverage[i - 1] * (org - position[i + 1])
                     if i >= 2:
                         position[i] = position[i] - d
                     position[i + 1] = position[i + 1] + d
 
             # Cross-flow acceleration per unit mass, including the free end.
-            rest = np.linalg.norm(np.diff(t, axis=0), axis=1)
             if np.any(wind != 0.0):
                 segment = position[2:] - position[1:-1]
                 segment /= np.maximum(np.linalg.norm(segment, axis=1), 1e-7)[:, None]
@@ -1661,6 +1663,12 @@ def check_shape():
     final = deviation(log[-1])
     results.append(("a ringlet swings and recovers after sprinting", peak > 1 and final < 0.2, f"peak {peak:.2f}, final {final:.3f}"))
 
+    # Still 32 points at the generator limit, now over 100 units long.
+    log = run(rest * 3.5, DEFAULT, 60, sprint, 6.0)
+    final = deviation(log[-1])
+    moving = settled_motion(log)
+    results.append(("a sparse long curl settles after a sprint", final < 0.2 and moving < 0.005, f"final {final:.3f}, moving {moving:.5f}"))
+
     shoulder = [(np.array([4., -3., 104.]), np.array([14., -3., 104.]), 3.5)]
     rest = hanging(20.0, 32)
     log = run(rest, DEFAULT, 60, turn, 1.2, shoulder)
@@ -1795,6 +1803,7 @@ def reference_cases():
     beside = hanging(15.0, 20) + np.array([1.5, -0.5, -1.0])
     cases = []
     cases.append(("nonuniform ringlet, sprint", ringlet(), ringlet() + [0., 1., 0.], "straight", sprint, 3.0, 60, 0., 0., None))
+    cases.append(("sparse long curl, sprint", ringlet() * 3.5, None, "straight", sprint, 6.0, 60, 0., 0., None))
     for motion_name, motion, seconds in (("still", still, 4.0), ("turn", turn, 3.5), ("sprint", sprint, 3.0), ("bow", bow, 3.0)):
         cases.append((f"hanging 20-unit, {motion_name}", hanging(20.0, 20), beside, "straight", motion, seconds, 60, 0.0, 0.0, None))
         cases.append((f"hanging 40-unit, {motion_name}", hanging(40.0, 32), None, "straight", motion, seconds, 60, 0.0, 0.0, None))

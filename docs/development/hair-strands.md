@@ -615,8 +615,9 @@ to 32 control points.
    reaching full strength at 0.5, and vanishes with zero local passes or when upside down.
    A head tilt leaves a transverse gravitational load. A linear spring restores displaced
    points with acceleration proportional to gravity divided by half the root-to-tip span.
-   Its lever arm is at least four units and at least a fifth of the arc length, so a closed
-   ringlet stays finite. This approximation avoids a per-hairstyle inverse solve.
+   Take the larger of half the span and a fifth of the arc length, clamped to 4–20 units.
+   The lower bound handles closed ringlets and the upper bound keeps very long locks
+   from drifting indefinitely. This approximation avoids a per-hairstyle inverse solve.
    The first two points are pinned to full skinning. The configured global shape constraint
    acts on the root portion as before.
 2. **CalculateStrandLevelData, VelocityShockPropagation.** The rotation (shortest arc between
@@ -635,8 +636,10 @@ to 32 control points.
    This geometric approximation has no independent angular inertia.
    The next point moves towards the end of the rotated rest vector by
    `0.5 x min(localConstraintStiffness, 0.95)`, and the point before moves back by as much.
-   Pinned points stay put. Below 20 samples, the correction also scales by the cube of the
-   edge count divided by 19 to compensate for coarse chains resisting bends.
+   Pinned points stay put. Scale the correction by the cube of the smallest of 1,
+   the edge count divided by 19 and 1.75 divided by the mean edge length. This reduces
+   the lever arm of sparse samples on very long curls. When an incoming edge is shorter
+   than a quarter of the next edge, taper the correction towards zero at collapse.
 4. **LengthConstriantsWindAndCollision.** Wind (below), then `lengthConstraintsIterations`
    passes of distance constraints, even pairs then odd pairs as TressFX's threads do them.
    Then TressFX's capsule collision: a point inside is put on the surface, keeps 0.4 of its

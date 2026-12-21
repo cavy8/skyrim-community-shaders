@@ -5129,7 +5129,6 @@ namespace CardsToStrands
 		const float decay = std::exp(-a_motion.damping * h * 60.0f);
 		// TressFX: 1.0 for stiffness makes things unstable sometimes.
 		const float resolution = std::min(static_cast<float>(n - 1) / 19.0f, 1.0f);
-		const float localStiffness = 0.5f * std::min(a_motion.localStiffness, 0.95f) * resolution * resolution * resolution;
 		const float support = a_motion.localIterations ? std::min(a_motion.localStiffness * 2.0f, 1.0f) : 0.0f;
 		const std::array<Vec3, 4> wind = { a_frame.wind[0] * a_motion.windResponse, a_frame.wind[1] * a_motion.windResponse,
 			a_frame.wind[2] * a_motion.windResponse, a_frame.wind[3] * a_motion.windResponse };
@@ -5177,7 +5176,9 @@ namespace CardsToStrands
 			// Stronger gravity for long locks; scalp strands keep a lighter load, ramping over 4-20 units.
 			const float gravityScale = std::lerp(0.25f, 1.0f, std::clamp((length - 4.0f) / (kFullGravityLength - 4.0f), 0.0f, 1.0f));
 			const float load = a_motion.gravity * gravityScale * h * h;
-			const float recovery = load * support / std::max({ 0.5f * (r[n - 1] - r[0]).Length(), 0.2f * length, 4.0f });
+			const float recovery = load * support / std::clamp(std::max(0.5f * (r[n - 1] - r[0]).Length(), 0.2f * length), 4.0f, 20.0f);
+			const float spacing = std::min(resolution, 1.75f * (n - 1) / std::max(length, 1e-5f));
+			const float localStiffness = 0.5f * std::min(a_motion.localStiffness, 0.95f) * spacing * spacing * spacing;
 			const float lengthScale = std::clamp(length / kShortStrandLength, 0.0f, 1.0f);
 			const float shelter = 0.5f * std::clamp((kFullGravityLength - length) / (kFullGravityLength - kShortStrandLength), 0.0f, 1.0f);
 			const float globalCount = a_motion.globalRange * static_cast<float>(n) / std::max(lengthScale, 1e-4f);
@@ -5230,7 +5231,8 @@ namespace CardsToStrands
 					for (uint32_t i = 1; i + 1 < n; ++i) {
 						frame = Transport(frame, t[i] - t[i - 1], pos[i] - pos[i - 1], true);
 						const Vec3 orgPos = frame.Rotate(t[i + 1] - t[i]) + pos[i];
-						const Vec3 del = (orgPos - pos[i + 1]) * localStiffness;
+						const float leverage = std::min(1.0f, 4.0f * (t[i] - t[i - 1]).Length() / std::max((t[i + 1] - t[i]).Length(), 1e-5f));
+						const Vec3 del = (orgPos - pos[i + 1]) * (localStiffness * leverage);
 						if (i >= 2)
 							pos[i] -= del;
 						pos[i + 1] += del;
