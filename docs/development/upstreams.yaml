@@ -13,12 +13,10 @@ upstreams:
     repository: InTheBottle/Bottled-Shaders
     remote: bottle
     branch: Bottle-Compendium
-    # Last Bottle commit Personal is synchronized to (2026-09-26 simplification: Personal reset
-    # to Bottle-Compendium's tip plus Neural Rendering, the Screenshot SDR fix and the
-    # background compile overlay toggle; later synced forward to a6c04a8ff7, ed4152e525, then 978eb4d9f2, which carries Hair Backlighting and
-    # the background compile overlay toggle, both handed over to Bottle).
+    # Last Bottle commit Personal is synchronized to. Personal's own commits sit directly on top
+    # of it (rebased onto Bottle-Compendium 2be6637c17 on 2026-12-20).
     # Newer Bottle commits are reported as upstream drift by bottle_sync.py until deliberately synced.
-    sha: 978eb4d9f2
+    sha: 2be6637c17
     role: primary-maintenance-baseline
   mainline:
     repository: community-shaders/skyrim-community-shaders
@@ -35,21 +33,6 @@ upstreams:
     remote: jiayev
     branch: compendium-clean
     role: feature-source
-  ytzy:
-    repository: YtzyFvra/skyrim-community-shaders
-    remote: ytzy
-    branch: feature/dlssnr-vr
-    role: nr-watch
-  optiscaler_dlssnr:
-    repository: wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass
-    remote: optiscaler-dlssnr
-    branch: main
-    role: nr-design-reference
-  dlssnr_cost_scaler:
-    repository: xenmods/DLSSNR-Cost-Scaler
-    remote: dlssnr-cost-scaler
-    branch: main
-    role: nr-design-reference
   tressfx:
     repository: GPUOpen-Effects/TressFX
     remote: tressfx                # not added; Hair Strands' simulation ports TressFX 4.1 at ba0bdac

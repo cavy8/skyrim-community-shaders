@@ -8,26 +8,27 @@ that is recorded. Read this before changing a feature that also exists upstream.
 -   **Bottle-Compendium (`InTheBottle/Bottled-Shaders`) is the primary maintenance baseline.**
     The exact commit is pinned as `bottle.sha` in [`upstreams.yaml`](./upstreams.yaml). Everything
     is compared against that commit, not against whatever Bottle's branch head is.
--   **Bottle plus two things.** Since the 2026-09-26 simplification Personal differs from the
-    pin only by: the Neural Rendering feature and its seams, the Screenshot SDR fix, and
-    Personal's own docs, tooling and `BuildPersonal.bat`.
+-   **Bottle plus one feature.** Personal differs from the pin only by the Hair Strands feature
+    (added 2026-09-28 at the owner's request) and Personal's own docs, tooling and
+    `BuildPersonal.bat`.
     Owner-approved changes to Bottle features sit on top: Upscaling fix F1 (Streamline is told
     DLSS motion vectors are pre-dilated, which Bottle's `EncodeTexturesCS` already does) and
-    Post Processing P1 (the feature is on by default with every pipeline effect off) and P2
-    (Depth of Field's Target Focus blurs only while something is actively targeted).
+    Post Processing P1 (every pipeline effect is off by default) and P2 (Target Focus blurs only
+    while something is actively targeted).
     Hair Backlighting and the "Show Background Compile Overlay" toggle started here and were merged
-    into Bottle-Compendium (PRs #3 and #4, pinned at `978eb4d9f2`); Bottle owns them now, so they
-    have no policy entry and their files must match Bottle exactly.
-    Hair Strands (added 2026-09-28 at the owner's request) is a new Personal feature on top.
-    Everything else that used to differ (Wind, Cloud Relight, Pseudo Sun Bounce, Advanced Skin,
-    Effects11 preset hot-swap, default states, branding, ...) was removed and is listed in
-    [`removed-features.md`](./removed-features.md) for later re-adding.
+    into Bottle-Compendium (PRs #3 and #4); Bottle owns them now, so they have no policy entry and
+    their files must match Bottle exactly. Bottle's Screenshot feature carries the same SDR fix
+    Personal used to add, so Screenshot matches Bottle too.
+    Everything else that used to differ (Neural Rendering, Wind, Cloud Relight, Pseudo Sun Bounce,
+    Advanced Skin, Effects11 preset hot-swap, default states, branding, ...) was removed and is
+    listed in [`removed-features.md`](./removed-features.md) for later re-adding.
 -   **Provenance is independent of the baseline.** A feature can be maintained against Bottle and
     still have started in Open Shaders, Jiayev's fork, or mainline. Pinning a baseline says
     nothing about who wrote the code.
--   **Personal-original work is small and recorded.** Neural Rendering (with its hotkeys and the
-    Screenshot comparison capture), Hair Strands, and the Screenshot sRGB fix. Each is marked `personal_original: true`
-    in `feature-provenance.yaml`. Work that Bottle has merged is recorded there as
+-   **Personal-original work is small and recorded.** Hair Strands is Personal's implementation
+    around a TressFX simulation port, so `feature-provenance.yaml` records both sources and marks
+    it `personal_original: false`; the Post Processing and Upscaling fixes are marked
+    `personal_original: true`. Work that Bottle has merged is recorded there as
     `personal_original: false` with `source: bottle`, keeping the original commits as evidence.
 -   **Source comparison is authoritative.** When a record here disagrees with the code, the code
     wins and the record is fixed. Never infer provenance from a path, a commit author, a feature
@@ -50,16 +51,16 @@ The two feature files never carry each other's fields: provenance is "where from
 Each feature has one or more `provenance` entries (`source`, `role`, `confidence`, optional
 `evidence`, and a `note` when unresolved). A composite simply has several entries; `components`
 is used only when parts genuinely have different sources. Non-feature code (the background compile overlay
-setting, now Bottle's; the Neural Rendering hotkeys) is listed under `core` with the same shape. Unclear origins are
+setting, now Bottle's; Upscaling fix F1) is listed under `core` with the same shape. Unclear origins are
 written as `confidence: unresolved` with a one-line note, never guessed.
 
 ### Policies
 
 | Policy | Meaning |
 | --- | --- |
-| `bottle-plus-components` | Bottle base plus named retained components (Screenshot: the sRGB fix and NR's comparison capture). |
-| `bottle-plus-seam` | Bottle base plus a minimal documented hook seam for a feature owned elsewhere. Upscaling carries the Neural Rendering seam and fix F1; Post Processing carries its Personal default states (P1) and the DoF targeting fix (P2). |
-| `personal` | Personal-original implementation (Neural Rendering, Hair Strands). |
+| `bottle-plus-components` | Bottle base plus named retained components (none at present). |
+| `bottle-plus-seam` | Bottle base plus a minimal documented seam. Upscaling carries fix F1; Post Processing carries its Personal default states (P1) and the target-focus fix (P2). |
+| `personal` | Personal-owned implementation (Hair Strands). |
 
 A feature with no entry must match Bottle exactly: `bottle_sync.py` reports any differing file that
 no entry claims. `bottle_sync.py` also still understands `bottle-exact`, `external-maintained`

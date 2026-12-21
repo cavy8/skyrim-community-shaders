@@ -22,29 +22,13 @@
 # A design-reference entry does not by itself make personal_original false.
 # Never infer provenance from a path, a commit author or a generic "feat:" subject.
 #
-# Since the 2026-09-26 simplification Personal is Bottle-Compendium plus the entries below; every
-# other feature is Bottle's, unmodified. Hair Backlighting and the background compile overlay
-# toggle started here and were handed over to Bottle (978eb4d9f2); their entries say Bottle
-# is now the source and the maintainer of record. Provenance of removed features is kept in this file at
-# commit 84783ba220 (see removed-features.md).
+# Personal is Bottle-Compendium plus the entries below; every other feature is Bottle's,
+# unmodified. Hair Backlighting and the background compile overlay toggle started here and were
+# handed over to Bottle (978eb4d9f2); their entries say Bottle is now the source and the maintainer
+# of record. Provenance of removed features is kept in this file at the commits listed in
+# removed-features.md (84783ba220 for the 2026-09-26 simplification, 4d527e031 for Neural Rendering).
 
 features:
-  NeuralRendering:
-    status: present
-    personal_original: true
-    provenance:
-      - source: personal
-        role: implementation
-        confidence: likely
-        note: confirm no code (as opposed to design) was lifted from the two NR design references
-      - source: optiscaler_dlssnr
-        role: design-reference     # Separate Upscaling deferred-residual design
-        confidence: confirmed
-        evidence: [a1eb303df8]
-      - source: dlssnr_cost_scaler
-        role: design-reference     # proxy raster / kMinimumModelExtent in Backend.cpp
-        confidence: confirmed
-
   HairBacklighting:
     status: present
     personal_original: false          # handed over: Bottle owns and maintains it since 978eb4d9f2
@@ -76,29 +60,6 @@ features:
             role: integration      # fixed 60 Hz steps, per-point skinned targets, SMP guidance, weather wind, stretch cap
             confidence: confirmed
 
-  Screenshot:
-    status: present
-    personal_original: false
-    provenance:
-      - source: mainline
-        role: base-feature
-        confidence: confirmed
-    components:
-      srgb_fix:
-        personal_original: true
-        provenance:
-          - source: personal
-            role: bug-fix           # WIC_FLAGS_FORCE_SRGB for double-encoded SDR PNGs
-            confidence: confirmed
-            evidence: [7607769991]
-      nr_comparison_capture:
-        personal_original: true
-        provenance:
-          - source: personal
-            role: implementation    # Neural Rendering's A/B capture path
-            confidence: confirmed
-            evidence: [7b0ffa8f1f]
-
   PostProcessing:
     status: present
     personal_original: false
@@ -112,7 +73,7 @@ features:
         personal_original: true
         provenance:
           - source: personal
-            role: default-states    # P1: feature on, every pipeline effect off, DisableVanillaTonemapping 0
+            role: default-states    # P1: every pipeline effect off by default
             confidence: confirmed
             evidence: [90e57b9855]
       dof_active_target_gate:
@@ -141,10 +102,3 @@ core:
         role: implementation       # "Show Background Compile Overlay" setting; merged into Bottle-Compendium as PR #4, authored on Personal (cavy8)
         confidence: confirmed
         evidence: [11190a9b8b, a192a5a527]
-  neural_rendering_hotkeys:
-    status: present
-    personal_original: true
-    provenance:
-      - source: personal
-        role: implementation       # Menu toggle/compare/scale hotkeys for Neural Rendering
-        confidence: confirmed
