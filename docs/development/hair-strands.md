@@ -604,20 +604,21 @@ stop all its samples (the profiler retires their history after 60 collected fram
 Since `0-3-0` the guide solver is a port of TressFX 4.1's simulation
 ([GPUOpen-Effects/TressFX](https://github.com/GPUOpen-Effects/TressFX) at `ba0bdac`,
 `src/Shaders/TressFXSimulation.hlsl`, MIT; AMD's notice is kept in the shader). Only guide
-strands are simulated, one thread each. TressFX dispatches each kernel over every vertex or
-strand of the asset; here one thread runs a whole strand, and each kernel is a loop with the
-same result.
+strands are simulated, one thread each in groups of 32. Each thread keeps its own chain of up
+to 32 control points.
 
-### A step, as in TressFX
+### A simulation step
 
-Every step runs TressFX's simulation pass on a strand, in TressFX's order and with its maths:
-
-1. **IntegrationAndGlobalShapeConstraints.** Verlet integration:
-   `x + exp(-damping x 60 h) (x - x_prev) + g h^2`, with gravity straight down. The first two
-   points of a strand are pinned to their targets (TressFX's assets give them inverse mass 0).
-   Points whose index is below `globalConstraintsRange x points` are then pulled towards their
-   targets by `globalConstraintStiffness` (further on short strands, below). The rest of the
-   strand is not.
+1. **Integration and global shape.** The converted hairstyle represents the equilibrium under
+   gravity. Verlet integration uses the damped velocity and subtracts the component of gravity
+   already supported along the head's bind-pose up axis. Support scales with local stiffness,
+   reaching full strength at 0.5, and vanishes with zero local passes or when upside down.
+   A head tilt leaves a transverse gravitational load. A linear spring restores displaced
+   points with acceleration proportional to gravity divided by half the root-to-tip span.
+   Its lever arm is at least four units and at least a fifth of the arc length, so a closed
+   ringlet stays finite. This approximation avoids a per-hairstyle inverse solve.
+   The first two points are pinned to full skinning. The configured global shape constraint
+   acts on the root portion as before.
 2. **CalculateStrandLevelData, VelocityShockPropagation.** The rotation (shortest arc between
    the root segment's old and new directions) and translation that took the root segment from
    the last step to this one move every other point, current and previous positions alike, by
@@ -628,7 +629,8 @@ Every step runs TressFX's simulation pass on a strand, in TressFX's order and wi
    rest vector is turned by the shortest arc from its parent segment's rest direction to its
    current one. The next point moves towards the end of that vector by
    `0.5 x min(localConstraintStiffness, 0.95)`, and the point before moves back by as much.
-   Pinned points stay put.
+   Pinned points stay put. Below 20 samples, the correction also scales by the cube of the
+   edge count divided by 19 to compensate for coarse chains resisting bends.
 4. **LengthConstriantsWindAndCollision.** Wind (below), then `lengthConstraintsIterations`
    passes of distance constraints, even pairs then odd pairs as TressFX's threads do them.
    Then TressFX's capsule collision: a point inside is put on the surface, keeps 0.4 of its
@@ -683,20 +685,20 @@ Every step runs TressFX's simulation pass on a strand, in TressFX's order and wi
     strand's short segments cannot absorb. Now the 3.8-unit lock stays within 4% of its
     length of target and the 1.5-unit lock within 10%. Strands of 10 units or more are
     TressFX's.
--   **Wind** is the weather's (`Sky::windSpeed`, `windAngle`; none indoors), made as TressFX's
-    `SetWind` makes it. The magnitude, 125 x wind speed x **Wind Strength** x `windResponse`,
-    swells and fades with `sin^2(step x 0.01) + 0.5`. Four vectors 40 degrees off the wind's
-    direction form a cone, and each strand mixes them by `(guide % 20) / 20`. The force on a
-    point is `-((v x w) x v)` for its segment `v`, from the third point to the one before the
-    tip. TressFX takes `v` at its current length. Here it is at its rest length: a stretched
-    strand caught more wind the longer it got, and in the NumPy port loose settings blew up.
-    TressFX's `asin` turn from its X axis to the wind is only right within 90 degrees of X.
-    Weather wind is level, so the turn is a plain turn about Z.
--   **Stretch cap.** A few Jacobi passes cannot stop a long strand that is still moving when
-    the head stops. On a hard landing a 40-unit lock stretched to 1.69 times its length; 20
-    passes still left it at 1.47. After the length constraints no segment is left longer than
-    1.2 times its rest length, measured from the root. That holds landings and sprint stops to
-    about 1.16 and barely changes the motion.
+-   **Wind** uses the shared outdoor wind direction and speed from `Wind::Get()`. Four
+    vectors 40 degrees off that direction form a cone. Each guide mixes them with
+    `(guide % 20) / 20`. Magnitude scales with 125 times speed, Wind Strength,
+    `windResponse` and `sin²(step × 0.01) + 0.5`. Each free point, including the tip,
+    takes the acceleration perpendicular to its incoming unit tangent. Edge length cancels
+    because both exposed area and mass scale with length.
+-   **Stretch and contact.** A root-to-tip pass limits edge extension to 1.5%. With
+    capsules and head collision it projects a displaced point onto the intersection of the
+    reach sphere and the local contact plane when possible. If clearance requires a longer
+    edge it prioritizes the plane. Positional correction preserves the contact velocity.
+    With a body or kept-card field, the whole chain is limited before sampling. Propagating a
+    parent's push-out into the next field query can send a child through a thin shield.
+    The pre-contact allowance rises with sampling density above 20 points, up to 5%.
+    Field push-out can exceed that allowance until subsequent steps resolve the strain.
 -   **Collision.** The body's distance field (below), built every frame from what the actor
     wears ("Simulate Strands" at Advanced, `PhysicsMode` 2). Until an actor's collision mesh is
     built, when none can be, or always at Simple (`PhysicsMode` 1, which reads and builds no
@@ -757,7 +759,7 @@ Every step runs TressFX's simulation pass on a strand, in TressFX's order and wi
         open ray counted as 15 units of solid, and the air above the iron cuirass's
         downward-facing collar rim read 7.5 units inside it.
     -   *Collision.* As TressFX's: a point nearer the surface than its clearance (or inside) is
-        put back along the normal. The clearance is how far its target lies, between 0.15 and
+        put back along the normal. The clearance is how far its target lies, between 0.14 and
         0.35 units, so a styled shape resting on the body rests as styled, and one styled into
         armour lies on the armour, however deep its target lies. Limiting that by the target's
         depth, so that hair styled deep into odd armour stays in it, was tried in `0-5-1` and
@@ -907,21 +909,19 @@ collision mesh's distance field. Strands do not collide with each other.
 
 ### Followers (`StrandSkin.cs.hlsl`)
 
-TressFX's follow hairs sit at their guide's position plus their root offset from it
-(`UpdateFollowHairVertices`), scaled by `1 + tipSeparation x vertex / vertices`. Here every
-strand is a converted strand of its own. A point sits at its own target plus its guide's drawn
-offset from the guide's target, at the same distance from the root. That is the guide's
-position plus the strand's rest offset from it, turned with the skinning. `tipSeparation`
-scales that offset as TressFX does; 0 keeps each strand's own shape. The previous position
-takes the guide's previous drawn offset, so motion vectors carry the simulated motion. Past its
-guide's tip, a longer strand takes the tip's offset. The guide's rotation there (shortest arc
-from the target's tangent to the drawn one) turns only the normal. Turning the offset from the
-guide too (the `0-2-0` follow) made the offset a lever that amplified every bend of a short
-guide (see the `0-2-1` notes at the top). After following, free points are kept out of the head
-field and the body's distance field. The first two follower points
-are pinned to their own skinning and skip following, tip separation and collision. A longer
-follower's second point previously sampled a movable point on its shorter guide, creating a
-downward root bend during movement. The CPU preview and NumPy port use the same pinning.
+The worker computes cumulative arc lengths on each final strand and its guide. It packs the
+strand fraction as a 16-bit normalized value and the fractional guide index in 5.11 fixed point
+into the last word of each 48-byte control point. Existing files retain their layout. The worker
+rebuilds this word after loading or conversion. A guide samples itself at its exact index.
+
+With simulation enabled a thread walks each drawn strand in root-to-tip order. A free point
+receives the guide's offset at the same rest distance, clamped at the guide tip. The guide
+rotation changes the normal. Tip separation scales the rest offset from the guide.
+The first two points stay on their own skinning. Each follower limits the length of its
+incoming edge. If radial correction amplifies both input displacements, it blends from the
+parent's displacement toward the guide's until the edge reaches the allowed length.
+The LOD fade precedes contact. The same process runs for the previous position used in motion
+vectors. Plain skinning with simulation disabled still runs one thread per point.
 
 ### Settings
 
@@ -1280,15 +1280,14 @@ Check these first in game:
     skinned motion vectors. A mismatch would show as ghosting on moving hair with TAA or DLSS.
 -   Physics (`0-3-0`): the TressFX port and its defaults are from the NumPy port, not seen
     in game. With `gravityMagnitude` 0 still hair sits exactly where it did without physics
-    (a visible offset means the follow pass is off); with gravity, it sags slightly. Then jump
+    (a visible offset means the follow pass is off); with default gravity, an upright groom should retain its shape. Then jump
     off something high: long hair should stream up by the end of a long fall. Lower
     `vspCoeff` gives more swing and lag; higher is more rigid (TressFX's sample: 0.758).
     Raising gravity beyond a few hundred stretches strands unless `lengthConstraintsIterations`
     rises with it. Short scalp strands should keep their shape while long hair swings: short
     hair that flops or kinks would point at `ShortStrandLength` (10 units) in the shader.
--   Wind: TressFX's force grows with a segment's length squared, so the 125 at full weather
-    wind is tuned for segments of about 1 unit. Hair converted with long segments feels
-    more wind.
+-   Check outdoor wind against the rain direction and compare the same hairstyle at multiple
+    sample counts. Wind response should stay similar as the control point count changes.
 -   The strand colour texture binds at PS `t0`, which is `TexColorSampler` in every Lighting
     permutation hair uses. Strands in a flat colour or another texture would point here.
 -   The hair's skin instance lists `NPC Head [Head]` (non-SMP and most SMP hair) and that

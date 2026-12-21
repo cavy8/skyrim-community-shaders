@@ -59,7 +59,7 @@ cbuffer SkinCB : register(b0)
 	float3 HeadFieldCentre;  // skin space: where the head field's directions start
 	float BodyMinClearance;  // units: the least a point is kept off the body (where its target lies closer)
 
-	// TressFX's four wind vectors (g_Wind .. g_Wind3), units/s^2 per unit^2 of segment.
+	// TressFX's four wind vectors (g_Wind .. g_Wind3), units/s^2.
 	float4 Wind[4];
 
 	// Capsules, camera-relative: (end A, radius), (end B, unused). A sphere has A = B.
@@ -170,6 +170,29 @@ namespace HairStrandsSkin
 	{
 		const float lengthSquared = dot(a_v, a_v);
 		return lengthSquared > 1e-12 ? a_v * rsqrt(lengthSquared) : a_fallback;
+	}
+
+	// Root-to-tip strain limiter. For a contact outside the reachable ball, project onto
+	// its intersection with the local contact plane. If the plane is unreachable, keep
+	// the smallest extension that clears it. The two pinned points never move.
+	static const float MaxStretch = 1.015;
+	float3 LimitEdge(float3 a_p, float3 a_parent, float a_radius, float3 a_correction)
+	{
+		const float3 d = a_p - a_parent;
+		if (dot(d, d) <= a_radius * a_radius)
+			return a_p;
+		float3 limited = d * (a_radius / max(length(d), 1e-7));
+		if (dot(a_correction, a_correction) > 1e-12) {
+			const float3 normal = a_correction * rsqrt(max(dot(a_correction, a_correction), 1e-12));
+			const float depth = dot(normal, d);
+			if (depth >= a_radius)
+				return a_parent + normal * depth;
+			if (dot(normal, limited) < depth) {
+				const float3 tangent = d - normal * depth;
+				limited = normal * depth + tangent * (sqrt(max(a_radius * a_radius - depth * depth, 0.0)) / max(length(tangent), 1e-7));
+			}
+		}
+		return a_parent + limited;
 	}
 
 	// Octahedral map of a unit direction to [0, 1]^2 (StrandRenderer's OctahedralUV).

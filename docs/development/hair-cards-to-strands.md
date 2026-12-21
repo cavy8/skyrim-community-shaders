@@ -585,17 +585,13 @@ styled. Left out: the body's distance field, the
 bone capsules, the cards' field, and skinning other than the head bone (the game's Guidance 0).
 
 `tools/hair_cards_to_strands/sim_check.cpp` replays the head poses and frame times the shader's
-NumPy port (`tools/hair_strands_sim_check.py --reference FILE`) recorded for 31 cases (hanging,
-level and rising locks, a scalp lock and a fringe on an ellipsoid head; still, turning,
-sprinting, bowing, walking; every preset; 30 to 144 fps with uneven frames; wind; tip separation)
-and compares the guide as drawn, its simulated points and a follower, every frame: the C++ (in
-single precision, as the shader) stays within 0.007 units of the port (double), the limit is 0.1.
-Hair sliding over the head after a sprint stops is not compared: contact makes it chaotic, and
-a 1e-5 nudge to its rest shape parts the port from itself by 3 units within a second. Measured
-with it, head still for 4 s (straight unless named): a 20-unit lock styled level ends with its
-tip 16.6 units from where it was styled (wavy 16.4, curly 11.1, coily 1.1, locs 21.2); a 10-unit
-one 5.5; a 4-unit one 0.02; a 20-unit one styled rising at 45 degrees 21.6 (it falls past level);
-one styled hanging 1.2. The global pull holds only the first 40% of a strand to its style.
+NumPy port (`tools/hair_strands_sim_check.py --reference FILE`) recorded for 32 cases.
+These include a nonuniform ringlet, hanging, level and rising locks, scalp hair and a fringe
+on an ellipsoid head. The test compares the guide as drawn, its simulated points and a
+follower on every frame with a tolerance of 0.1 game units. The CPU preview uses the same
+packed arc binding, upright gravity support, wind projection and edge limits as the shader.
+The NumPy suite separately checks body contact, sprint recovery, per-edge strain after
+shoulder contact and downwind displacement at several control point counts.
 
 ## Results
 

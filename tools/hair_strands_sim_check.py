@@ -42,7 +42,8 @@ WIND_MAGNITUDE = 125.0  # kWindMagnitude
 WIND_CONE = math.radians(40.0)  # kWindConeAngle
 CAPSULE_FRICTION = 0.4
 MIN_COLLIDER_DEPTH = 0.5
-MAX_STRETCH = 1.2  # StrandSim's MaxStretch
+MAX_STRETCH = 1.015
+FIELD_STRETCH = 1.05  # upper bound before sampling body and retained cards
 SHORT_STRAND_LENGTH = 10.0  # StrandSim's ShortStrandLength
 FULL_GRAVITY_LENGTH = 20.0  # StrandSim's FullGravityLength
 SKYRIM_GRAVITY = 686.7  # a falling character, units/s^2
@@ -58,7 +59,7 @@ SDF_MIN_WEIGHT = 0.25  # HairStrandsSkin::MinBodyWeight
 THICKNESS_TILT = 0.7  # kThicknessTilt, radians
 RAY_TOLERANCE = 0.02  # kRayTolerance
 CLUSTER_SIZE = 1.25  # kClusterSize: the collision mesh's vertex spacing
-BODY_MIN_CLEARANCE = 0.15  # kBodyMinClearance
+BODY_MIN_CLEARANCE = 0.14  # kBodyMinClearance
 BODY_MAX_CLEARANCE = 0.35  # kBodyMaxClearance
 BODY_SLIDE = 0.4  # HairStrandsSim::BodySlide, TressFX's capsule friction share
 CONTACT_FRICTION = 0.25  # HairStrandsSim::ContactFriction
@@ -739,11 +740,56 @@ class Clock:
         if wind_speed > 0.0:
             magnitude = min(wind_speed, 1.0) * WIND_MAGNITUDE * (math.sin(self.step * 0.01) ** 2 + 0.5)
             c, s = math.cos(WIND_CONE), math.sin(WIND_CONE)
-            heading = math.pi / 2 - wind_angle
+            heading = wind_angle
             ch, sh = math.cos(heading), math.sin(heading)
             for k, v in enumerate(((c, 0, -s), (c, 0, s), (c, s, 0), (c, -s, 0))):
                 corners[k] = np.array([v[0] * ch - v[1] * sh, v[0] * sh + v[1] * ch, v[2]]) * magnitude
         return dict(steps=steps, first=first, fraction=fraction, alpha=self.accumulator / STEP, dt=dt, wind=corners)
+
+
+def limit_edge(p, parent, radius, correction=None):
+    """Nearest point in the stretch ball, respecting a contact plane when feasible."""
+    d = p - parent
+    if d @ d <= radius * radius:
+        return p
+    limited = d * (radius / max(np.linalg.norm(d), 1e-7))
+    if correction is not None and correction @ correction > 1e-12:
+        normal = correction / np.linalg.norm(correction)
+        depth = normal @ d
+        if depth >= radius:
+            return parent + depth * normal
+        if normal @ limited < depth:
+            tangent = d - normal * depth
+            limited = normal * depth + tangent * (math.sqrt(max(radius * radius - depth * depth, 0.0)) / max(np.linalg.norm(tangent), 1e-7))
+    return parent + limited
+
+
+def follow_edge(p, parent, target, parent_target, reach):
+    # Keep the new displacement in the convex hull of the two guide offsets when
+    # radial clamping would amplify the motion. Solve |rest + t * change| = reach.
+    limited = limit_edge(p, parent, reach)
+    if np.linalg.norm(limited - target) <= max(np.linalg.norm(p - target), np.linalg.norm(parent - parent_target)):
+        return limited
+    rest = target - parent_target
+    change = p - parent - rest
+    a = change @ change
+    b = change @ rest
+    c = rest @ rest - reach * reach
+    f = np.clip((math.sqrt(max(b * b - a * c, 0.)) - b) / max(a, 1e-12), 0., 1.)
+    return parent + rest + f * change
+
+
+def sphere_edge(p, parent, centre, radius, rest):
+    axis = parent - centre
+    distance = np.linalg.norm(axis)
+    if distance < 1e-6 or distance > radius + rest or distance < abs(radius - rest):
+        return p
+    axis /= distance
+    height = (radius * radius + distance * distance - rest * rest) / (2 * distance)
+    tangent = p - centre
+    tangent -= axis * (axis @ tangent)
+    fallback = np.array([-axis[1], axis[0], 0.]) if abs(axis[2]) < 0.9 else np.array([0., -axis[2], axis[1]])
+    return centre + height * axis + math.sqrt(max(radius * radius - height * height, 0.0)) * safe_normalize(tangent, fallback / np.linalg.norm(fallback))
 
 
 class Guide:
@@ -774,8 +820,12 @@ class Guide:
         h = STEP
         decay = math.exp(-style["damping"] * h * 60.0)
         gravity_scale = 0.25 + 0.75 * np.clip((self.length - 4.0) / (FULL_GRAVITY_LENGTH - 4.0), 0.0, 1.0)
-        gravity = np.array([0.0, 0.0, -style["gravity"]]) * gravity_scale * h * h
-        local = 0.5 * min(style["local"], 0.95)
+        load = style["gravity"] * gravity_scale * h * h
+        support = min(style["local"] * 2, 1.0) if style["local_iterations"] else 0.0
+        recovery = load * support / max(0.5 * np.linalg.norm(self.rest[-1, :3] - self.rest[0, :3]), 0.2 * self.length, 4.0)
+        density = ((n - 1) / 19.0) ** 3
+        local = 0.5 * min(style["local"], 0.95) * min(1.0, density)
+        field_stretch = min(FIELD_STRETCH, 1.0 + (MAX_STRETCH - 1.0) * max(density, 1.0))
         # A strand shorter than SHORT_STRAND_LENGTH: the global range of one that long, VSP by its length.
         length_scale = min(max(self.length / SHORT_STRAND_LENGTH, 0.0), 1.0)
         global_count = style["global_range"] * n / max(length_scale, 1e-4)
@@ -810,7 +860,10 @@ class Guide:
 
             # IntegrationAndGlobalShapeConstraints.
             new = t.copy()
-            new[2:] = position[2:] + decay * (position[2:] - previous[2:]) + gravity
+            up = safe_normalize(head_previous[:, 2] + f * (head[:, 2] - head_previous[:, 2]), np.array([0., 0., 1.]))
+            upright = max(up[2], 0.0)
+            gravity = load * (support * upright * up - np.array([0., 0., 1.]))
+            new[2:] = position[2:] + decay * (position[2:] - previous[2:]) + gravity + recovery * upright * (t[2:] - position[2:])
             if style["global_stiffness"] > 0.0:
                 held = np.arange(n) < global_count
                 held[:2] = False
@@ -838,13 +891,12 @@ class Guide:
                         position[i] = position[i] - d
                     position[i + 1] = position[i + 1] + d
 
-            # Wind (on each segment's direction at its rest length), then length constraints in even
-            # and odd pairs (disjoint, so vectorised), then no segment longer than MAX_STRETCH.
+            # Cross-flow acceleration per unit mass, including the free end.
             rest = np.linalg.norm(np.diff(t, axis=0), axis=1)
             if np.any(wind != 0.0):
-                segment = position[2:n - 1] - position[3:n]
-                segment *= (rest[2:n - 1] / np.maximum(np.linalg.norm(segment, axis=1), 1e-12))[:, None]
-                position[2:n - 1] += -np.cross(np.cross(segment, wind), segment) * h * h
+                segment = position[2:] - position[1:-1]
+                segment /= np.maximum(np.linalg.norm(segment, axis=1), 1e-7)[:, None]
+                position[2:] += (wind - segment * (segment @ wind)[:, None]) * h * h
             for _ in range(style["length_iterations"]):
                 for parity in (0, 1):
                     j = np.arange(parity, n - 1, 2)
@@ -853,21 +905,27 @@ class Guide:
                     delta *= (1.0 - rest[j] / distance)[:, None]
                     position[j] += m0[j, None] * delta
                     position[j + 1] -= m1[j, None] * delta
-            for i in range(2, n):
-                segment = position[i] - position[i - 1]
-                length = np.linalg.norm(segment)
-                if length > MAX_STRETCH * rest[i - 1]:
-                    position[i] = position[i - 1] + segment * (MAX_STRETCH * rest[i - 1] / length)
-
             # Collision, then the position delta clamp, on the movable points. The body's field is the
             # body at the frame's end: a point goes ahead with the surface to then and back.
+            if sdf is not None:
+                for i in range(2, n):
+                    position[i] = limit_edge(position[i], position[i - 1], field_stretch * rest[i - 1])
+            if head_field is not None:
+                head_at = head_previous + (head - head_previous) * f
+                head_at[:, 3] += snap_move * (1.0 - f)
             for i in range(2, n):
+                reach = MAX_STRETCH * rest[i - 1]
+                if sdf is None:
+                    position[i] = limit_edge(position[i], position[i - 1], reach)
+                predicted = position[i].copy()
                 collided = False
                 for ca, cb, radius in colliders:
                     target_distance = np.linalg.norm(t[i] - closest_on_segment(t[i], ca, cb))
                     allowed = max(min(radius, target_distance), radius * MIN_COLLIDER_DEPTH)
                     hit, pushed = capsule_collision(position[i], previous[i], ca, cb, allowed)
                     if hit:
+                        if np.array_equal(ca, cb) and sdf is None:
+                            pushed = sphere_edge(pushed, position[i - 1], ca, allowed, rest[i - 1])
                         position[i], collided = pushed, True
                 contact = None
                 contact_delta = position[i] - previous[i]
@@ -900,14 +958,14 @@ class Guide:
                 elif contact is not None:
                     previous[i] = position[i] - contact_delta
 
-            # The head field, as TressFX's signed distance field collision, on the head's pose at the step.
-            if head_field is not None:
-                head_at = head_previous + (head - head_previous) * f
-                head_at[:, 3] += snap_move * (1.0 - f)
-                for i in range(2, n):
+                if head_field is not None:
                     pushed = head_field.collide(position[i], head_field.depth(t[i], head_at), head_at)
                     if np.any(pushed != position[i]):
                         position[i], previous[i] = pushed, pushed.copy()
+                if sdf is None:
+                    resolved = limit_edge(position[i], position[i - 1], reach, position[i] - predicted)
+                    previous[i] += resolved - position[i]
+                    position[i] = resolved
 
             self.previous_step_offset, self.step_offset = self.step_offset, position - t
 
@@ -1079,17 +1137,26 @@ def follow(guide, guide_length, target, length, tip_separation, guide_target, he
     # RestPoint.T: each point's arclength fraction, 0 at the root.
     arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(target, axis=0), axis=1))]
     t = arc / arc[-1] if arc[-1] > 0.0 else np.zeros(len(target))
-    along = np.clip(t * length / guide_length, 0.0, 1.0) * (n - 1)
+    guide_arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(guide.rest[:, :3], axis=0), axis=1))]
+    along = np.interp(t * length, guide_arc, np.arange(n))
+    # GPU binding uses unorm16 for the strand fraction and 5.11 fixed point for the guide.
+    t = np.floor(t * 65535 + 0.5) / 65535
+    along = np.floor(along * 2048 + 0.5) / 2048
     j = np.minimum(along.astype(int), n - 2)
     w = (along - j)[:, None]
     followed = target + guide.offset[j] * (1.0 - w) + guide.offset[j + 1] * w
     if tip_separation > 0.0:
         guide_at = guide_target[j] * (1.0 - w) + guide_target[j + 1] * w
         followed += (tip_separation * t * (n - 1) / n)[:, None] * (target - guide_at)
-    if head_field is not None:
-        followed = np.array([head_field.collide(p, head_field.depth(q, head), head) for p, q in zip(followed, target)])
     # The follower owns its two pinned root points, even when its guide is shorter.
     followed[:2] = target[:2]
+    for i in range(2, n):
+        reach = MAX_STRETCH * (arc[i] - arc[i - 1])
+        p = follow_edge(followed[i], followed[i - 1], target[i], target[i - 1], reach)
+        if head_field is not None:
+            hit = head_field.collide(p, head_field.depth(target[i], head), head)
+            p = limit_edge(hit, followed[i - 1], reach, hit - p)
+        followed[i] = p
     return followed
 
 
@@ -1541,9 +1608,61 @@ def check_running_stop():
     return results
 
 
+def ringlet(n=32):
+    # Nonuniform samples put the tightest turn between the root and the midpoint.
+    t = np.linspace(0.0, 1.0, n) ** 1.4
+    return np.c_[2.5 * np.cos(4 * np.pi * t), 2.5 * np.sin(4 * np.pi * t), 120.0 - 8 * t]
+
+
+def check_shape():
+    results = []
+    rest = ringlet()
+    log = run(rest, DEFAULT, 60, still, 4.0)
+    drift = max(deviation(row) for row in log)
+    results.append(("a curled guide keeps its upright equilibrium", drift < 0.01, f"peak drift {drift:.5f}"))
+    log = run(rest, DEFAULT, 60, sprint, 6.0)
+    peak = max(deviation(row) for row in log)
+    final = deviation(log[-1])
+    results.append(("a ringlet swings and recovers after sprinting", peak > 1 and final < 0.2, f"peak {peak:.2f}, final {final:.3f}"))
+
+    shoulder = [(np.array([4., -3., 104.]), np.array([14., -3., 104.]), 3.5)]
+    rest = hanging(20.0, 32)
+    log = run(rest, DEFAULT, 60, turn, 1.2, shoulder)
+    lengths = np.linalg.norm(np.diff(rest, axis=0), axis=1)
+    ratio = max((np.linalg.norm(np.diff(row[j], axis=0), axis=1) / lengths).max() for row in log for j in (1, 3))
+    results.append(("shoulder contact limits individual segment strain", ratio < 1.05, f"peak x{ratio:.4f}"))
+
+    # A deeply embedded straight chain used to fold back and chatter at the pole.
+    rest = np.c_[np.zeros((32, 2)), np.linspace(0., -20., 32)]
+    centre = np.array([0.01, 0., -10.])
+    log = run(rest, DEFAULT, 60, still, 4.0, [(centre, centre, 4.)])
+    closest = min(np.linalg.norm(row[3] - centre, axis=1).min() for row in log[1:])
+    ratio = max(np.linalg.norm(np.diff(row[3], axis=0), axis=1).max() for row in log) * 31 / 20
+    moving = settled_motion(log)
+    results.append(("deep sphere contact settles without folding back", closest >= 2.0 - 1e-5 and ratio < 1.05 and moving < 0.005 and log[-1][3][-1, 2] < -12.,
+                    f"closest {closest:.3f}, peak x{ratio:.4f}, moving {moving:.5f}"))
+
+    guide = Guide(ringlet())
+    guide.offset = np.zeros_like(rest)
+    guide.offset[:, 0] = np.linspace(0, 5, len(rest))
+    target = ringlet() + [0., 1., 0.]
+    x = follow(guide, guide.length, target, guide.length, 0., ringlet())
+    ratio = np.linalg.norm(np.diff(x, axis=0), axis=1) / np.linalg.norm(np.diff(target, axis=0), axis=1)
+    results.append(("a nonuniform follower limits each edge and pins both roots", ratio.max() <= MAX_STRETCH + 1e-6 and np.array_equal(x[:2], target[:2]),
+                    f"peak x{ratio.max():.4f}"))
+    return results
+
+
 def check_wind():
     results = []
     style = PRESETS["straight"]
+    downwind = []
+    for n in (8, 16, 20, 32):
+        rest = np.c_[np.zeros((n, 2)), np.linspace(0, -20, n)]
+        log = run(rest, style, 60, still, 2.0, wind_speed=0.3)
+        downwind.append(log[-1][1][-1, 0])
+    results.append(("wind blows along +X at angle zero across sample counts", min(downwind) > 0.2 and max(downwind) < 1.2 * min(downwind),
+                    "downwind " + ", ".join(f"{d:.2f}" for d in downwind)))
     for speed in (0.3, 1.0):
         log = run(hanging(20.0, 20), style, 60, still, 8.0, wind_speed=speed)
         calm_row = run(hanging(20.0, 20), style, 60, still, 8.0)[-1]
@@ -1639,6 +1758,7 @@ def reference_cases():
     field = HeadField()
     beside = hanging(15.0, 20) + np.array([1.5, -0.5, -1.0])
     cases = []
+    cases.append(("nonuniform ringlet, sprint", ringlet(), ringlet() + [0., 1., 0.], "straight", sprint, 3.0, 60, 0., 0., None))
     for motion_name, motion, seconds in (("still", still, 4.0), ("turn", turn, 3.5), ("sprint", sprint, 3.0), ("bow", bow, 3.0)):
         cases.append((f"hanging 20-unit, {motion_name}", hanging(20.0, 20), beside, "straight", motion, seconds, 60, 0.0, 0.0, None))
         cases.append((f"hanging 40-unit, {motion_name}", hanging(40.0, 32), None, "straight", motion, seconds, 60, 0.0, 0.0, None))
@@ -1729,7 +1849,7 @@ def job(task):
         return check_body_motion(arg)
     return {"contact response": check_contact_response, "collision": check_collision, "head field": check_head_field, "body field": check_body_field, "body collision": check_body_collision,
             "short locks": check_short_locks, "swings": check_swings, "stair snaps": check_stair_snaps, "stair contacts": check_stair_contacts, "running stop": check_running_stop,
-            "wind": check_wind, "extremes": check_extremes, "followers": check_followers}[kind]()
+            "wind": check_wind, "extremes": check_extremes, "followers": check_followers, "shape": check_shape}[kind]()
 
 
 def main():
@@ -1741,6 +1861,7 @@ def main():
         scene(name)
     tasks = [(kind, name) for name in PRESETS for kind in ("rest", "motion", "held")]
     tasks += [("rates", "straight"), ("rates", "locs")]
+    tasks.append(("shape", None))
     tasks += [("body motion", fps) for fps in (144, 60, 30)]
     tasks += [(kind, None) for kind in ("contact response", "body collision", "collision", "head field", "body field", "short locks", "swings", "stair snaps", "stair contacts", "running stop", "wind", "extremes", "followers")]
     failures = []

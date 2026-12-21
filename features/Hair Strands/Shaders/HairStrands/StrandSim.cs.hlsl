@@ -22,7 +22,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 //
-// A step is TressFX's simulation pass for one strand, in TressFX's order and with its maths:
+// A step follows the TressFX passes with the changes described below.
 //  1. IntegrationAndGlobalShapeConstraints: Verlet integration with gravity and exponential
 //     damping, the first two points pinned to their targets (the skinned rest positions), then the
 //     points within the global range of the root pulled towards their targets.
@@ -62,9 +62,9 @@
 //    its length over ShortStrandLength. VSP moves the strand by the root's motion over the step
 //    after the global pull has put the held part on its targets, so it carries that part past
 //    them; that bent a short strand's short segments into kinks. Longer strands are TressFX's.
-//  - Wind acts on each segment at its rest length, not its current one, and no segment ends a
-//    step longer than MaxStretch of its rest length. Without these, a strand stretched by a hard
-//    stop caught more wind the longer it got, and settings far from the defaults blew it apart.
+//  - The styled pose is already loaded under gravity. A head-relative support force balances
+//    that load upright, and cross-flow acceleration does not depend on segment length.
+//  - Resolve stretch and collisions from root to tip, using each corrected parent in turn.
 //  - Collision keeps a styled shape that already lies inside a capsule or the head from being
 //    pushed out (see Collide and HairStrandsSkin::CollideHead), and the position delta clamp
 //    leaves the two pinned points alone.
@@ -107,8 +107,6 @@ namespace HairStrandsSim
 	static const float BodySlide = CapsuleFriction;
 	// Static friction uses the normal correction as the contact load, in units per step.
 	static const float ContactFriction = 0.25;
-	// Longest a segment may end a step, relative to its rest length.
-	static const float MaxStretch = 1.2;
 	// Units. A shorter strand has the global range of one this long, and VSP by its length over it.
 	static const float ShortStrandLength = 10.0;
 	// Longer locks take the full gravity load; shorter scalp/fringe strands resist sag.
@@ -224,10 +222,27 @@ namespace HairStrandsSim
 		return a_a + ab * t;
 	}
 
+	// When a chain runs straight through the skull sphere, radial projection can
+	// collapse several points at its pole. Intersect the sphere with the parent's
+	// rest-length sphere, choosing the nearest point on their intersection circle.
+	float3 SphereEdge(float3 p, float3 parent, float3 centre, float radius, float rest)
+	{
+		float3 axis = parent - centre;
+		const float d = length(axis);
+		if (d < 1e-6 || d > radius + rest || d < abs(radius - rest))
+			return p;
+		axis /= d;
+		const float height = (radius * radius + d * d - rest * rest) / (2.0 * d);
+		const float3 delta = p - centre;
+		const float3 tangent = delta - axis * dot(delta, axis);
+		const float3 fallback = abs(axis.z) < 0.9 ? float3(-axis.y, axis.x, 0) : float3(0, -axis.z, axis.y);
+		return centre + height * axis + sqrt(max(radius * radius - height * height, 0.0)) * HairStrandsSkin::SafeNormalize(tangent, normalize(fallback));
+	}
+
 	// TressFX ResolveCapsuleCollisions over the colliders. Each collider shrinks, for this point,
 	// to the depth its target already lies at (not below HairStrandsSkin::MinColliderDepth of its
 	// radius), so a styled shape resting on or in a collider stays as it is.
-	bool Collide(inout float3 io_position, float3 a_oldPosition, float3 a_target)
+	bool Collide(inout float3 io_position, float3 a_oldPosition, float3 a_target, float3 a_parent, float a_restLength)
 	{
 		bool collided = false;
 		[loop] for (uint c = 0; c < ColliderCount; ++c)
@@ -239,6 +254,8 @@ namespace HairStrandsSim
 			const float allowed = max(min(radius, targetDistance), radius * HairStrandsSkin::MinColliderDepth);
 			float3 pushed;
 			if (CapsuleCollision(io_position, a_oldPosition, a, b, allowed, pushed)) {
+				if (a_restLength > 0.0 && all(a == b))
+					pushed = SphereEdge(pushed, a_parent, a, allowed, a_restLength);
 				io_position = pushed;
 				collided = true;
 			}
@@ -270,7 +287,7 @@ namespace HairStrandsSim
 	}
 }
 
-[numthreads(64, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
+[numthreads(32, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	const uint guide = dispatchID.x;
 	if (guide >= GuideCount)
 		return;
@@ -293,8 +310,8 @@ namespace HairStrandsSim
 		HairStrandsSkin::Skin(rest, current, previousFrame);
 		HairStrandsSkin::TargetSkin(rest, current, previousFrame, targetCurrent, targetPrevious);
 		const float4 restPosition = float4(rest.Position, 1.0);
-		targetEnd[i] = mul(targetCurrent, restPosition);
-		targetStart[i] = mul(targetPrevious, restPosition) + PreviousToCurrent;
+		targetEnd[i] = mul(i < 2 ? current : targetCurrent, restPosition);
+		targetStart[i] = mul(i < 2 ? previousFrame : targetPrevious, restPosition) + PreviousToCurrent;
 	}
 
 	// A root that jumped (teleport, load, animation snap) restarts the whole strand.
@@ -335,12 +352,23 @@ namespace HairStrandsSim
 	const uint steps = reset ? 0 : Steps;
 	const float h = StepTime;
 	const float decay = exp(-Damping * h * 60.0);
-	// Stronger gravity restores long locks promptly after a stop. Scalp strands keep the
-	// lighter load their shape constraints supported; ramp to the full load over 4-20 units.
+	// A converted groom already hangs under gravity. Balance the component along bind up
+	// with an implicit support load. The transverse component still acts on a bowed head.
+	// Linearize recovery about the styled shape as a pendulum with its mass at mid-length.
 	const float gravityScale = lerp(0.25, 1.0, saturate((Strands[guide].Length - 4.0) / (HairStrandsSim::FullGravityLength - 4.0)));
-	const float3 gravity = float3(0.0, 0.0, -Gravity) * (gravityScale * h * h);
-	// TressFX: 1.0 for stiffness makes things unstable sometimes.
-	const float localStiffness = 0.5 * min(LocalStiffness, 0.95);
+	const float load = Gravity * gravityScale * h * h;
+	const float support = LocalIterations > 0 ? saturate(LocalStiffness * 2.0) : 0.0;
+	// The chord shortens the lever arm on curled guides. Bound it for loops and scalp hair.
+	const float span = distance(RestPoints[base].Position, RestPoints[base + n - 1].Position);
+	const float recovery = load * support / max(max(0.5 * span, 0.2 * Strands[guide].Length), 4.0);
+	// Coarse chains resist bending too much. Scale by inverse cubed sample spacing
+	// relative to the 20-point reference, capped to keep the local solve stable.
+	const float resolution = (n - 1) / 19.0;
+	const float density = resolution * resolution * resolution;
+	const float localStiffness = 0.5 * min(LocalStiffness, 0.95) * saturate(density);
+	// For denser chains the same iteration budget propagates corrections over less
+	// of the strand. Relax only the pre-field limit, up to five percent.
+	const float fieldStretch = min(1.05, 1.0 + (HairStrandsSkin::MaxStretch - 1.0) * max(density, 1.0));
 	const float lengthScale = saturate(Strands[guide].Length / HairStrandsSim::ShortStrandLength);
 	const float globalCount = GlobalRange * (float)n / max(lengthScale, 1e-4);
 	const float3 wind = HairStrandsSim::GuideWind(guide);
@@ -360,13 +388,20 @@ namespace HairStrandsSim
 	{
 		const float f = saturate(FirstStep + (float)step * StepFraction);
 
+		HairStrandsSkin::HeadFrame head = HairStrandsSim::StepHeadFrame(f);
+		head.origin += snapMove * (1.0 - f);
+		const float3 up = float3(0, 0, 1);
+		const float3 headUp = HairStrandsSkin::SafeNormalize(mul(head.fromSkin, up), up);
+		const float upright = max(headUp.z, 0.0);
+		const float3 gravity = (headUp * (support * upright) - up) * load;
+
 		// IntegrationAndGlobalShapeConstraints.
 		[loop] for (i = 0; i < n; ++i)
 		{
 			const float3 target = lerp(targetStart[i], targetEnd[i], f);
 			float3 next = target;
 			if (i >= 2) {
-				next = position[i] + decay * (position[i] - previous[i]) + gravity;
+				next = position[i] + decay * (position[i] - previous[i]) + gravity + (target - position[i]) * (recovery * upright);
 				if (GlobalStiffness > 0.0 && (float)i < globalCount)
 					next += GlobalStiffness * (target - next);
 			}
@@ -414,16 +449,13 @@ namespace HairStrandsSim
 			}
 		}
 
-		// LengthConstriantsWindAndCollision: wind across each segment, from the third point to
-		// the one before the tip. Each point's segment reaches the next point, not yet moved.
-		// TressFX's force grows with the segment's length squared; at its rest length here, so a
-		// stretched strand does not catch more wind and stretch further.
+		// Area and mass both scale with edge length. Project onto the normal plane of
+		// each incoming edge, walking backwards so both endpoints are still unmodified.
 		if (haveWind) {
-			[loop] for (i = 2; i + 1 < n; ++i)
+			[loop] for (i = n - 1; i >= 2; --i)
 			{
-				const float restLength = distance(lerp(targetStart[i], targetEnd[i], f), lerp(targetStart[i + 1], targetEnd[i + 1], f));
-				const float3 segment = HairStrandsSkin::SafeNormalize(position[i] - position[i + 1], 0) * restLength;
-				position[i] += -cross(cross(segment, wind), segment) * (h * h);
+				const float3 tangent = HairStrandsSkin::SafeNormalize(position[i] - position[i - 1], 0);
+				position[i] += (wind - tangent * dot(tangent, wind)) * (h * h);
 			}
 		}
 
@@ -442,26 +474,30 @@ namespace HairStrandsSim
 			}
 		}
 
-		// Not TressFX: a few Jacobi passes cannot stop a long strand that is still moving when
-		// the head stops (a landing, the end of a sprint), and it stretched to twice its length.
-		// No segment is left longer than MaxStretch of its rest length, measured from the root.
-		[loop] for (i = 2; i < n; ++i)
-		{
-			const float maxLength = HairStrandsSim::MaxStretch * distance(lerp(targetStart[i - 1], targetEnd[i - 1], f), lerp(targetStart[i], targetEnd[i], f));
-			const float3 segment = position[i] - position[i - 1];
-			const float segmentLength = length(segment);
-			if (segmentLength > maxLength)
-				position[i] = position[i - 1] + segment * (maxLength / segmentLength);
+		// A sampled body or card can be thinner than a segment. Limit the entire chain
+		// before querying the field: carrying a parent's push-out into the next query
+		// can move the child to the wrong side of a shield. Leave room to slide around
+		// the surface and let the next step relax residual contact strain.
+		const bool field = collideBody || collideCards;
+		if (field) {
+			[loop] for (i = 2; i < n; ++i)
+			{
+				const float reach = fieldStretch * distance(lerp(targetStart[i - 1], targetEnd[i - 1], f), lerp(targetStart[i], targetEnd[i], f));
+				position[i] = HairStrandsSkin::LimitEdge(position[i], position[i - 1], reach, 0);
+			}
 		}
 
-		// Collision, then TressFX's clamp of the move since the last step (its formula, and only on
-		// the movable points: rewriting the pinned points' history would skew the next step's VSP).
+		// With analytic colliders each child can use the corrected parent immediately.
 		[loop] for (i = 2; i < n; ++i)
 		{
 			const float3 target = lerp(targetStart[i], targetEnd[i], f);
+			const float restLength = distance(lerp(targetStart[i - 1], targetEnd[i - 1], f), target);
+			const float reach = HairStrandsSkin::MaxStretch * restLength;
+			const float3 predicted = field ? position[i] : HairStrandsSkin::LimitEdge(position[i], position[i - 1], reach, 0);
+			position[i] = predicted;
 			bool collided = false;
 			if (collide)
-				collided = HairStrandsSim::Collide(position[i], previous[i], target);
+				collided = HairStrandsSim::Collide(position[i], previous[i], target, position[i - 1], field ? 0.0 : restLength);
 			bool contact = false;
 			float3 contactNormal = 0;
 			float3 surfaceMove = 0;
@@ -535,19 +571,18 @@ namespace HairStrandsSim
 				// Each contact already resolved the step's move, without any positional push-out.
 				previous[i] = position[i] - contactDelta;
 			}
-		}
-
-		// The head field, as TressFX's signed distance field collision.
-		if (collideHead) {
-			HairStrandsSkin::HeadFrame head = HairStrandsSim::StepHeadFrame(f);
-			head.origin += snapMove * (1.0 - f);
-			[loop] for (i = 2; i < n; ++i)
-			{
-				const float3 pushed = HairStrandsSkin::CollideHead(position[i], HairStrandsSkin::HeadDepth(lerp(targetStart[i], targetEnd[i], f), head), head);
+			if (collideHead) {
+				const float3 pushed = HairStrandsSkin::CollideHead(position[i], HairStrandsSkin::HeadDepth(target, head), head);
 				if (any(pushed != position[i])) {
 					position[i] = pushed;
 					previous[i] = pushed;
 				}
+			}
+			if (!field) {
+				// Keep the contact velocity: positional strain relief must not kick the next step.
+				const float3 resolved = HairStrandsSkin::LimitEdge(position[i], position[i - 1], reach, position[i] - predicted);
+				previous[i] += resolved - position[i];
+				position[i] = resolved;
 			}
 		}
 

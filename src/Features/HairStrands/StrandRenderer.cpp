@@ -11,6 +11,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Wind.h"
 
 namespace Strands
 {
@@ -52,9 +53,9 @@ namespace Strands
 		constexpr float kHeadFieldMaxMedianRatio = 2.0f;
 		// Body collision (BodySdf.h): how far off the body a point is kept, at scale 1. A point whose
 		// target lies closer is kept as close as its target, but no closer than the least.
-		constexpr float kBodyMinClearance = 0.15f;
+		constexpr float kBodyMinClearance = 0.14f;
 		constexpr float kBodyMaxClearance = 0.35f;
-		constexpr float kReachStretch = 1.2f;  // the field reaches as far as the hair stretched this much (StrandSim's MaxStretch)
+		constexpr float kReachStretch = 1.2f;  // conservative field padding for displaced hair
 		constexpr float kReachMargin = 2.0f;   // and these units more
 
 		const wchar_t* kLightingShaderPath = L"Data\\Shaders\\HairStrands\\StrandLighting.hlsl";
@@ -942,15 +943,16 @@ namespace Strands
 		// that each strand mixes its own wind from. Weather wind is level, so the turn from TressFX's
 		// X axis to it is a turn about Z.
 		windCorners = {};
-		if (auto* sky = globals::game::sky; sky && settings.physics && !Util::IsInterior()) {
+		if (settings.physics && !Util::IsInterior()) {
+			Wind::Update();
+			const auto& wind = Wind::Get();
 			const double swell = std::sin(static_cast<double>(simulationStep) * 0.01);
-			const float magnitude = std::clamp(sky->windSpeed, 0.0f, 1.0f) * kWindMagnitude * settings.windStrength * static_cast<float>(swell * swell + 0.5);
+			const float magnitude = wind.speed * kWindMagnitude * settings.windStrength * static_cast<float>(swell * swell + 0.5);
 			const float cone = DirectX::XMConvertToRadians(kWindConeAngle);
 			const float c = std::cos(cone), s = std::sin(cone);
 			// TressFX's corners: X turned about +Y, -Y, +Z and -Z.
 			const float3 corners[4] = { { c, 0.0f, -s }, { c, 0.0f, s }, { c, s, 0.0f }, { c, -s, 0.0f } };
-			const float heading = DirectX::XM_PIDIV2 - sky->windAngle;  // the wind blows along (sin angle, cos angle)
-			const float ch = std::cos(heading), sh = std::sin(heading);
+			const float ch = wind.direction.x, sh = wind.direction.y;
 			for (size_t k = 0; k < std::size(corners); ++k) {
 				const float3& v = corners[k];
 				windCorners[k] = { (v.x * ch - v.y * sh) * magnitude, (v.x * sh + v.y * ch) * magnitude, v.z * magnitude, 0.0f };
@@ -1123,6 +1125,7 @@ namespace Strands
 					logger::warn("[HairStrands] {}: not converted: {}", asset->key, error);
 					return nullptr;
 				}
+				data->BindGuides();
 				return data;
 			});
 			++running;
@@ -1762,6 +1765,10 @@ namespace Strands
 			cb.bodyTrust = body.trust;
 			for (int r = 0; r < 3; ++r)
 				cb.bodyRootMove[r] = body.rootMove[r];
+		} else if (simulate && bodyRequest.wanted) {
+			// A mesh was available but the field could not be built this frame.
+			const auto skeleton = FindBodySkeleton(a_skin->bones ? a_skin->bones[cb.headBone] : nullptr);
+			cb.colliderCount = GatherColliders(a_instance, skeleton, a_instance.previousAbsolute, cb.headBone, eye, true, cb.colliders);
 		}
 		// Then the cards the hair keeps, where its braids swing to this frame.
 		CardFieldView cards;
@@ -1796,7 +1803,8 @@ namespace Strands
 			ID3D11UnorderedAccessView* guideUAV = a_instance.guideState->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &guideUAV, nullptr);
 			context->CSSetShader(simProgram.get(), nullptr, 0);
-			context->Dispatch((cb.guideCount + 63) / 64, 1, 1);
+			// One guide per thread. Keep the group small for the 32-point scratch arrays.
+			context->Dispatch((cb.guideCount + 31) / 32, 1, 1);
 			globals::profiler->EndPass();
 		}
 		// The guide state moves from the UAV slot to t3: unbind it as a UAV first.
@@ -1806,7 +1814,8 @@ namespace Strands
 		ID3D11ShaderResourceView* guideSRV = simulate ? a_instance.guideState->srv.get() : nullptr;
 		context->CSSetShaderResources(3, 1, &guideSRV);
 		context->CSSetShader(skinProgram.get(), nullptr, 0);
-		context->Dispatch((cb.pointCount + 63) / 64, 1, 1);
+		const uint32_t skinThreads = simulate ? a_instance.activeStrands : cb.pointCount;
+		context->Dispatch((skinThreads + 63) / 64, 1, 1);
 		globals::profiler->EndPass();
 
 		context->CSSetUnorderedAccessViews(0, kUAVs, oldUAVs, nullptr);

@@ -19,7 +19,7 @@ namespace Strands
 		uint32_t bones01;  // skin-instance bone indices 0 and 1 (16 bits each)
 		uint32_t bones23;
 		uint32_t weights;  // four unorm8 weights
-		float t;           // arclength fraction, 0 at the root
+		uint32_t binding;  // replaces the file's float t at upload, see CardsToStrands::BindStrand
 	};
 	static_assert(sizeof(RestPoint) == 48);
 
@@ -86,6 +86,7 @@ namespace Strands
 		std::string sourceFile;  // the .skhair file it was loaded from; empty if converted here
 
 		uint32_t StrandCount() const { return static_cast<uint32_t>(strands.size()); }
+		void BindGuides();
 	};
 
 	/**

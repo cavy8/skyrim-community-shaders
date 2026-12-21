@@ -15,7 +15,7 @@ namespace HairStrands
 		uint Bones01;  // skin-instance bone indices, 16 bits each
 		uint Bones23;
 		uint Weights;  // four unorm8 weights
-		float T;       // arclength fraction, 0 at the root
+		uint Binding;  // own arc fraction (unorm16) | fractional guide index (5.11) << 16
 	};
 
 	// A vertex of the cards kept as cards (braids, ties, the hair gathered into them).

@@ -851,7 +851,7 @@ namespace CardsToStrands
 
 		/**
 		 * @brief The next frame, a_deltaTime seconds long; a_windSpeed (0 to 1, the weather's) blows
-		 * along (sin a_windAngle, cos a_windAngle).
+		 * along (cos a_windAngle, sin a_windAngle).
 		 */
 		SimFrame Advance(float a_deltaTime, float a_windSpeed = 0.0f, float a_windAngle = 0.0f);
 		void Reset() { *this = {}; }
@@ -860,6 +860,10 @@ namespace CardsToStrands
 		float accumulator = 0.0f;
 		uint64_t step = 0;
 	};
+
+	/** Bind up to kMaxPointsPerStrand points by rest distance. Low 16 bits: own arc fraction
+	 * (unorm16). High 16 bits: fractional guide index (5.11). Shared by the GPU upload and preview. */
+	void BindStrand(const Vec3* a_points, const Vec3* a_guide, uint32_t a_count, uint32_t* o_binding);
 
 	/**
 	 * A CPU port of the game's guide strand simulation (features/Hair Strands/Shaders/HairStrands/

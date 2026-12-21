@@ -173,7 +173,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	float3 normal = HairStrandsVS::Perpendicular(tangent, lerp(s1.Normal, s2.Normal, f));
 	const float3 binormal = cross(tangent, normal);
 
-	const float t = lerp(r1.T, r2.T, f);
+	const float t = lerp(float(r1.Binding & 0xffff), float(r2.Binding & 0xffff), f) / 65535.0;
 	const float s = t * info.Length;  // distance from the root
 
 	// Procedural style, identical this frame and last so it adds no false motion.

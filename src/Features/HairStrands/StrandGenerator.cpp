@@ -113,7 +113,6 @@ namespace Strands
 			point.normal = ToFloat3(a_point.normal);
 			point.u = a_point.uv.x;
 			point.v = a_point.uv.y;
-			point.t = a_point.t;
 			point.bones01 = a_point.bones[0] | (static_cast<uint32_t>(a_point.bones[1]) << 16);
 			point.bones23 = a_point.bones[2] | (static_cast<uint32_t>(a_point.bones[3]) << 16);
 			point.weights = PackWeights(a_point.weights);
@@ -133,6 +132,26 @@ namespace Strands
 			vertex.bones23 = a_vertex.bones[2] | (static_cast<uint32_t>(a_vertex.bones[3]) << 16);
 			vertex.weights = PackWeights(a_vertex.weights);
 			return vertex;
+		}
+	}
+
+	void StrandAssetData::BindGuides()
+	{
+		// The last word of an on-disk point is the old float t. Recompute it and the guide
+		// sample after all styling, for both converted and loaded hair, on the worker.
+		constexpr auto kMax = CardsToStrands::Limits::kMaxPointsPerStrand;
+		std::array<CardsToStrands::Vec3, kMax> own, guide;
+		std::array<uint32_t, kMax> binding{};
+		for (uint32_t s = 0; s < StrandCount(); ++s) {
+			const uint32_t g = strands[s].guide;
+			const auto base = s * pointsPerStrand;
+			for (uint32_t i = 0; i < pointsPerStrand; ++i) {
+				own[i] = ToVec3(points[base + i].position);
+				guide[i] = ToVec3(points[g * pointsPerStrand + i].position);
+			}
+			CardsToStrands::BindStrand(own.data(), s == g ? own.data() : guide.data(), pointsPerStrand, binding.data());
+			for (uint32_t i = 0; i < pointsPerStrand; ++i)
+				points[base + i].binding = binding[i];
 		}
 	}
 

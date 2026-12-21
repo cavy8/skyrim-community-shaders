@@ -4884,8 +4884,7 @@ namespace CardsToStrands
 			const float cone = 40.0f * 3.14159265f / 180.0f;
 			const float c = std::cos(cone), s = std::sin(cone);
 			const Vec3 corners[4] = { { c, 0.0f, -s }, { c, 0.0f, s }, { c, s, 0.0f }, { c, -s, 0.0f } };
-			const float heading = 3.14159265f * 0.5f - a_windAngle;
-			const float ch = std::cos(heading), sh = std::sin(heading);
+			const float ch = std::cos(a_windAngle), sh = std::sin(a_windAngle);
 			for (size_t k = 0; k < 4; ++k) {
 				const Vec3& v = corners[k];
 				frame.wind[k] = Vec3(v.x * ch - v.y * sh, v.x * sh + v.y * ch, v.z) * magnitude;
@@ -4899,7 +4898,7 @@ namespace CardsToStrands
 		namespace StrandSim
 		{
 			// StrandSim.cs.hlsl's constants.
-			constexpr float kMaxStretch = 1.2f;          // longest a segment may end a step, of its rest length
+			constexpr float kMaxStretch = 1.015f;        // relative to rest, unless blocked by contact
 			constexpr float kShortStrandLength = 10.0f;  // a shorter strand has the global range of one this long, and VSP by its length over it
 			constexpr float kFullGravityLength = 20.0f;  // longer locks take the full gravity load
 			constexpr float kMinColliderDepth = 0.5f;    // HairStrandsSkin::MinColliderDepth
@@ -5006,6 +5005,41 @@ namespace CardsToStrands
 				return a_head.fromSkin.Apply(a_shape.centre + direction * allowed);
 			}
 
+			// See HairStrandsSkin::LimitEdge. A contact takes priority when the plane is out of reach.
+			Vec3 LimitEdge(const Vec3& a_p, const Vec3& a_parent, float a_radius, const Vec3& a_correction = {})
+			{
+				const Vec3 d = a_p - a_parent;
+				if (d.LengthSquared() <= a_radius * a_radius)
+					return a_p;
+				Vec3 limited = d * (a_radius / std::max(d.Length(), 1e-7f));
+				if (a_correction.LengthSquared() > 1e-12f) {
+					const Vec3 normal = a_correction / a_correction.Length();
+					const float depth = normal.Dot(d);
+					if (depth >= a_radius)
+						return a_parent + normal * depth;
+					if (normal.Dot(limited) < depth) {
+						const Vec3 tangent = d - normal * depth;
+						limited = normal * depth + tangent * (std::sqrt(std::max(a_radius * a_radius - depth * depth, 0.0f)) / std::max(tangent.Length(), 1e-7f));
+					}
+				}
+				return a_parent + limited;
+			}
+
+			// See HairStrandsSkin::FollowEdge. Never amplify motion beyond both input offsets.
+			Vec3 FollowEdge(const Vec3& a_p, const Vec3& a_parent, const Vec3& a_target, const Vec3& a_parentTarget, float a_reach)
+			{
+				const Vec3 limited = LimitEdge(a_p, a_parent, a_reach);
+				if ((limited - a_target).LengthSquared() <= std::max((a_p - a_target).LengthSquared(), (a_parent - a_parentTarget).LengthSquared()))
+					return limited;
+				const Vec3 rest = a_target - a_parentTarget;
+				const Vec3 change = a_p - a_parent - rest;
+				const float a = change.LengthSquared();
+				const float b = change.Dot(rest);
+				const float c = rest.LengthSquared() - a_reach * a_reach;
+				const float f = std::clamp((std::sqrt(std::max(b * b - a * c, 0.0f)) - b) / std::max(a, 1e-12f), 0.0f, 1.0f);
+				return a_parent + rest + change * f;
+			}
+
 			/** TressFX ApplyDistanceConstraint; the first two points are immovable. */
 			void ApplyDistanceConstraint(Vec3& io_a, Vec3& io_b, uint32_t a_indexA, float a_target)
 			{
@@ -5083,7 +5117,9 @@ namespace CardsToStrands
 		const float h = SimClock::kStepTime;
 		const float decay = std::exp(-a_motion.damping * h * 60.0f);
 		// TressFX: 1.0 for stiffness makes things unstable sometimes.
-		const float localStiffness = 0.5f * std::min(a_motion.localStiffness, 0.95f);
+		const float resolution = std::min(static_cast<float>(n - 1) / 19.0f, 1.0f);
+		const float localStiffness = 0.5f * std::min(a_motion.localStiffness, 0.95f) * resolution * resolution * resolution;
+		const float support = a_motion.localIterations ? std::min(a_motion.localStiffness * 2.0f, 1.0f) : 0.0f;
 		const std::array<Vec3, 4> wind = { a_frame.wind[0] * a_motion.windResponse, a_frame.wind[1] * a_motion.windResponse,
 			a_frame.wind[2] * a_motion.windResponse, a_frame.wind[3] * a_motion.windResponse };
 
@@ -5129,7 +5165,8 @@ namespace CardsToStrands
 			const float length = lengths[g];
 			// Stronger gravity for long locks; scalp strands keep a lighter load, ramping over 4-20 units.
 			const float gravityScale = std::lerp(0.25f, 1.0f, std::clamp((length - 4.0f) / (kFullGravityLength - 4.0f), 0.0f, 1.0f));
-			const Vec3 gravity = Vec3(0.0f, 0.0f, -a_motion.gravity) * (gravityScale * h * h);
+			const float load = a_motion.gravity * gravityScale * h * h;
+			const float recovery = load * support / std::max({ 0.5f * (r[n - 1] - r[0]).Length(), 0.2f * length, 4.0f });
 			const float lengthScale = std::clamp(length / kShortStrandLength, 0.0f, 1.0f);
 			const float globalCount = a_motion.globalRange * static_cast<float>(n) / std::max(lengthScale, 1e-4f);
 			// TressFX mixes its four wind vectors per strand, so neighbouring strands blow apart.
@@ -5143,10 +5180,15 @@ namespace CardsToStrands
 					t[i] = Vec3::Lerp(targetStart[i], targetEnd[i], f);
 
 				// IntegrationAndGlobalShapeConstraints.
+				const Affine pose = Lerp(a_headPrevious, a_head, f);
+				const Vec3 up(0.0f, 0.0f, 1.0f);
+				const Vec3 headUp = SafeNormalize(pose.ApplyLinear(up), up);
+				const float upright = std::max(headUp.z, 0.0f);
+				const Vec3 gravity = (headUp * (support * upright) - up) * load;
 				for (uint32_t i = 0; i < n; ++i) {
 					Vec3 next = t[i];
 					if (i >= 2) {
-						next = pos[i] + (pos[i] - prev[i]) * decay + gravity;
+						next = pos[i] + (pos[i] - prev[i]) * decay + gravity + (t[i] - pos[i]) * (recovery * upright);
 						if (a_motion.globalStiffness > 0.0f && static_cast<float>(i) < globalCount)
 							next += (t[i] - next) * a_motion.globalStiffness;
 					}
@@ -5182,11 +5224,11 @@ namespace CardsToStrands
 					}
 				}
 
-				// Wind across each segment at its rest length, from the third point to the one before the tip.
+				// Per-mass cross-flow acceleration on each incoming edge, including the tip.
 				if (haveWind) {
-					for (uint32_t i = 2; i + 1 < n; ++i) {
-						const Vec3 segment = SafeNormalize(pos[i] - pos[i + 1], Vec3{}) * (t[i + 1] - t[i]).Length();
-						pos[i] -= segment.Cross(guideWind).Cross(segment) * (h * h);
+					for (uint32_t i = n - 1; i >= 2; --i) {
+						const Vec3 segment = SafeNormalize(pos[i] - pos[i - 1], Vec3{});
+						pos[i] += (guideWind - segment * segment.Dot(guideWind)) * (h * h);
 					}
 				}
 
@@ -5198,36 +5240,24 @@ namespace CardsToStrands
 						ApplyDistanceConstraint(pos[i], pos[i + 1], i, (t[i + 1] - t[i]).Length());
 				}
 
-				// No segment longer than kMaxStretch of its rest length, from the root.
-				for (uint32_t i = 2; i < n; ++i) {
-					const float maxLength = kMaxStretch * (t[i] - t[i - 1]).Length();
-					const Vec3 segment = pos[i] - pos[i - 1];
-					const float segmentLength = segment.Length();
-					if (segmentLength > maxLength)
-						pos[i] = pos[i - 1] + segment * (maxLength / segmentLength);
-				}
-
-				// TressFX's clamp of the move since the last step, on the movable points.
+				HeadFrame head(pose);
+				head.origin += snapMove * (1.0f - f);
+				for (int row = 0; row < 3; ++row)
+					head.fromSkin.rows[row][3] = head.origin[row];
 				const float clamp = a_motion.clampPositionDelta;
 				for (uint32_t i = 2; i < n; ++i) {
+					const float reach = kMaxStretch * (t[i] - t[i - 1]).Length();
+					pos[i] = LimitEdge(pos[i], pos[i - 1], reach);
 					Vec3 delta = pos[i] - prev[i];
 					const float speedSquared = delta.LengthSquared();
 					if (speedSquared > clamp * clamp) {
 						delta *= clamp * clamp / speedSquared;
 						prev[i] = pos[i] - delta;
 					}
-				}
-
-				// The head field, on the head's pose at the step.
-				if (collideHead) {
-					HeadFrame head(Lerp(a_headPrevious, a_head, f));
-					head.origin += snapMove * (1.0f - f);
-					for (int row = 0; row < 3; ++row)
-						head.fromSkin.rows[row][3] = head.origin[row];
-					for (uint32_t i = 2; i < n; ++i) {
+					if (collideHead) {
 						const Vec3 pushed = CollideHead(*a_headShape, head, pos[i], HeadDepth(*a_headShape, head, t[i]));
 						if (!(pushed == pos[i]))
-							pos[i] = prev[i] = pushed;
+							pos[i] = prev[i] = LimitEdge(pushed, pos[i - 1], reach, pushed - pos[i]);
 					}
 				}
 
@@ -5263,6 +5293,28 @@ namespace CardsToStrands
 			o_points[i] = target[base + i] + offset[base + i];
 	}
 
+	void BindStrand(const Vec3* a_points, const Vec3* a_guide, uint32_t a_count, uint32_t* o_binding)
+	{
+		static_assert(Limits::kMaxPointsPerStrand <= 32);
+		if (a_count < 2 || a_count > Limits::kMaxPointsPerStrand)
+			return;
+		std::array<float, Limits::kMaxPointsPerStrand> arc{}, guide{};
+		for (uint32_t i = 1; i < a_count; ++i) {
+			arc[i] = arc[i - 1] + (a_points[i] - a_points[i - 1]).Length();
+			guide[i] = guide[i - 1] + (a_guide[i] - a_guide[i - 1]).Length();
+		}
+		uint32_t j = 0;
+		for (uint32_t i = 0; i < a_count; ++i) {
+			while (j + 2 < a_count && guide[j + 1] <= arc[i])
+				++j;
+			const float span = guide[j + 1] - guide[j];
+			const float w = span > 0 ? std::clamp((arc[i] - guide[j]) / span, 0.0f, 1.0f) : 1.0f;
+			const float at = a_points == a_guide ? static_cast<float>(i) : static_cast<float>(j) + w;
+			const float t = arc[a_count - 1] > 0 ? arc[i] / arc[a_count - 1] : 0.0f;
+			o_binding[i] = (static_cast<uint32_t>(at * 2048.0f + 0.5f) << 16) | static_cast<uint32_t>(t * 65535.0f + 0.5f);
+		}
+	}
+
 	void StrandSimulator::Follow(const Vec3* a_rest, uint32_t a_guide, const Affine& a_head, const StrandMotion& a_motion, const HeadShape* a_headShape, Vec3* o_points) const
 	{
 		using namespace StrandSim;
@@ -5272,18 +5324,14 @@ namespace CardsToStrands
 				o_points[i] = a_head.Apply(a_rest[i]);
 			return;
 		}
-		// Each point's arclength fraction (StrandPoint::t) and the strand's length.
-		std::array<float, kMaxPoints> along{};
-		for (uint32_t i = 1; i < n; ++i)
-			along[i] = along[i - 1] + (a_rest[i] - a_rest[i - 1]).Length();
-		const float length = along[n - 1];
-		const float guideLength = std::max(lengths[a_guide], 1e-4f);
 		const size_t base = static_cast<size_t>(a_guide) * pointsPerStrand;
 		const Vec3* guideRest = rest.data() + base;
+		std::array<uint32_t, kMaxPoints> binding{};
+		BindStrand(a_rest, guideRest, n, binding.data());
 		const bool collideHead = a_headShape && a_headShape->surface;
 		const HeadFrame head(a_head);
 		for (uint32_t i = 0; i < n; ++i) {
-			const float t = length > 0.0f ? along[i] / length : 0.0f;
+			const float t = static_cast<float>(binding[i] & 0xffff) / 65535.0f;
 			const Vec3 own = a_head.Apply(a_rest[i]);
 			// Followers pin their own two root points too. A longer follower's second point
 			// otherwise samples a movable point on a shorter guide and bends at the scalp.
@@ -5291,7 +5339,7 @@ namespace CardsToStrands
 				o_points[i] = own;
 				continue;
 			}
-			const float at = std::clamp(t * length / guideLength, 0.0f, 1.0f) * static_cast<float>(n - 1);
+			const float at = static_cast<float>(binding[i] >> 16) / 2048.0f;
 			const uint32_t j = std::min(static_cast<uint32_t>(at), n - 2);
 			const float w = at - static_cast<float>(j);
 			Vec3 followed = own + Vec3::Lerp(offset[base + j], offset[base + j + 1], w);
@@ -5302,8 +5350,12 @@ namespace CardsToStrands
 				const float separation = a_motion.tipSeparation * t * static_cast<float>(n - 1) / static_cast<float>(n);
 				followed += (own - guideTarget) * separation;
 			}
-			if (collideHead)
-				followed = CollideHead(*a_headShape, head, followed, HeadDepth(*a_headShape, head, own));
+			const float reach = kMaxStretch * a_head.ApplyLinear(a_rest[i] - a_rest[i - 1]).Length();
+			followed = FollowEdge(followed, o_points[i - 1], own, a_head.Apply(a_rest[i - 1]), reach);
+			if (collideHead) {
+				const Vec3 pushed = CollideHead(*a_headShape, head, followed, HeadDepth(*a_headShape, head, own));
+				followed = LimitEdge(pushed, o_points[i - 1], reach, pushed - followed);
+			}
 			o_points[i] = followed;
 		}
 	}
