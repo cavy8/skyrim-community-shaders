@@ -383,6 +383,9 @@ public:
 	 */
 	static Feature* FindFeatureByShortName(const std::string& shortName);
 
+	/** @brief Unlike FindFeatureByShortName, also finds features that are not loaded. */
+	static Feature* FindAnyFeatureByShortName(const std::string& shortName);
+
 	/**
 	 * @brief Gets sorted short names of all loaded features that appear in the menu.
 	 *

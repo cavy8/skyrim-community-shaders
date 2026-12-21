@@ -2561,6 +2561,9 @@ uint32_t HiZOcclusion::RecheckSegment(const RE::NiPoint3& a, const RE::NiPoint3&
 	if (swept) {
 		ExtendRect(basis, b, radius, uMin, vMin, uMax, vMax);
 	}
+	if (!std::isfinite(uMin + vMin + uMax + vMax)) {
+		return kSegmentUndecided;
+	}
 
 	const float bandU = swept ? GuardBandUV(basis.guardScaleX, kGuardAngle) : 0.0f;
 	const float bandV = swept ? GuardBandUV(basis.guardScaleY, kGuardAngle) : 0.0f;
@@ -2886,7 +2889,7 @@ void HiZOcclusion::MarkActorTiles(std::vector<uint8_t>& a_marks) const
 			uMin = vMin = std::numeric_limits<float>::max();
 			uMax = vMax = std::numeric_limits<float>::lowest();
 			ExtendRect(basis, center, actor.w, uMin, vMin, uMax, vMax);
-			if (uMax < 0.0f || vMax < 0.0f || uMin > 1.0f || vMin > 1.0f) {
+			if (!std::isfinite(uMin + vMin + uMax + vMax) || uMax < 0.0f || vMax < 0.0f || uMin > 1.0f || vMin > 1.0f) {
 				continue;
 			}
 		}

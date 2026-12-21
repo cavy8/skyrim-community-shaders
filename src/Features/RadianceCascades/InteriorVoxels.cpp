@@ -291,22 +291,30 @@ void InteriorVoxels::ForgetLights()
 bool InteriorVoxels::Update(RE::TESObjectCELL* a_cell)
 {
 	warm = false;
-	if (built && builtCell == a_cell) {
-		CheckPendingTextures();
-		WatchDoors(a_cell);
-		return true;
-	}
-	built = false;
-	builtCell = a_cell;
-	// the engine sends TESCellFullyLoadedEvent as it sets this, once every reference's 3D is in
-	const auto* loaded = a_cell ? a_cell->GetRuntimeData().loadedData : nullptr;
-	if (!loaded || !loaded->refsFullyLoaded) {
+	try {
+		if (built && builtCell == a_cell) {
+			CheckPendingTextures();
+			WatchDoors(a_cell);
+			return true;
+		}
+		built = false;
+		builtCell = a_cell;
+		// the engine sends TESCellFullyLoadedEvent as it sets this, once every reference's 3D is in
+		const auto* loaded = a_cell ? a_cell->GetRuntimeData().loadedData : nullptr;
+		if (!loaded || !loaded->refsFullyLoaded) {
+			return false;
+		}
+		if (!EnsureCellBuffers()) {
+			return false;
+		}
+		Build(a_cell);
+	} catch (const std::exception& e) {
+		logger::warn("[RadianceCascades] Interior voxel grid could not be built ({}); the interior layer stays off for this cell.", e.what());
+		ReleaseCellBuffers();
+		cellBuffersFailed = true;
+		built = false;
 		return false;
 	}
-	if (!EnsureCellBuffers()) {
-		return false;
-	}
-	Build(a_cell);
 	built = true;
 	warm = true;
 	return true;

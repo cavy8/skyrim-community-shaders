@@ -713,7 +713,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					else
 		float snowSkyVisibility = 1.0;
 #					endif
-		SnowCover::ApplyGrassSnowPBR(material, normal, input.WorldPosition.xyz, input.TexCoord.xy, viewPosition.xyz, snowSkyVisibility, TexBaseSampler);
+		SnowCover::ApplyGrassSnowPBR(material, normal, vertexNormal, input.WorldPosition.xyz, input.TexCoord.xy, viewPosition.xyz, snowSkyVisibility, TexBaseSampler);
 	}
 #				endif
 	const float grassNdotV = clamp(abs(dot(normal, viewDirection)), EPSILON_DOT_CLAMP, 1.0f);
@@ -1124,7 +1124,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					else
 		float snowSkyVisibility = 1.0;
 #					endif
-		SnowCover::ApplyGrassSnow(albedo, normal, input.WorldPosition.xyz, input.TexCoord.xy, viewPosition.xyz, snowSkyVisibility, complex, TexBaseSampler);
+		SnowCover::ApplyGrassSnow(albedo, normal, vertexNormal, input.WorldPosition.xyz, input.TexCoord.xy, viewPosition.xyz, snowSkyVisibility, complex, TexBaseSampler);
 	}
 #				endif
 

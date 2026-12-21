@@ -3,7 +3,45 @@
 #include "Common/Math.hlsli"
 #include "ParticleSim/Common.hlsli"
 
+#if defined(MOUNTAIN_CLOUD)
+StructuredBuffer<ParticleSim::CloudSprite> Clouds : register(t0);
+#else
 StructuredBuffer<ParticleSim::Particle> Particles : register(t0);
+StructuredBuffer<ParticleSim::SmokeOccluder> SmokeOccluders : register(t1);
+#endif
+
+/** Fades a smoke puff out as the camera nears or enters it, so smoke never veils the whole view. */
+float SmokeNearFade(float radius, float range)
+{
+	return smoothstep(radius * 0.4, radius * 1.6, range);
+}
+
+/** Share of a glowing particle's light that crosses the smoke billboards in front of it. Mirrors the billboard cloud vertex and pixel paths. */
+float SmokeTransmittance(float3 center)
+{
+	float transmittance = 1.0;
+#if !defined(MOUNTAIN_CLOUD)
+	uint count = min((uint)(ParticleSim::FireflyParams.z + 0.5), ParticleSim::MaxSmokeOccluders);
+	float reach = length(center);
+	float3 ray = center / max(reach, 1e-3);
+	[loop] for (uint i = 0; i < count; i++)
+	{
+		ParticleSim::SmokeOccluder puff = SmokeOccluders[i];
+		float3 offset = puff.Position - FrameBuffer::CameraPosAdjust.xyz;
+		float along = dot(offset, ray);
+		if (along <= 0.0)
+			continue;
+		float range = length(offset);
+		float miss = length(offset - ray * along) * range / (along * puff.Radius);
+		if (miss >= 1.0)
+			continue;
+		float inFront = saturate((reach - range * range / along) / puff.Radius + 0.5);
+		float window = 1.0 - smoothstep(0.4, 1.0, miss);
+		transmittance *= 1.0 - saturate(puff.Opacity * SmokeNearFade(puff.Radius, range) * window * inFront * ParticleSim::SmokeSheetAlpha);
+	}
+#endif
+	return transmittance;
+}
 
 struct VS_OUTPUT
 {
@@ -18,6 +56,7 @@ struct VS_OUTPUT
 	float ViewDepth : TEXCOORD4;
 	float2 SphereCoord : TEXCOORD5;
 	nointerpolation float3 Normal : NORMAL0;
+	nointerpolation float4 Volume : TEXCOORD6;
 };
 
 float4 GetFogParam(float3 positionWS)
@@ -44,9 +83,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	bool insect = winged || dragonfly;
 	bool bird = (particle.Type & ParticleSim::FlagBird) != 0;
 	bool bat = (particle.Type & ParticleSim::FlagBat) != 0;
-	bool fish = (particle.Type & ParticleSim::FlagFish) != 0;
 	bool ember = (particle.Type & ParticleSim::FlagEmber) != 0;
-	bool ripple = (particle.Type & ParticleSim::FlagRipple) != 0;
 	bool resting = (particle.Type & ParticleSim::FlagResting) != 0;
 	bool floating = (particle.Type & ParticleSim::FlagFloating) != 0;
 
@@ -87,14 +124,6 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	if (bird) {
 		halfLength = particle.Size * 0.6;
 		halfWidth = particle.Size;
-	}
-	if (fish) {
-		halfLength = particle.Size;
-		halfWidth = particle.Size * 0.4;
-	}
-	if (ripple) {
-		halfLength = particle.Size + particle.Growth * particle.Age;
-		halfWidth = halfLength;
 	}
 	if (winged) {
 		uint species = ParticleSim::WingSpecies(particle.Type, seed);
@@ -179,21 +208,6 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 		float flapping = (particle.Extra.w > 0.0 && !bat) ? smoothstep(0.6, 0.9, sin(particle.Age * 0.45 + seed * 17.0)) : 1.0;
 		puff = float2(lerp(1.0, lerp(0.55, 1.0, beat), flapping), 0.0);
 	}
-	if (fish && !highlight) {
-		float speed = length(particle.Velocity);
-		lengthAxis = speed > 1e-3 ? particle.Velocity / speed : float3(1.0, 0.0, 0.0);
-		float3 side = cross(normalize(center), lengthAxis);
-		float sideLength = length(side);
-		widthAxis = sideLength > 1e-3 ? side / sideLength : float3(0.0, 0.0, 1.0);
-		normal = normalize(cross(lengthAxis, widthAxis));
-		puff = float2(sin(particle.Age * 28.0 + particle.Growth), widthAxis.z >= 0.0 ? 1.0 : -1.0);
-	}
-	if (ripple && !highlight) {
-		lengthAxis = float3(1.0, 0.0, 0.0);
-		widthAxis = float3(0.0, 1.0, 0.0);
-		normal = up;
-		puff = 0.0;
-	}
 	float3 positionWS = center + lengthAxis * corner.x * halfLength + widthAxis * corner.y * halfWidth;
 
 	float fade = (1.0 - smoothstep(particle.Lifetime - 1.5, particle.Lifetime, particle.Age)) * ((pollen || gnat || insect) ? smoothstep(0.0, 1.0, particle.Age) : 1.0);
@@ -202,12 +216,6 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	if (bird) {
 		fade = smoothstep(0.0, 3.0, particle.Age) * (1.0 - smoothstep(particle.Lifetime - 3.0, particle.Lifetime, particle.Age));
 		farFade = bat ? 1.0 - smoothstep(2500.0, 4000.0, distance) : 1.0 - smoothstep(9000.0, 12000.0, distance);
-	}
-	if (fish)
-		fade = 1.0;
-	if (ripple) {
-		float life = saturate(particle.Age / max(particle.Lifetime, 1e-3));
-		fade = smoothstep(0.0, 0.15, particle.Age) * (1.0 - life) * (1.0 - life);
 	}
 
 	output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
@@ -223,18 +231,101 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 			float heat = exp(-particle.Age * particle.Extra.y);
 			float3 blackbody = heat > 0.5 ? lerp(float3(1.0, 0.38, 0.07), float3(1.0, 0.7, 0.34), heat * 2.0 - 1.0) : lerp(float3(0.9, 0.1, 0.01), float3(1.0, 0.38, 0.07), heat * 2.0);
 			float burnOut = 1.0 - smoothstep(particle.Lifetime - 0.3, particle.Lifetime, particle.Age);
-			output.Color = float4(particle.Color.x * blackbody * heat * fireflyFlash, smoothstep(0.0, 0.1, particle.Age) * burnOut * footprint * (1.0 - smoothstep(2500.0, 4000.0, distance)));
+			output.Color = float4(particle.Color.x * blackbody * heat * fireflyFlash * ParticleSim::FireflyParams.y, smoothstep(0.0, 0.1, particle.Age) * burnOut * footprint * (1.0 - smoothstep(2500.0, 4000.0, distance)));
 		}
+		output.Color.rgb *= SmokeTransmittance(center);
 	}
 	output.WorldPosition = positionWS;
 	output.Type = particle.Type;
 	output.Seed = seed;
-	output.Softness = (firefly && !highlight) ? 2.0 : (bird ? 40.0 : (ripple ? 0.05 : 0.4));
+	output.Softness = (firefly && !highlight) ? 2.0 : (bird ? 40.0 : 0.4);
 	output.Normal = normal;
 	output.FogParam = GetFogParam(positionWS);
 	return output;
 }
 
+#if defined(MOUNTAIN_CLOUD)
+VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+{
+	VS_OUTPUT output = (VS_OUTPUT)0;
+	output.Position = float4(2.0, 2.0, 2.0, 1.0);
+	uint plane = instanceID % 3u;
+	ParticleSim::CloudSprite cloud = Clouds[instanceID / 3u];
+	bool billboard = cloud.Kind == ParticleSim::CloudKindBillboard;
+	if ((cloud.Kind == ParticleSim::CloudKindMist || billboard) && plane != 0u)
+		return output;
+
+	float2 corner = float2(vertexID & 1u, vertexID >> 1u) * 2.0 - 1.0;
+	if (cloud.Kind == ParticleSim::CloudKindMist) {
+		float3 base = cloud.Position - FrameBuffer::CameraPosAdjust.xyz;
+		float3 sphereCenter = base + float3(0.0, 0.0, cloud.HalfHeight);
+		float sphereRadius = length(float2(cloud.HalfWidth, cloud.HalfHeight));
+		float sphereDistance = length(sphereCenter);
+		float3 positionWS;
+		if (sphereDistance < sphereRadius * 1.05) {
+			float4 farPoint = mul(FrameBuffer::CameraViewProjInverse, float4(corner, 0.5, 1.0));
+			positionWS = farPoint.xyz / farPoint.w;
+			output.Position = float4(corner, 0.5, 1.0);
+		} else {
+			float3 toCenter = sphereCenter / sphereDistance;
+			float3 right = cross(float3(0.0, 0.0, 1.0), toCenter);
+			right = dot(right, right) > 1e-6 ? normalize(right) : float3(1.0, 0.0, 0.0);
+			float3 screenUp = cross(toCenter, right);
+			float spread = sphereRadius * sphereDistance * rsqrt(sphereDistance * sphereDistance - sphereRadius * sphereRadius);
+			positionWS = sphereCenter + (right * corner.x + screenUp * corner.y) * spread;
+			output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
+		}
+		output.ViewDepth = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0)).w;
+		output.WorldPosition = positionWS;
+		output.Volume = float4(base, cloud.HalfWidth);
+		output.Softness = cloud.HalfHeight * 2.0;
+		output.Color = float4(1.0, 1.0, 1.0, cloud.Opacity);
+		output.Type = ParticleSim::TypeRiverMist;
+		output.Seed = cloud.Seed;
+		return output;
+	}
+	float3 center = cloud.Position - FrameBuffer::CameraPosAdjust.xyz;
+	float3 viewDirection = center * rsqrt(max(dot(center, center), 1e-4));
+	float3 along = float3(cloud.Along, 0.0);
+	float3 across = float3(-cloud.Along.y, cloud.Along.x, 0.0);
+	float3 up = float3(0.0, 0.0, 1.0);
+
+	float3 axisU = plane == 1u ? across : along;
+	float3 axisV = plane == 2u ? across : up;
+	float3 normal = plane == 0u ? across : (plane == 1u ? along : up);
+	float2 extent = float2(plane == 1u ? cloud.HalfDepth : cloud.HalfWidth, plane == 2u ? cloud.HalfDepth : cloud.HalfHeight);
+	float facing = dot(viewDirection, normal);
+	float weight = saturate(facing * facing * 1.5);
+	if (billboard) {
+		float3 right = cross(up, viewDirection);
+		right = dot(right, right) > 1e-6 ? normalize(right) : along;
+		float3 screenUp = cross(viewDirection, right);
+		axisU = right * cloud.Along.x + screenUp * cloud.Along.y;
+		axisV = screenUp * cloud.Along.x - right * cloud.Along.y;
+		weight = 1.0;
+	}
+
+	float nearFade = billboard ? SmokeNearFade(cloud.HalfHeight, length(center)) : smoothstep(cloud.HalfHeight * 0.15, cloud.HalfHeight * 0.6, length(center));
+	if (cloud.Opacity * nearFade * weight <= 0.002)
+		return output;
+	float3 positionWS = center + axisU * corner.x * extent.x + axisV * corner.y * extent.y;
+	output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
+	output.ViewDepth = output.Position.w;
+
+	float drift = ParticleSim::Time * ParticleSim::CloudDrift * (cloud.Seed > 0.5 ? 1.0 : -1.0);
+	float uWidth = cloud.UWidth * extent.x / cloud.HalfWidth;
+	output.TexCoord = float2(cloud.UStart + (float)plane * 0.37 + drift + (corner.x * 0.5 + 0.5) * uWidth, cloud.BandTop + (0.5 - corner.y * 0.5) * cloud.BandHeight);
+	output.SphereCoord = corner;
+	output.Color = float4(cloud.Shade.xxx, cloud.Opacity * nearFade * weight);
+	output.WorldPosition = positionWS;
+	output.Type = ParticleSim::TypeCloud;
+	output.Seed = cloud.Seed;
+	output.Softness = cloud.Softness;
+	output.Normal = -normalize(center);
+	output.FogParam = GetFogParam(positionWS);
+	return output;
+}
+#else
 VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 {
 	VS_OUTPUT output = (VS_OUTPUT)0;
@@ -243,6 +334,13 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	ParticleSim::Particle particle = Particles[instanceID];
 	if (particle.Lifetime <= 0.0)
 		return output;
+	// Clods, leaves and wings are near-opaque: under order-independent blending whatever lies behind them would bleed through, so they draw sorted-over after the composite.
+	if (ParticleSim::FrameFlags & (ParticleSim::FrameFlagWBOIT | ParticleSim::FrameFlagSolidPass)) {
+		bool solid = (particle.Type & 0xFFu) == ParticleSim::TypeClod ||
+		             ((particle.Type & 0xFFu) == ParticleSim::TypeLeaf && !(particle.Type & (ParticleSim::FlagFirefly | ParticleSim::FlagPollen | ParticleSim::FlagMote | ParticleSim::FlagEmber | ParticleSim::FlagFluff)));
+		if (solid != ((ParticleSim::FrameFlags & ParticleSim::FrameFlagSolidPass) != 0))
+			return output;
+	}
 
 	uint type = particle.Type & 0xFFu;
 	if (type == ParticleSim::TypeLeaf)
@@ -313,3 +411,4 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	return output;
 }
+#endif

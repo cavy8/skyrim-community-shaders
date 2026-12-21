@@ -3,6 +3,7 @@
 #include "Feature.h"
 #include "FeatureIssues.h"
 #include "Presets/CommunityShadersCompat.h"
+#include "Presets/PostProcessingPresets.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "Util.h"
 #include "Utils/FileSystem.h"
@@ -355,6 +356,8 @@ std::unique_ptr<BaselineManager::BaselineFile> BaselineManager::LoadFile(const s
 
 	baselineFile->values = SanitizeJsonData(*fileJson);
 	Util::Settings::EraseMetadataKeys(baselineFile->values);
+	if (baselineFile->featureName == PostProcessingPresets::kFeatureShortName && PostProcessingPresets::MigrateLegacyLut(baselineFile->values))
+		logger::info("Baseline {}: removed LUT effect read as the Color Grading finishing LUT", baselineFile->filePath);
 	return baselineFile;
 }
 
@@ -605,8 +608,9 @@ void BaselineManager::PruneUnknownKeys(BaselineFile& file, const json& featureJs
 	if (!featureJson.is_object() || featureJson.empty())
 		return;
 	std::vector<std::string> pruned;
-	const auto* feature = Feature::FindFeatureByShortName(file.featureName);
-	Util::Settings::PruneUnknownSettingKeys(file.values, featureJson, "", pruned, feature ? feature->GetSettingMapEntrySchemas() : json());
+	// Baselines apply before features load.
+	const auto* feature = Feature::FindAnyFeatureByShortName(file.featureName);
+	Util::Settings::PruneUnknownSettingKeys(file.values, featureJson, "", pruned, feature ? feature->GetSettingMapEntrySchemas() : nullptr);
 	if (pruned.empty())
 		return;
 	std::string keys;

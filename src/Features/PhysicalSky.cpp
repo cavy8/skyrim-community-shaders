@@ -1941,6 +1941,8 @@ void PhysicalSky::UpdateShaders()
 		atmosphereLutCache.Invalidate();
 	}
 	shaders.Publish();
+	if (shaders.Pending())
+		atmosphereLutCache.Invalidate();
 	if (!baseShadersQueued) {
 		CompileShaders();
 		baseShadersQueued = true;

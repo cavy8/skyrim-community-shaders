@@ -78,7 +78,7 @@ public:
 		float valleyMistDensity = 0.0f;  // runtime, from ValleyMistSettings
 		float3 volumetricFogNoiseVelocity = { 0.0f, 0.0f, 0.0f };
 		float valleyMistThickness = 0.0f;
-		uint useVanillaFogSettings = 1;
+		uint useVanillaFogSettings = 0;
 		float vanillaFogMaxOpacity = 1.0f;
 		float vanillaFogDensity = 0.0f;
 		float vanillaFogNear = 0.0f;
@@ -126,7 +126,7 @@ public:
 
 	struct ValleyMistSettings
 	{
-		bool enabled = true;
+		bool enabled = false;
 		float amount = 1.0f;
 		float thickness = 1200.0f;
 		float afterRain = 1.0f;

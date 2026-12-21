@@ -999,6 +999,13 @@ PS_OUTPUT main(PS_INPUT input)
 		const float3 matchedFire = displayedLuminance > 1e-6 ? displayedFire * (Color::RGBToLuminance(baseColor.xyz) / displayedLuminance) : baseColor.xyz;
 		baseColor.xyz = lerp(baseColor.xyz, matchedFire, fireColorPreservation);
 	}
+#	if defined(ADDBLEND)
+	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::PlacedFire)
+	{
+		const float fireLuminance = Color::RGBToLuminance(baseColor.xyz);
+		baseColor.xyz = max(lerp(fireLuminance.xxx, baseColor.xyz, SharedData::fireColorSettings.Saturation), 0.0) * SharedData::fireColorSettings.Tint.xyz * SharedData::fireColorSettings.Brightness;
+	}
+#	endif
 
 #	if !defined(MOTIONVECTORS_NORMALS)
 	if (alpha * fogMul.w - AlphaTestRefRS < 0) {

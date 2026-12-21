@@ -503,7 +503,7 @@ void ExponentialHeightFog::UpdateValleyMist()
 
 bool ExponentialHeightFog::IsSuppressed() const
 {
-	return globals::state->isMapMenuOpen && !mapFog.enabled;
+	return globals::state->isMapMenuOpen && (!mapFog.enabled || globals::state->IsFlatWorldMapOpen());
 }
 
 bool ExponentialHeightFog::FollowsVanillaFog() const
@@ -1107,7 +1107,7 @@ ID3D11ComputeShader* ExponentialHeightFog::GetMapGradeCS()
 void ExponentialHeightFog::GradeMapWeather(RE::RENDER_TARGET a_target)
 {
 	auto* state = globals::state;
-	if (!loaded || !settings.enabled || !mapFog.enabled || !state || !state->isMapMenuOpen || !mapGradeCB || lastMapGradeFrame == state->frameCount)
+	if (!loaded || !settings.enabled || !mapFog.enabled || !state || !state->isMapMenuOpen || state->IsFlatWorldMapOpen() || !mapGradeCB || lastMapGradeFrame == state->frameCount)
 		return;
 
 	auto map = mapFog;

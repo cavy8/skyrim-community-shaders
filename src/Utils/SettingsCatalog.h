@@ -55,7 +55,7 @@ namespace Util::Settings
 	 * @param known Canonical settings blob, as written by the feature's SaveSettings.
 	 * @param prefix Dotted path of incoming within the whole blob.
 	 * @param unknownKeys Receives the erased paths; a type mismatch is marked as such.
-	 * @param mapEntries Entry type of each map setting, by path (Feature::GetSettingMapEntrySchemas).
+	 * @param mapEntries Entry schema of each map setting, by path (Feature::GetSettingMapEntrySchemas).
 	 */
 	void PruneUnknownSettingKeys(nlohmann::json& incoming, const nlohmann::json& known,
 		const std::string& prefix, std::vector<std::string>& unknownKeys, const nlohmann::json& mapEntries = nullptr);

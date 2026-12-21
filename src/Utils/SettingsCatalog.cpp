@@ -205,29 +205,30 @@ namespace Util::Settings
 	{
 		if (!incoming.is_object())
 			return;
-		// A map's keys are data, so every entry is checked against its declared entry type instead of by name.
-		const auto entryType = mapEntries.is_object() ? mapEntries.find(prefix) : mapEntries.end();
-		const bool keyedByData = entryType != mapEntries.end();
 		for (auto it = incoming.begin(); it != incoming.end();) {
 			if (IsMetadataKey(it.key())) {
 				++it;
 				continue;
 			}
 			const auto path = JoinSettingPath(prefix, it.key());
-			const auto found = known.find(it.key());
-			const nlohmann::json* match = found != known.end() ? &*found : nullptr;
-			if (keyedByData)
-				match = &*entryType;
-			if (!match) {
+			const auto found = known.is_object() ? known.find(it.key()) : known.end();
+			if (!known.is_object() || found == known.end()) {
 				unknownKeys.push_back(path);
 				it = incoming.erase(it);
-			} else if (!IsCompatibleSettingValue(*match, it.value())) {
+			} else if (!IsCompatibleSettingValue(*found, it.value())) {
 				unknownKeys.push_back(path + " (wrong type)");
 				it = incoming.erase(it);
 			} else {
 				// A null known value accepts any shape, so there is nothing to prune its children against.
-				if (it.value().is_object() && !match->is_null() && !SceneBlend::IsValid(it.value()))
-					PruneUnknownSettingKeys(it.value(), *match, path, unknownKeys, mapEntries);
+				if (it.value().is_object() && !found->is_null() && !SceneBlend::IsValid(it.value())) {
+					// A map's keys are data, so each entry is checked against the map's declared entry schema.
+					const auto entrySchema = mapEntries.find(path);
+					nlohmann::json entries;
+					if (entrySchema != mapEntries.end())
+						for (const auto& entry : it.value().items())
+							entries[entry.key()] = *entrySchema;
+					PruneUnknownSettingKeys(it.value(), entrySchema != mapEntries.end() ? entries : *found, path, unknownKeys, mapEntries);
+				}
 				++it;
 			}
 		}

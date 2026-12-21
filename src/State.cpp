@@ -553,6 +553,36 @@ void State::Reset()
 {
 	globals::profiler->EndFrame();
 
+	if (static bool deviceLossLogged = false; !deviceLossLogged && globals::d3d::device) {
+		if (const HRESULT reason = globals::d3d::device->GetDeviceRemovedReason(); FAILED(reason)) {
+			deviceLossLogged = true;
+			const char* name = "unknown";
+			switch (reason) {
+			case DXGI_ERROR_DEVICE_HUNG:
+				name = "DEVICE_HUNG";
+				break;
+			case DXGI_ERROR_DEVICE_RESET:
+				name = "DEVICE_RESET";
+				break;
+			case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+				name = "DRIVER_INTERNAL_ERROR";
+				break;
+			case DXGI_ERROR_INVALID_CALL:
+				name = "INVALID_CALL";
+				break;
+			case DXGI_ERROR_DEVICE_REMOVED:
+				name = "DEVICE_REMOVED";
+				break;
+			case E_OUTOFMEMORY:
+				name = "OUT_OF_MEMORY";
+				break;
+			default:
+				break;
+			}
+			logger::critical("[D3D11] The graphics device was lost: 0x{:08X} ({})", static_cast<uint32_t>(reason), name);
+		}
+	}
+
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
 	if (auto ui = globals::game::ui) {

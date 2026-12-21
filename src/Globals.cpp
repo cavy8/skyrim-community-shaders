@@ -62,6 +62,7 @@
 #include "Features/TerrainShadows.h"
 #include "Features/TreeWind.h"
 #include "Features/TerrainVariation.h"
+#include "Features/TreeInstancing.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
 #include "Features/VanillaFresnel.h"
@@ -99,6 +100,7 @@ namespace globals
 		GrassCollision grassCollision{};
 		GrassLighting grassLighting{};
 		GrassOptimizations grassOptimizations{};
+		TreeInstancing treeInstancing{};
 		IBL ibl{};
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};

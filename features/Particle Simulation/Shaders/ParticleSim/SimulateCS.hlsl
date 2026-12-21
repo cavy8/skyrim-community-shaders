@@ -103,15 +103,6 @@ void SimulateBat(inout ParticleSim::Particle particle, uint index)
 	particle.Position = next;
 }
 
-void SimulateFish(inout ParticleSim::Particle particle)
-{
-	float deltaTime = ParticleSim::DeltaTime;
-	particle.Velocity.z -= ParticleSim::Gravity * deltaTime;
-	particle.Position += particle.Velocity * deltaTime;
-	if (particle.Velocity.z < 0.0 && particle.Position.z < particle.Extra.z - 4.0)
-		particle.Lifetime = 0.0;
-}
-
 void SimulateEmber(inout ParticleSim::Particle particle, uint index, float3 force)
 {
 	float deltaTime = ParticleSim::DeltaTime;
@@ -252,12 +243,6 @@ void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force
 		SimulateBird(particle, index);
 		return;
 	}
-	if (particle.Type & ParticleSim::FlagFish) {
-		SimulateFish(particle);
-		return;
-	}
-	if (particle.Type & ParticleSim::FlagRipple)
-		return;
 	if (particle.Age >= ParticleSim::LeafMaxAge()) {
 		particle.Lifetime = 0.0;
 		return;

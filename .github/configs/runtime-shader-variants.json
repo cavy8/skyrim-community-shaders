@@ -3,6 +3,28 @@
         "SnowDeformation/SnowDeformationDecalDS.hlsl": "SD_LAYOUT, SD_FIELDS and SD_WORLD are generated from each decal vertex shader's output signature at runtime"
     },
     "variants": {
+        "ParticleSim/ParticleVS.hlsl": [
+            { "profile": "vs_5_0", "entry": "main", "defines": [] },
+            { "profile": "vs_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD"] }
+        ],
+        "ParticleSim/ParticlePS.hlsl": [
+            { "profile": "ps_5_0", "entry": "main", "defines": [] },
+            { "profile": "ps_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD"] },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS"]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "MOUNTAIN_CLOUD"]
+            }
+        ],
+        "ParticleSim/WBOITComposite.hlsl": [
+            { "profile": "vs_5_0", "entry": "VSMain", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PSMain", "defines": [] }
+        ],
         "InteriorSun/PhysicalOpenings.hlsl": [
             { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
             { "profile": "cs_5_0", "entry": "FindRims", "defines": [] },

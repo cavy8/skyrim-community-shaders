@@ -22,6 +22,7 @@
         "SnowCover",
         "SnowDeformation",
         "SoftBody",
+        "TreeInstancing",
         "VanillaFresnel",
         "WaterCustomization",
         "WaterEffects"
@@ -122,9 +123,6 @@
         "LinearLighting": [
             "useWithEffects11",
             "waterGamma"
-        ],
-        "PostProcessing": [
-            "LUT/settings/LutBlend"
         ],
         "RainRefraction": [
             "RefractionBlur",

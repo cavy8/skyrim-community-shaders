@@ -434,7 +434,10 @@ namespace SharedData
 	struct FireColorSettings
 	{
 		float ColorPreservation;
-		float3 pad0;
+		float Brightness;
+		float Saturation;
+		float pad0;
+		float4 Tint;
 	};
 
 	struct ViewAtmosphereSettings

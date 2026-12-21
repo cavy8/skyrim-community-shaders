@@ -81,6 +81,7 @@ float2 GetParallaxCoords(float distance, float2 coords, float mipLevel, float3 v
 #if defined(LANDSCAPE)
 		// Every step blends with the same weights, so their normalization and log2 terms are hoisted out of the march.
 		TerrainHeightBlend heightBlendSetup = PrepareTerrainHeightBlend(blendFactor, w1, w2, params);
+		SampleTerrainMeanHeights(heightBlendSetup, coords, params, w1, w2);
 #endif
 
 		[loop] while (numSteps > 0)
@@ -255,7 +256,8 @@ float GetParallaxSoftShadowMultiplier(float2 coords, float mipLevel, float3 L, f
 				sh.w = AdjustDisplacementNormalized(tex.SampleLevel(texSampler, coords + rayDir * multipliers.w, mipLevel)[channel], params);
 		}
 #	endif
-		return 1.0 - saturate(dot(max(0, sh - sh0), ParallaxShadowTapWeights(quality, farFade)));
+		// Tap i lies rayDir * m_i away, where the ray toward the light has climbed L.z * m_i (1.0 = 0.1 * HeightScale in UV).
+		return 1.0 - saturate(dot(max(0, sh - sh0 - max(L.z, 0) * multipliers), ParallaxShadowTapWeights(quality, farFade)));
 	}
 	return 1.0;
 }

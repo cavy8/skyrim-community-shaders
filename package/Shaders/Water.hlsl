@@ -1016,7 +1016,7 @@ float4 TraceWaterReflection(float3 positionWS, float3 directionWS, float2 pixel)
 	const float2 uv0 = FrameBuffer::ViewToUV(origin);
 	const float2 uv1 = FrameBuffer::ViewToUV(end);
 	const float2 delta = uv1 - uv0;
-	const float2 toEdge = (delta > 0.0 ? 1.0 - uv0 : -uv0) / (abs(delta) > 1e-6 ? delta : 1e-6);
+	const float2 toEdge = (delta > 0.0 ? 1.0 - uv0 : uv0) / max(abs(delta), 1e-6);
 	const float extent = saturate(min(toEdge.x, toEdge.y));
 	const float invZ0 = 1.0 / origin.z;
 	const float invZ1 = 1.0 / end.z;

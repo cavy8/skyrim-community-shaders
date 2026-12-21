@@ -103,7 +103,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				globals::state->flatWorldMapLoaded = GetModuleHandleW(L"FlatMapMarkersSSE.dll") != nullptr;
 				if (globals::state->flatWorldMapLoaded)
-					logger::info("FlatMapMarkersSSE detected, Effects11, Post Processing and Linear Lighting are disabled on the world map");
+					logger::info("FlatMapMarkersSSE detected, world map effects are disabled while the paper map is open");
 
 				auto shaderCache = globals::shaderCache;
 
@@ -214,7 +214,8 @@ bool Load()
 		L"Data/SKSE/Plugins/skyrim-runtime-extender/reversed_z.dll",
 		L"Data/SKSE/Plugins/NativeMeshLightFlickerFix.dll",
 		L"Data/SKSE/Plugins/DripSim.dll",
-		L"Data/SKSE/Plugins/DripSimRain.dll"
+		L"Data/SKSE/Plugins/DripSimRain.dll",
+		L"Data/SKSE/Plugins/FasterLighting.dll"
 	};
 
 	for (const auto dll : incompatibleDLLs) {

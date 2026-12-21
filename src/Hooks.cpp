@@ -30,6 +30,7 @@
 #include "Features/LightLimitFix.h"
 #include "Features/NeuralRendering.h"
 #include "Features/NightEye.h"
+#include "Features/ParticleSim.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/RainRefraction.h"
@@ -41,6 +42,7 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/TreeInstancing.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/WindFeature.h"
@@ -305,11 +307,14 @@ namespace EffectExtensions
 			ExternalEmittance::UpdatePermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
 			constexpr auto placedEffect = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedEffect);
-			globals::state->permutationData.ExtraShaderDescriptor &= ~placedEffect;
+			constexpr auto placedFire = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedFire);
+			globals::state->permutationData.ExtraShaderDescriptor &= ~(placedEffect | placedFire);
 			const auto* reference = pass->geometry->GetUserData();
 			const auto* base = reference ? reference->GetBaseObject() : nullptr;
 			if (base && (base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Static)))
 				globals::state->permutationData.ExtraShaderDescriptor |= placedEffect;
+			if (base && globals::features::particleSim.IsGradedFire(base->GetFormID()))
+				globals::state->permutationData.ExtraShaderDescriptor |= placedFire;
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
 		}
@@ -366,6 +371,21 @@ namespace GrassExtensions
 			LegacyGraphicsCompatibility::BindLegacyGrassPerGeometryToPixelShader();
 
 			auto state = globals::state;
+
+			// A grass pixel shader from a pre-1.7.99 Shaders.bsa lacks the full PerGeometry group, so bind the vertex shader's group instead.
+			if (state->customPixelShader && !LegacyGraphicsCompatibility::IsLegacyVersion()) {
+				const auto level = RE::BSGraphics::ConstantGroupLevel::PerGeometry;
+				REX::W32::D3D11_BUFFER_DESC desc{};
+
+				if (auto* pixelBuffer = globals::game::shadowState->GetPSConstantGroup(level).buffer)
+					pixelBuffer->GetDesc(&desc);
+
+				if (desc.byteWidth < 0x160) {
+					auto* buffer = reinterpret_cast<ID3D11Buffer*>(globals::game::shadowState->GetVSConstantGroup(level).buffer);
+					globals::d3d::context->PSSetConstantBuffers(static_cast<UINT>(level), 1, &buffer);
+				}
+			}
+
 			const auto* shaderProperty = static_cast<RE::BSShaderProperty*>(pass->geometry->GetGeometryRuntimeData().shaderProperty.get());
 			// TruePBR marks converted grass properties with kMenuScreen.
 			state->SetGrassFlags(shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting),
@@ -751,6 +771,9 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 
 void Hooks::BSGraphics_SetDirtyStates::thunk(bool isCompute)
 {
+	// Tree Instancing holds a captured tree pass's commit back; the pass commits when it is replayed
+	if (!isCompute && globals::features::treeInstancing.IsHoldingStateCommit())
+		return;
 	func(isCompute);
 	globals::state->Draw(isCompute);
 	if (!isCompute)
@@ -1488,8 +1511,8 @@ namespace Hooks
 			void* a6,
 			void* a7)
 		{
-			auto* enableIBLF = reinterpret_cast<float*>(REL::RelocationID(513510, 391362).address());
-			*enableIBLF = 0.0f;
+			auto* enableIBLF = reinterpret_cast<bool*>(REL::RelocationID(513510, 391362).address());
+			*enableIBLF = false;
 
 			func(a1, a2, a3, a4, a5, a6, a7);
 		}

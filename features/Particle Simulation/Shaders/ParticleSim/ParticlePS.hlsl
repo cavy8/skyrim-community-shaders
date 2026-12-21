@@ -13,6 +13,7 @@ Texture2D<float> SceneDepth : register(t0);
 Texture2D<SCENE_DEPTH_FORMAT> SceneDepth : register(t0);
 #endif
 Texture2D<float4> ShadowMaskTexture : register(t1);
+Texture2D<float> FrontDepth : register(t4);
 
 #define SampColorSampler LinearSampler
 
@@ -50,9 +51,10 @@ float3 GetSunlight(float3 positionWS)
 	return directional;
 }
 
-float3 GetSkyAmbient(float3 positionWS, float3 normal)
+/** Sky light on an up-facing surface, or with volume set the mean over all directions, which is what a scattering medium receives. */
+float3 GetSkyAmbient(float3 positionWS, float3 normal, bool volume = false)
 {
-	float3 ambient = ShadowSampling::GetRawAmbientLighting();
+	float3 ambient = volume ? Color::Ambient(max(0, SharedData::GetAmbient(float3(0.0, 0.0, 0.0)))) : ShadowSampling::GetRawAmbientLighting();
 	float visibility = 1.0;
 #if defined(SKYLIGHTING)
 	if (!SharedData::InInterior) {
@@ -63,7 +65,7 @@ float3 GetSkyAmbient(float3 positionWS, float3 normal)
 	float3 occluded = ColorManagement::SceneColor::ScaleByLinear(ambient, visibility);
 #if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL)
-		occluded = ImageBasedLighting::GetDiffuseIBLOccluded(ambient, ShadowSampling::ImageBasedLightingNormal, visibility, positionWS);
+		occluded = ImageBasedLighting::GetDiffuseIBLOccluded(ambient, volume ? float3(0.0, 0.0, 0.0) : ShadowSampling::ImageBasedLightingNormal, visibility, positionWS);
 #endif
 	return occluded;
 }
@@ -95,6 +97,7 @@ struct PS_INPUT
 	float ViewDepth : TEXCOORD4;
 	float2 SphereCoord : TEXCOORD5;
 	nointerpolation float3 Normal : NORMAL0;
+	nointerpolation float4 Volume : TEXCOORD6;
 };
 
 float3 GetPointLighting(float3 positionWS, float2 screenPosition)
@@ -127,9 +130,13 @@ float3 GetPointLighting(float3 positionWS, float2 screenPosition)
 	return lighting;
 }
 
+static float3 Additive = 0.0;
+static float OITDepth = 0.0;
+
 float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float coverage)
 {
 	float3 positionWS = input.WorldPosition;
+	OITDepth = input.ViewDepth;
 	float fogFactor = 0.0;
 	float3 fogColor = 0.0;
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFog) {
@@ -166,6 +173,10 @@ float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float
 	alpha *= 1.0 - heightFogFactor;
 	coverage *= 1.0 - heightFogFactor;
 
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
+		Additive = PreExposure::Encode(max(highlight * coverage * saturate(input.Color.a * 2.0), 0.0));
+		return float4(PreExposure::Encode(max(color * alpha, 0.0)), alpha);
+	}
 	return float4(PreExposure::Encode(max(color * alpha + highlight * coverage * saturate(input.Color.a * 2.0), 0.0)), alpha);
 }
 
@@ -350,8 +361,6 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	bool dragonfly = (input.Type & ParticleSim::FlagDragonfly) != 0;
 	bool bird = (input.Type & ParticleSim::FlagBird) != 0;
 	bool bat = (input.Type & ParticleSim::FlagBat) != 0;
-	bool fish = (input.Type & ParticleSim::FlagFish) != 0;
-	bool ripple = (input.Type & ParticleSim::FlagRipple) != 0;
 	bool sliver = needle && !fluff;
 	bool seedPuff = fluff && (input.Type & ParticleSim::FlagPollen) == 0;
 	float2 uv = input.TexCoord;
@@ -366,15 +375,7 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	float insectDark = 0.0;
 	float wingFilm = 0.0;
 	float3 insectColor = 1.0;
-	if (ripple) {
-		float radius = length(uv);
-		float width = max(0.045, aaWidth);
-		float3 rings = (radius - float3(0.92, 0.64, 0.38)) / (width * float3(1.0, 1.3, 1.6));
-		float outer = exp(-rings.x * rings.x);
-		float middle = exp(-rings.y * rings.y) * 0.55;
-		float inner = exp(-rings.z * rings.z) * 0.25;
-		coverage = (outer + middle + inner) * 0.4;
-	} else if (bat) {
+	if (bat) {
 		float span = abs(uv.y) / max(input.SphereCoord.x, 0.3);
 		float halfChord = 0.34 * sqrt(saturate(1.0 - span * span));
 		float centreLine = 0.05 - 0.15 * span;
@@ -382,15 +383,6 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 		float wing = span < 1.0 ? min(halfChord - (uv.x - centreLine), halfChord - scallop - (centreLine - uv.x)) : -1.0;
 		float body = (1.0 - length(float2((uv.x - 0.02) / 0.32, uv.y / 0.09))) * 0.09;
 		coverage = saturate(max(wing, body) / aaWidth + 0.5);
-	} else if (fish) {
-		float tailT = saturate((-0.55 - uv.x) / 0.45);
-		float bend = input.SphereCoord.x * 0.25 * saturate((0.2 - uv.x) / 1.2);
-		float y = uv.y - bend;
-		float body = (1.0 - length(float2((uv.x - 0.1) / 0.68, y / 0.9))) * 0.3;
-		float tail = (uv.x < -0.5 && uv.x > -1.0) ? min(tailT * 0.85 + 0.12 - abs(y), abs(y) + 0.25 - tailT * 0.55) : -1.0;
-		coverage = saturate(max(body, tail) / aaWidth + 0.5);
-		float back = smoothstep(-0.35, 0.45, y * input.SphereCoord.y);
-		insectColor = lerp(1.0, float3(0.18, 0.2, 0.17), back);
 	} else if (bird) {
 		float span = abs(uv.y) / max(input.SphereCoord.x, 0.3);
 		float halfChord = 0.3 * sqrt(saturate(1.0 - span * span)) * (1.0 - 0.35 * span);
@@ -493,6 +485,8 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 			discard;
 		float peak = max(input.Color.r, max(input.Color.g, input.Color.b));
 		float3 tint = lerp(input.Color.rgb, peak * float3(1.0, 1.0, 0.82), saturate(fireflyCore) * 0.75 * (ember ? saturate(input.SphereCoord.y) : 1.0));
+		if (ember)
+			tint = max(lerp(Color::RGBToLuminance(tint).xxx, tint, SharedData::fireColorSettings.Saturation), 0.0) * SharedData::fireColorSettings.Tint.xyz;
 		return Finish(input, 0.0, tint, 0.0, glow);
 	}
 	coverage = saturate(coverage * softness);
@@ -545,7 +539,7 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 		diffuse = 0.65;
 		transmission *= 1.0 - insectDark;
 	}
-	if (bird || fish)
+	if (bird)
 		transmission = 0.0;
 	if (dragonfly) {
 		diffuse = 0.65;
@@ -559,12 +553,6 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	float sheen = pow(saturate(dot(reflect(viewDirection, normal), lightDirection)), 24.0) * 0.05;
 	float backGlow = pow(saturate(dot(viewDirection, lightDirection)), 6.0) * seedFibre * (1.0 - seedBody);
 	float3 highlight = directional * shadow * (sheen + wingGlint * 0.8 + backGlow);
-	if (fish)
-		highlight += directional * shadow * pow(saturate(dot(reflect(viewDirection, normal), lightDirection)), 24.0) * 0.15;
-	if (ripple) {
-		color = albedo * (ambient + directional * shadow * 0.25);
-		highlight = directional * shadow * pow(saturate(dot(reflect(viewDirection, float3(0.0, 0.0, 1.0)), lightDirection)), 32.0) * 0.4;
-	}
 	// Dust is seen by the sunlight it scatters toward the eye, so it all but vanishes outside the beams.
 	[branch] if (input.Type & ParticleSim::FlagMote)
 	{
@@ -577,7 +565,156 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	return Finish(input, color, highlight, alpha, coverage);
 }
 
-float4 main(PS_INPUT input) : SV_Target
+#if defined(MOUNTAIN_CLOUD)
+Texture2D<float4> CloudSheet : register(t2);
+Texture2D<float4> MistTile : register(t3);
+SamplerState CloudSampler : register(s1);
+SamplerState MistSampler : register(s2);
+
+/** Light scattered towards the eye by a cloud or mist fragment of the given opacity: mean sky light plus sunlight through a Henyey-Greenstein lobe. Sunlight from behind the cloud only crosses its thin parts, so the forward lobe lights the fringe and leaves the dense body to the sky light. The dense body also shadows itself, so it takes less of the sun from any side and less of the sky. */
+float3 CloudLighting(float3 positionWS, float3 viewDirection, float density)
+{
+	float3 ambient = GetSkyAmbient(positionWS, float3(0.0, 0.0, 1.0), true);
+	float3 directional = GetSunlight(positionWS) * ShadowSampling::GetWorldShadow(positionWS, FrameBuffer::CameraPosAdjust.xyz);
+
+#	if defined(EFFECTS11)
+	if (SharedData::enbSettings.EnableParticle) {
+		directional *= SharedData::enbSettings.ParticleLightingInfluence;
+		ambient *= SharedData::enbSettings.ParticleAmbientInfluence;
+	}
+#	endif
+
+#	if defined(EXP_HEIGHT_FOG)
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		directional *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS, FrameBuffer::CameraPosAdjust.xyz);
+#	endif
+
+	const float g = 0.45;
+	float towardLight = dot(viewDirection, SharedData::DirLightDirection.xyz);
+	float denominator = 1.0 + g * g - 2.0 * g * towardLight;
+	float phase = lerp(0.6, (1.0 - g * g) / (denominator * sqrt(denominator)), 0.4);
+	float body = saturate(density);
+	phase *= lerp(1.0, lerp(0.55, 0.0, saturate(towardLight)), body);
+	return ambient * lerp(1.0, 0.7, body) + directional * phase;
+}
+
+float4 MistFogParam(float3 positionWS)
+{
+	if (!(ParticleSim::FrameFlags & ParticleSim::FrameFlagFog))
+		return 0.0;
+	float distanceFactor = saturate(length(positionWS) * ParticleSim::FogParams.y - ParticleSim::FogParams.x);
+	float fogFactor = distanceFactor > 0.0 ? min(ParticleSim::FogParams.w, exp2(ParticleSim::FogParams.z * log2(distanceFactor))) : 0.0;
+	return float4(lerp(ColorManagement::SRGBToWorking(ParticleSim::FogNearColor.xyz), ColorManagement::SRGBToWorking(ParticleSim::FogFarColor.xyz), fogFactor), fogFactor);
+}
+
+/** Mist density in a patch volume: world-anchored noise, thickest just above the water with a ragged top, fading towards the patch rim. */
+float MistDensity(float3 positionWS, float3 base, float radius, float thickness, float lod)
+{
+	float2 uv = (positionWS.xy + FrameBuffer::CameraPosAdjust.xy) / 2400.0;
+	float height = saturate((positionWS.z - base.z) / thickness);
+	float coarse = MistTile.SampleLevel(MistSampler, uv + ParticleSim::Time * float2(0.0040, 0.0017), lod).a;
+	float fine = MistTile.SampleLevel(MistSampler, uv * 2.6 + ParticleSim::Time * float2(-0.0060, 0.0031) + height * 0.08, lod).a;
+	float wisps = saturate((coarse * 0.6 + fine * 0.4 - 0.14) / 0.32);
+	float top = 0.3 + 0.7 * wisps;
+	float profile = smoothstep(0.0, 0.06, height) * (1.0 - smoothstep(top * 0.2, top, height));
+	float rim = length(positionWS.xy - base.xy) / radius;
+	float radial = 1.0 - smoothstep(0.35, 1.0, rim + (0.5 - wisps) * 0.4);
+	return wisps * profile * radial;
+}
+
+/** Ray-marches one river mist patch: a vertical cylinder from the water surface (Volume.xyz, camera-relative) up by Softness, radius Volume.w. */
+float4 ShadeRiverMist(PS_INPUT input)
+{
+	float3 rayDirection = normalize(input.WorldPosition);
+	float3 base = input.Volume.xyz;
+	float radius = input.Volume.w;
+	float thickness = input.Softness;
+
+	float slabNear = 0.0;
+	float slabFar = 1e9;
+	if (abs(rayDirection.z) > 1e-5) {
+		float a = base.z / rayDirection.z;
+		float b = (base.z + thickness) / rayDirection.z;
+		slabNear = min(a, b);
+		slabFar = max(a, b);
+	} else if (base.z > 0.0 || base.z + thickness < 0.0) {
+		discard;
+	}
+
+	float planar = dot(rayDirection.xy, rayDirection.xy);
+	float along = dot(rayDirection.xy, base.xy);
+	float offset = dot(base.xy, base.xy) - radius * radius;
+	float rimNear = 0.0;
+	float rimFar = 1e9;
+	if (planar > 1e-8) {
+		float discriminant = along * along - planar * offset;
+		if (discriminant <= 0.0)
+			discard;
+		float root = sqrt(discriminant);
+		rimNear = (along - root) / planar;
+		rimFar = (along + root) / planar;
+	} else if (offset > 0.0) {
+		discard;
+	}
+
+	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
+	float sceneDistance = sceneDepth * length(input.WorldPosition) / max(input.ViewDepth, 1e-3);
+	float rayNear = max(max(slabNear, rimNear), 0.0);
+	float rayFar = min(min(slabFar, rimFar), sceneDistance);
+	if (rayFar <= rayNear)
+		discard;
+
+	const uint steps = 8;
+	float stepLength = (rayFar - rayNear) / steps;
+	float jitter = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
+	float opticalDepth = 0.0;
+	[loop] for (uint i = 0; i < steps; i++)
+	{
+		float t = rayNear + (i + jitter) * stepLength;
+		float lod = clamp(log2(max(t, 1.0) / 800.0), 0.0, 6.0);
+		opticalDepth += MistDensity(rayDirection * t, base, radius, thickness, lod) * stepLength;
+	}
+	float alpha = 1.0 - exp(-opticalDepth * 0.0025 * input.Color.a);
+	if (alpha <= 0.002)
+		discard;
+
+	PS_INPUT shaded = input;
+	shaded.WorldPosition = rayDirection * (rayNear + rayFar) * 0.5;
+	float4 clip = mul(FrameBuffer::CameraViewProj, float4(shaded.WorldPosition, 1.0));
+	shaded.Position.z = clip.z / max(clip.w, 1e-5);
+	shaded.ViewDepth = clip.w;
+	OITDepth = clip.w;
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass)
+		return float4(0.0, 0.0, 0.0, alpha);
+	shaded.FogParam = MistFogParam(shaded.WorldPosition);
+	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.84, 0.84, 0.84)));
+	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection, alpha), 0.0, alpha, alpha);
+}
+
+float4 ShadePixel(PS_INPUT input)
+{
+	if (input.Type == ParticleSim::TypeRiverMist)
+		return ShadeRiverMist(input);
+
+	float4 sheet = CloudSheet.Sample(CloudSampler, input.TexCoord);
+	float2 edge = abs(input.SphereCoord);
+	float window = (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
+	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
+	float softness = saturate((sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));
+	float proximity = smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
+	float coverage = saturate(sheet.a * window * softness * proximity);
+	float alpha = saturate(coverage * input.Color.a);
+	if (alpha <= 0.002)
+		discard;
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass)
+		return float4(0.0, 0.0, 0.0, alpha);
+
+	float3 positionWS = input.WorldPosition;
+	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(sheet.rgb)) * input.Color.rgb;
+	return Finish(input, albedo * CloudLighting(positionWS, normalize(positionWS), sheet.a * window), 0.0, alpha, coverage);
+}
+#else
+float4 ShadePixel(PS_INPUT input)
 {
 	float2 uvWidth = fwidth(input.TexCoord);
 	if ((input.Type & 0xFFu) == ParticleSim::TypeLeaf)
@@ -680,4 +817,42 @@ float4 main(PS_INPUT input) : SV_Target
 	}
 
 	return Finish(input, color, highlight, alpha, coverage);
+}
+#endif
+
+// Weighted blended OIT (McGuire and Bavoil 2013): z^-1.2, times (front / z)^4 behind the pixel's front cloud depth so a dense cloud covers what lies behind it; the clamp keeps the RGBA16F sums finite.
+float WBOITWeight(float viewDepth, float frontDepth)
+{
+	float behind = frontDepth > 0.0 ? viewDepth / frontDepth : 0.0;
+	float relative = behind > 1.0 ? pow(behind, -4.0) : 1.0;
+	return clamp(pow(16384.0 / max(viewDepth, 1.0), 1.2) * relative, 1e-3, 200.0);
+}
+
+struct PS_OUTPUT
+{
+	float4 Color : SV_Target0;
+	float4 Revealage : SV_Target1;
+};
+
+PS_OUTPUT main(PS_INPUT input)
+{
+	PS_OUTPUT output;
+	OITDepth = input.ViewDepth;
+	float4 color = ShadePixel(input);
+	// Front depth for the min blend: a faint fragment reports itself further back, so the front moves continuously as fog thickens.
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass) {
+		float dense = smoothstep(0.05, 0.35, color.a);
+		if (dense <= 0.0)
+			discard;
+		output.Color = OITDepth / dense;
+		output.Revealage = 0.0;
+		return output;
+	}
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
+		output.Color = color * WBOITWeight(OITDepth, FrontDepth.Load(int3(input.Position.xy, 0)));
+	} else {
+		output.Color = color;
+	}
+	output.Revealage = float4(Additive, color.a);
+	return output;
 }

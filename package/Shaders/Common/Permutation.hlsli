@@ -91,7 +91,8 @@ namespace Permutation
 		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
 		static const uint IsHair = (1u << 30);
 		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 27 high), set by
-		// NeuralRendering::SetupGeometryCategory.
+		// NeuralRendering::SetupGeometryCategory. Bit 27 is shared with PlacedFire: the group
+		// is read only in Lighting.hlsl, PlacedFire only in Effect.hlsl.
 		static const uint NeuralObjectGroupLow = (1u << 28);
 		static const uint NeuralObjectGroupHigh = (1u << 27);
 		static const uint SnowRooftop = (1 << 13);
@@ -108,6 +109,7 @@ namespace Permutation
 		static const uint IsStarField = (1 << 24);
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
+		static const uint PlacedFire = (1 << 27);  // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
 		static const uint SnowInactive = (1u << 29);
 	}
 
