@@ -15,7 +15,7 @@ RWStructuredBuffer<HairStrandsGrid::Cell> Grid : register(u0);
 
 	const float3 velocity = clamp(g.StepOffset - g.PreviousStepOffset, -8.0, 8.0);
 	const float3 offset = clamp(g.StepOffset, -128.0, 128.0);
-	[loop] for (uint corner = 0; corner < 8; ++corner)
+	[loop] for (uint corner = 0; corner < HairStrandsGrid::Corners; ++corner)
 	{
 		float3 delta;
 		float weight;

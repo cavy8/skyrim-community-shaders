@@ -871,7 +871,9 @@ With collision on and simple physics off, guides in the same hair share motion a
 compression. `GuideGrid` scatters the last fixed step's movable points into a 32 × 32 × 48
 grid around the previous head pose, with cells 1.5 game units apart. A single 1.875 MiB
 scratch buffer serves all actors. Each cell accumulates mass, position, offset from the
-animated target and change in offset using trilinear weights and integer atomics. The
+animated target and change in offset using integer atomics. Scatter and gather use
+the four barycentric weights of the tetrahedron containing the point. This halves
+the maximum number of atomic adds per point from 80 to 40. The
 simulation reads the finished grid at t9. It rebuilds the grid between fixed steps on
 slow frames, preserving the previous rendered pose across all the steps.
 

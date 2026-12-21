@@ -111,7 +111,7 @@ namespace HairStrandsSim
 
 		float mass = 0, own = 0;
 		float3 delta = 0, meanOffset = 0, meanVelocity = 0;
-		[loop] for (uint corner = 0; corner < 8; ++corner)
+		[loop] for (uint corner = 0; corner < HairStrandsGrid::Corners; ++corner)
 		{
 			float3 relative;
 			float weight;
