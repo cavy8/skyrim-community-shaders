@@ -850,6 +850,27 @@ to 32 control points.
 -   **Not simulated:** style `simulate` off, area-seeded (short) hair, or past the physics
     distance (the motion fades out over its last quarter). Such hair is plain skinning.
 
+### Guide interaction (`GuideGrid.cs.hlsl`)
+
+With collision on and simple physics off, guides in the same hair share motion and resist
+compression. `GuideGrid` scatters the last fixed step's movable points into a 32 × 32 × 48
+grid around the previous head pose, with cells 1.5 game units apart. A single 1.875 MiB
+scratch buffer serves all actors. Each cell accumulates mass, position, offset from the
+animated target and change in offset using trilinear weights and integer atomics. The
+simulation reads the finished grid at t9. It rebuilds the grid between fixed steps on
+slow frames, preserving the previous rendered pose across all the steps.
+
+Each point samples its neighbours' mean motion and distance from their shared centre.
+Removing the offsets gives the styled separation of the same points. When compressed,
+restore some of the missing separation towards the original arrangement. This lets
+crossed locks slide back to their own side. Pressure and velocity changes are bounded
+before length constraints and surface contact. The effect fades at the grid boundary.
+
+This approximates volume and friction. It includes nearby segments of the same guide,
+allows individual fibres to cross and does not couple separate hair assets. Simple physics,
+the standalone CPU preview and assets with over 4096 guides simulate independently.
+The same fallback applies while the shader compiles or if the grid cannot be allocated.
+
 ### Chains (hanging braids)
 
 A braid hanging free is kept as cards and skinned to a chain of joints
@@ -882,7 +903,7 @@ but strands do not push braids.
 Since `0-12-0` strands collide with the cards the hair keeps (braids, ties, buns, the hair gathered
 into them), including braids swinging on chains. TressFX has nothing to port here: no TressFX
 release (3.1.1, 4.0, 4.1) has hair-hair collision or any collision but capsules and its
-collision mesh's distance field. Strands do not collide with each other.
+collision mesh's distance field. The guide grid above handles interaction between locks.
 
 -   *The field.* `BuildCardCollisionMesh` turns the kept cards into the body field's collision
     vertices and triangles once per asset, every triangle with inside band 0 (a card is a sheet).
@@ -1137,7 +1158,7 @@ permutation bit.
     signature must match the strand PS input signature. Compile `CardLighting.hlsl` the same
     way (VS and PS, without `HAIR_STRANDS`), and `CardDepth.hlsl` as `ps_5_0`; its input is the
     first two outputs of the card VS. Compile `StrandSkin.cs.hlsl`,
-    `StrandSim.cs.hlsl` and `BodySdf.cs.hlsl` (entry points `SkinVertices`, `Splat` and
+    `StrandSim.cs.hlsl`, `GuideGrid.cs.hlsl` and `BodySdf.cs.hlsl` (entry points `SkinVertices`, `Splat` and
     `Finalize`) as `cs_5_0` with `-I package/Shaders -I "features/Hair Strands/Shaders"`.
     `triangle` is a reserved word too.
     fxc rejects partial writes to `Guides[]` fields inside a branch (`X4532`), so the sim
@@ -1147,6 +1168,11 @@ permutation bit.
     checks the compute shaders' syntax (`dxc -T cs_6_0 -HV 2018 -E main` with the same
     includes), and `-Fc` lists the `SkinCB` offsets to compare with `Strands::SkinCB`. It
     does not replace fxc.
+-   Test the compiled grid and solver from a Visual Studio developer shell with
+    `cl /std:c++20 /EHsc tools\hair_cards_to_strands\grid_check.cpp d3d11.lib` and
+    `grid_check.exe GuideGrid.cso StrandSim.cso`. It runs both kernels on D3D11 WARP
+    and checks equilibrium, compression, velocity exchange, isolated locks, camera
+    movement and previous-frame history across two steps.
 -   Solver: `python tools/hair_strands_sim_check.py` (a few minutes on 4 cores) runs a NumPy
     port of `StrandSim.cs.hlsl` and `StrandSkin.cs.hlsl` on the clock `BeginFrame` keeps, for
     every preset. Locks of 1.5 to 40 units hang from a head that stays still, falls off a

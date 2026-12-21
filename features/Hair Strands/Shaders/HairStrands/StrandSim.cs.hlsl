@@ -90,8 +90,9 @@
 //    point that went through one in a step goes back to where it began, on the side it came from.
 
 #include "HairStrands/CardField.hlsli"
-#include "HairStrands/Skinning.hlsli"
+#include "HairStrands/GuideGrid.hlsli"
 
+StructuredBuffer<HairStrandsGrid::Cell> Grid : register(t9);
 RWStructuredBuffer<HairStrands::GuidePoint> Guides : register(u0);
 
 // GeneratorLimits::kMaxPointsPerStrand.
@@ -99,6 +100,47 @@ RWStructuredBuffer<HairStrands::GuidePoint> Guides : register(u0);
 
 namespace HairStrandsSim
 {
+	// Transfer a small share of relative motion, and resist compression of
+	// a lock against its neighbours. Rest separation comes from the same
+	// samples with their offsets removed. Dense styled curls need no inflation.
+	float3 Interaction(float3 position, float3 offset, float3 previousOffset)
+	{
+		const float3 p = HairStrandsGrid::Coordinates(position);
+		if (!HairStrandsGrid::Inside(p))
+			return 0;
+
+		float mass = 0, own = 0;
+		float3 delta = 0, meanOffset = 0, meanVelocity = 0;
+		[loop] for (uint corner = 0; corner < 8; ++corner)
+		{
+			float3 relative;
+			float weight;
+			const uint address = HairStrandsGrid::Address(p, corner, relative, weight);
+			const HairStrandsGrid::Cell cell = Grid[address];
+			mass += cell.Mass * weight;
+			own += round(weight * HairStrandsGrid::Scale) * weight;
+			delta += (relative * cell.Mass - cell.Centre) * weight;
+			meanOffset += cell.Offset * weight;
+			meanVelocity += cell.Velocity * weight;
+		}
+		const float neighbours = mass - own;
+		if (neighbours < 1.0)
+			return 0;
+
+		const float3 separation = delta * (HairStrandsGrid::CellSize / mass);
+		// Restore the missing separation in its original direction. Pushing away
+		// from today's centroid traps locks on the wrong side after a crossing.
+		const float3 missing = meanOffset * (64.0 / mass) - offset;
+		const float3 rest = separation + missing;
+		const float3 axis = HairStrandsSkin::SafeNormalize(missing, 0);
+		const float compression = clamp(length(rest) - length(separation) - 0.04, 0.0, 0.5);
+		const float3 slip = meanVelocity * (4.0 / mass) - (offset - previousOffset);
+		// Smoothly vanish at the boundary. Bound any impulse from fast crossings.
+		const float3 border = min(p, float3(HairStrandsGrid::Size) - 1.0 - p);
+		const float fade = saturate(min(border.x, min(border.y, border.z))) * saturate(neighbours / own);
+		return fade * (0.08 * compression * axis + 0.12 * slip / max(1.0, length(slip)));
+	}
+
 	// TressFX ResolveCapsuleCollisions: the share of a colliding point's move along the capsule kept.
 	static const float CapsuleFriction = 0.4;
 	// The share of a point's slide along the body (relative to it) kept: TressFX's capsule friction.
@@ -331,7 +373,10 @@ namespace HairStrandsSim
 	}
 
 	// A root that jumped (teleport, load, animation snap) restarts the whole strand.
-	const bool reset = (Flags & HAIR_STRANDS_FLAG_RESET) != 0 || !(distance(targetEnd[0], Guides[base].Position + EyeShift) <= TeleportDistance);
+	const bool grid = (Flags & HAIR_STRANDS_FLAG_GRID) != 0;
+	const bool continuation = grid && GridStep > 0;
+	const bool reset = continuation ? Guides[base].Pad1 != 0 :
+		(Flags & HAIR_STRANDS_FLAG_RESET) != 0 || !(distance(targetEnd[0], Guides[base].Position + EyeShift) <= TeleportDistance);
 
 	float3 previousPrevious1 = targetEnd[1];  // g_HairVertexPositionsPrevPrev of the second point
 	[loop] for (i = 0; i < n; ++i)
@@ -341,6 +386,8 @@ namespace HairStrandsSim
 		previous[i] = reset ? targetEnd[i] : old.PreviousPosition + EyeShift;
 		stepOffset[i] = reset ? (float3)0 : old.StepOffset;
 		previousStepOffset[i] = reset ? (float3)0 : old.PreviousStepOffset;
+		if (grid && !reset && i >= 2)
+			previous[i] -= HairStrandsSim::Interaction(position[i], stepOffset[i], previousStepOffset[i]);
 		if (i == 1 && !reset)
 			previousPrevious1 = old.PreviousPreviousPosition + EyeShift;
 	}
@@ -349,7 +396,12 @@ namespace HairStrandsSim
 	// that discontinuity as a change of origin, including frames with no fixed step: position
 	// histories, targets and collisions must agree, without resetting the strand's swing.
 	float3 snapMove = 0;
-	if (!reset && StepFraction > 0.0) {
+	if (continuation) {
+		// The first dispatch already shifted the histories into this frame's camera.
+		snapMove.z = Guides[base].Pad0;
+		[loop] for (i = 0; i < n; ++i)
+			targetStart[i] += snapMove;
+	} else if (!reset && StepFraction > 0.0) {
 		const float frameMove = targetEnd[0].z - targetStart[0].z;
 		const float expectedMove = (position[0].z - previous[0].z) / StepFraction;
 		const float excess = frameMove - expectedMove;
@@ -365,7 +417,7 @@ namespace HairStrandsSim
 		}
 	}
 
-	const uint steps = reset ? 0 : Steps;
+	const uint steps = reset ? 0 : (grid ? 1 : Steps);
 	const float h = StepTime;
 	const float decay = exp(-Damping * h * 60.0);
 	// A converted groom already hangs under gravity. Balance the component along bind up
@@ -403,7 +455,7 @@ namespace HairStrandsSim
 
 	[loop] for (step = 0; step < steps; ++step)
 	{
-		const float f = saturate(FirstStep + (float)step * StepFraction);
+		const float f = saturate(FirstStep + (float)(step + GridStep) * StepFraction);
 
 		HairStrandsSkin::HeadFrame head = HairStrandsSim::StepHeadFrame(f);
 		head.origin += snapMove * (1.0 - f);
@@ -649,9 +701,9 @@ namespace HairStrandsSim
 		result.StepOffset = stepOffset[i];
 		result.PreviousStepOffset = previousStepOffset[i];
 		result.Offset = lerp(previousStepOffset[i], stepOffset[i], DisplayAlpha);
-		result.PreviousOffset = reset ? result.Offset : Guides[base + i].Offset;
-		result.Pad0 = 0;
-		result.Pad1 = 0;
+		result.PreviousOffset = reset ? result.Offset : (continuation ? Guides[base + i].PreviousOffset : Guides[base + i].Offset);
+		result.Pad0 = snapMove.z;
+		result.Pad1 = reset ? 1.0 : 0.0;
 		result.Pad2 = 0;
 		result.Pad3 = 0;
 		result.Pad4 = 0;

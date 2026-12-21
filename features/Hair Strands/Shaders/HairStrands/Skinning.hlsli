@@ -15,6 +15,7 @@
 #define HAIR_STRANDS_FLAG_HEAD_FIELD 8   // every strand keeps out of the head field (t4)
 #define HAIR_STRANDS_FLAG_BODY_FIELD 16  // every strand keeps off the body's distance field (t5, t6)
 #define HAIR_STRANDS_FLAG_CARD_FIELD 32  // every strand keeps off the kept cards' field (CardField.hlsli)
+#define HAIR_STRANDS_FLAG_GRID 64        // nearby guides share motion and resist compression (t9)
 
 // Mirrors Strands::SkinCB (StrandRenderer.h).
 cbuffer SkinCB : register(b0)
@@ -77,7 +78,8 @@ cbuffer SkinCB : register(b0)
 	float4 BodyRootMove[3];
 
 	uint ChainBoneBase;  // palette bones from here on are the joints of chains (hanging braids)
-	uint3 SkinPad;
+	uint GridStep;  // fixed step within this frame when rebuilding the guide grid
+	uint2 SkinPad;
 };
 
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);

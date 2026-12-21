@@ -102,6 +102,7 @@ namespace Strands
 			kHeadField = 8,   // every strand keeps out of the head field (t4)
 			kBodyField = 16,  // every strand keeps off the body's distance field (t5, t6)
 			kCardField = 32,  // every strand keeps off the kept cards' field (b1, t7, t8)
+			kGrid = 64,       // guide interaction grid (t9)
 		};
 
 		uint32_t pointCount;
@@ -155,7 +156,8 @@ namespace Strands
 		float4 bodyRootMove[3];  // a camera-relative point's move with the actor's root over the frame
 
 		uint32_t chainBoneBase;  // palette bones from here on are chain joints (hanging braids)
-		uint32_t pad[3];
+		uint32_t gridStep;
+		uint32_t pad[2];
 	};
 	STATIC_ASSERT_ALIGNAS_16(SkinCB);
 	static_assert(sizeof(SkinCB) == 208 + kMaxColliders * 32 + 144);
@@ -411,6 +413,9 @@ namespace Strands
 		std::mutex computeShaderMutex;
 		ComputeShader skinShader;
 		ComputeShader simShader;
+		ComputeShader gridShader;
+		std::unique_ptr<Buffer> guideGrid;
+		bool gridAllocationFailed = false;
 		ComputeShader bodySkinShader;  // BodySdf.cs.hlsl's kernels
 		ComputeShader bodySplatShader;
 		ComputeShader bodyFinalizeShader;

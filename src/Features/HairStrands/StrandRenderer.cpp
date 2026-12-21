@@ -26,6 +26,8 @@ namespace Strands
 		constexpr float kHiddenViewportSize = 1024.0f;     // big enough to read the dynamic resolution scale back from
 
 		// Simulation.
+		constexpr uint32_t kGridCells = 32 * 32 * 48;  // HairStrandsGrid::Size
+		constexpr uint32_t kGridStride = 10 * sizeof(int32_t);
 		constexpr uint32_t kMaxSimGapFrames = 2;    // unsimulated longer than this: restart from the targets
 		constexpr float kMaxFrameTime = 0.05f;      // TressFX's clamp: longer frames slow the hair rather than destabilise it
 		constexpr float kSimStep = 1.0f / 60.0f;    // TressFX's settings are per step, and its samples ran at 60 Hz
@@ -63,6 +65,8 @@ namespace Strands
 		const wchar_t* kCardDepthShaderPath = L"Data\\Shaders\\HairStrands\\CardDepth.hlsl";
 		const wchar_t* kSkinShaderPath = L"Data\\Shaders\\HairStrands\\StrandSkin.cs.hlsl";
 		const wchar_t* kSimShaderPath = L"Data\\Shaders\\HairStrands\\StrandSim.cs.hlsl";
+		const wchar_t* kGridShaderPath = L"Data\\Shaders\\HairStrands\\GuideGrid.cs.hlsl";
+		const char* kGridShaderFailure = "Guide grid shader failed to compile; guides simulate independently";
 		const wchar_t* kBodySdfShaderPath = L"Data\\Shaders\\HairStrands\\BodySdf.cs.hlsl";
 		const char* kSkinShaderFailure = "Strand skinning shader failed to compile; strands are off";
 		const char* kSimShaderFailure = "Strand simulation shader failed to compile; strands are not simulated";
@@ -814,6 +818,8 @@ namespace Strands
 		assets.clear();
 		jobQueue.clear();
 		bodyCollision->Reset();
+		guideGrid.reset();
+		gridAllocationFailed = false;
 		cardField->Reset();
 		currentPass = nullptr;
 		currentInstance = nullptr;
@@ -839,7 +845,7 @@ namespace Strands
 			cardDepth.reset();
 		}
 		std::scoped_lock lock(computeShaderMutex);
-		for (auto* slot : { &skinShader, &simShader, &bodySkinShader, &bodySplatShader, &bodyFinalizeShader }) {
+		for (auto* slot : { &skinShader, &simShader, &gridShader, &bodySkinShader, &bodySplatShader, &bodyFinalizeShader }) {
 			slot->shader = nullptr;
 			slot->requested = false;
 			slot->failed = false;
@@ -1177,6 +1183,8 @@ namespace Strands
 		stats.bodyFields = body.fieldsBuilt;
 		stats.cardFields = cardField->TakeFieldCount();
 		stats.gpuBytes = body.gpuBytes + cardField->GpuBytes();
+		if (guideGrid)
+			stats.gpuBytes += guideGrid->desc.ByteWidth;
 		for (const auto& [geometry, instance] : instances) {
 			if (!instance->isHair || frame - instance->lastSeenFrame > 2)
 				continue;
@@ -1739,7 +1747,7 @@ namespace Strands
 			return true;  // the kept cards read the palette alone
 
 		// Mid-pass dispatches: put back every compute binding they touch.
-		constexpr UINT kSRVs = 9;
+		constexpr UINT kSRVs = 10;
 		constexpr UINT kUAVs = 4;
 		constexpr UINT kCBs = 2;
 		constexpr UINT kSamplers = 1;
@@ -1787,6 +1795,27 @@ namespace Strands
 			if (cardField->Prepare(request, GetBodyPrograms(), cards))
 				cb.flags |= SkinCB::kCardField;
 		}
+		// One scratch grid, shared by all actors on the immediate context. Imported
+		// .skhair files can exceed the generator limit used for fixed-point sums.
+		winrt::com_ptr<ID3D11ComputeShader> gridProgram;
+		if (simulate && settings.collision && !settings.simpleCollision && cb.steps && !(cb.flags & SkinCB::kReset) &&
+			cb.guideCount > 1 && cb.guideCount <= 4096 && !gridAllocationFailed) {
+			gridProgram = EnsureComputeShader(gridShader, kGridShaderPath, "main", kGridShaderFailure);
+			if (gridProgram && !guideGrid) {
+				try {
+					guideGrid = std::make_unique<Buffer>(StructuredDesc(kGridStride, kGridCells, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::GuideGrid");
+					guideGrid->CreateSRV(BufferSRVDesc(kGridCells));
+					guideGrid->CreateUAV(BufferUAVDesc(kGridCells));
+				} catch (const std::exception& e) {
+					guideGrid.reset();
+					gridProgram = nullptr;
+					gridAllocationFailed = true;
+					logger::error("[HairStrands] Guides will simulate independently: {}", e.what());
+				}
+			}
+			if (gridProgram)
+				cb.flags |= SkinCB::kGrid;
+		}
 		skinCB->Update(cb);
 
 		ID3D11Buffer* cbBuffers[kCBs] = { skinCB->CB(), cards.constants };
@@ -1801,10 +1830,36 @@ namespace Strands
 			// The guides first: every strand follows one.
 			globals::profiler->BeginPass("HairStrands::Simulation");
 			ID3D11UnorderedAccessView* guideUAV = a_instance.guideState->uav.get();
-			context->CSSetUnorderedAccessViews(0, 1, &guideUAV, nullptr);
-			context->CSSetShader(simProgram.get(), nullptr, 0);
-			// One guide per thread. Keep the group small for the 32-point scratch arrays.
-			context->Dispatch((cb.guideCount + 31) / 32, 1, 1);
+			const uint32_t dispatches = gridProgram ? cb.steps : 1;
+			for (uint32_t step = 0; step < dispatches; ++step) {
+				if (gridProgram) {
+					if (step > 0) {
+						cb.gridStep = step;
+						cb.eyeShift = float3();
+						skinCB->Update(cb);
+					}
+					// Scatter and consume one snapshot per fixed step, including at 30 fps.
+					constexpr UINT zero[4]{};
+					ID3D11ShaderResourceView* none = nullptr;
+					context->CSSetShaderResources(9, 1, &none);
+					ID3D11UnorderedAccessView* gridUAV = guideGrid->uav.get();
+					context->ClearUnorderedAccessViewUint(gridUAV, zero);
+					context->CSSetUnorderedAccessViews(0, 1, &gridUAV, nullptr);
+					ID3D11ShaderResourceView* guides = a_instance.guideState->srv.get();
+					context->CSSetShaderResources(3, 1, &guides);
+					context->CSSetShader(gridProgram.get(), nullptr, 0);
+					context->Dispatch((cb.guideCount * cb.pointsPerStrand + 63) / 64, 1, 1);
+					context->CSSetShaderResources(3, 1, &none);
+				}
+				context->CSSetUnorderedAccessViews(0, 1, &guideUAV, nullptr);
+				if (gridProgram) {
+					ID3D11ShaderResourceView* grid = guideGrid->srv.get();
+					context->CSSetShaderResources(9, 1, &grid);
+				}
+				context->CSSetShader(simProgram.get(), nullptr, 0);
+				// One guide per thread. Keep the group small for the 32-point scratch arrays.
+				context->Dispatch((cb.guideCount + 31) / 32, 1, 1);
+			}
 			globals::profiler->EndPass();
 		}
 		// The guide state moves from the UAV slot to t3: unbind it as a UAV first.
