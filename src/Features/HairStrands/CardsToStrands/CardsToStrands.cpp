@@ -5228,17 +5228,30 @@ namespace CardsToStrands
 				// Transport the bend plane from the pinned root, as on a retained chain.
 				for (uint32_t iteration = 0; iteration < a_motion.localIterations; ++iteration) {
 					Quat frame;
+					Vec3 carry{};
 					for (uint32_t i = 1; i + 1 < n; ++i) {
-						frame = Transport(frame, t[i] - t[i - 1], pos[i] - pos[i - 1], true);
-						const Vec3 desired = frame.Rotate(t[i + 1] - t[i]);
+						const Vec3 incoming = t[i] - t[i - 1];
+						const Vec3 outgoing = t[i + 1] - t[i];
+						frame = Transport(frame, incoming, pos[i] - pos[i - 1], true);
+						// Fade the frame towards the animated rest edge at styled reversals.
+						const float reversal = std::clamp(-SafeNormalize(incoming, {}).Dot(SafeNormalize(outgoing, {})), 0.0f, 1.0f);
+						const Vec3 xyz = Vec3(frame.x, frame.y, frame.z) * (1.0f - reversal);
+						const float w = frame.w + ((frame.w < 0.0f ? -1.0f : 1.0f) - frame.w) * reversal;
+						const float scale = 1.0f / std::sqrt(xyz.LengthSquared() + w * w);
+						const Vec3 desired = Quat{ xyz.x * scale, xyz.y * scale, xyz.z * scale, w * scale }.Rotate(outgoing);
+						pos[i + 1] += carry;
 						const Vec3 edge = pos[i + 1] - pos[i];
-						const float leverage = std::min(1.0f, 4.0f * (t[i] - t[i - 1]).Length() / std::max((t[i + 1] - t[i]).Length(), 1e-5f));
+						const float leverage = std::min(1.0f, 4.0f * incoming.Length() / std::max(outgoing.Length(), 1e-5f));
 						const float turn = -2.0f * edge.Dot(desired) / std::max(desired.LengthSquared(), 1e-8f) - 1.0f;
 						const float fold = std::min(0.4f, 1.6f * localStiffness * leverage) * std::clamp(turn, 0.0f, 1.0f);
 						const Vec3 del = (desired - edge) * std::max(localStiffness * leverage, fold);
 						if (i >= 2)
 							pos[i] -= del;
-						pos[i + 1] += del;
+						const Vec3 oldEdge = prev[i + 1] - prev[i];
+						const float stuck = std::max(0.0f, 1.0f - 4.0f * (edge - oldEdge).Length() / std::max(outgoing.Length(), 1e-5f));
+						const Vec3 advance = desired * (stuck * std::clamp(turn, 0.0f, 1.0f) * std::min(0.5f, 2.0f * localStiffness * leverage));
+						carry += advance;
+						pos[i + 1] += del + advance;
 					}
 				}
 

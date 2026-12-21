@@ -905,20 +905,31 @@ class Guide:
             previous[2:] += (rotate(q, previous[2:]) + translation - previous[2:]) * vsp
 
             # LocalShapeConstraints.
-            rest = np.linalg.norm(np.diff(t, axis=0), axis=1)
+            edges = np.diff(t, axis=0)
+            rest = np.linalg.norm(edges, axis=1)
+            directions = edges / np.where(rest > 1e-6, rest, np.inf)[:, None]
+            reversals = np.clip(-dot(directions[:-1], directions[1:]), 0., 1.)
             leverage = np.minimum(1., 4. * rest[:-1] / np.maximum(rest[1:], 1e-5))
             for _ in range(style["local_iterations"]):
                 frame = np.array([0., 0., 0., 1.])
+                carry = np.zeros(3)
                 for i in range(1, n - 1):
-                    frame = transport(frame, t[i] - t[i - 1], position[i] - position[i - 1])
-                    desired = rotate(frame, t[i + 1] - t[i])
+                    frame = transport(frame, edges[i - 1], position[i] - position[i - 1])
+                    orientation = frame * (1. - reversals[i - 1])
+                    orientation[3] += reversals[i - 1] * (-1. if frame[3] < 0 else 1.)
+                    desired = rotate(orientation / math.sqrt(orientation @ orientation), edges[i])
+                    position[i + 1] += carry
                     edge = position[i + 1] - position[i]
                     turn = -2. * (edge @ desired) / max(desired @ desired, 1e-8) - 1.
                     fold = min(0.4, 1.6 * local * leverage[i - 1]) * max(0., min(1., turn))
                     d = max(local * leverage[i - 1], fold) * (desired - edge)
                     if i >= 2:
                         position[i] = position[i] - d
-                    position[i + 1] = position[i + 1] + d
+                    old_edge = previous[i + 1] - previous[i]
+                    stuck = max(0., 1. - 4. * np.linalg.norm(edge - old_edge) / max(rest[i], 1e-5))
+                    advance = stuck * max(0., min(1., turn)) * min(0.5, 2. * local * leverage[i - 1])
+                    carry += desired * advance
+                    position[i + 1] += d + desired * advance
 
             # Cross-flow acceleration per unit mass, including the free end.
             if np.any(wind != 0.0):
@@ -1661,16 +1672,29 @@ def check_shape():
     # An inverted edge has the correct length. Either parity of the red/black
     # sweep must let the local solve unfold a straight lock after contact.
     line = np.c_[np.zeros((32, 2)), np.linspace(0., -7., 32)]
-    for k in (26, 27):
+    for k, count in ((26, 1), (27, 1), (22, 2), (23, 2)):
         guide, clock, pose = Guide(line), Clock(), still(0.)
         guide.frame(pose, pose, clock.frame(0.), DEFAULT)
-        guide.position[k:, 2] += 14. / 31
+        for start in range(k, k + 2 * count, 2):
+            guide.position[start:, 2] += 14. / 31
         guide.previous = guide.position.copy()
         guide.step_offset = guide.position - line
         for _ in range(20):
             guide.frame(pose, pose, clock.frame(STEP), DEFAULT)
         drift = np.linalg.norm(guide.position[-1] - line[-1])
-        results.append((f"reversed segment {k} unfolds", np.all(np.diff(guide.position[:, 2]) < 0.) and drift < .05, f"tip drift {drift:.4f}"))
+        label = "one inverted edge" if count == 1 else "two inverted edges"
+        results.append((f"release {label} starting at segment {k}", np.all(np.diff(guide.position[:, 2]) < 0.) and drift < .05, f"tip drift {drift:.4f}"))
+
+    # The same reversals in the *rest pose* must survive a large excursion.
+    hairpin = line.copy()
+    for start in (22, 24):
+        hairpin[start:, 2] += 14. / 31
+        hairpin[start:, 0] += .005
+    log = run(hairpin, DEFAULT, 60, sprint, 6.0)
+    peak = max(deviation(row) for row in log)
+    error = np.linalg.norm(log[-1][3] - log[-1][2], axis=1).max()
+    results.append(("styled hairpins survive a sprint", peak > 1. and error < .01, f"peak {peak:.2f}, final worst point {error:.5f}"))
+
     rest = ringlet()
     log = run(rest, DEFAULT, 60, still, 4.0)
     drift = max(deviation(row) for row in log)

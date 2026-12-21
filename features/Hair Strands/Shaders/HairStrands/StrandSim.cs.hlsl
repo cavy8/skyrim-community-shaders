@@ -510,16 +510,25 @@ namespace HairStrandsSim
 		[loop] for (iteration = 0; iteration < LocalIterations; ++iteration)
 		{
 			float4 frame = float4(0, 0, 0, 1);
+			float3 carry = 0;
 			[loop] for (i = 1; i + 1 < n; ++i)
 			{
 				const float3 bindPos = lerp(targetStart[i], targetEnd[i], f);
 				const float3 bindPosMinusOne = lerp(targetStart[i - 1], targetEnd[i - 1], f);
 				const float3 bindPosPlusOne = lerp(targetStart[i + 1], targetEnd[i + 1], f);
-				frame = HairStrandsSim::Transport(frame, bindPos - bindPosMinusOne, position[i] - position[i - 1]);
-				const float3 desired = HairStrandsSkin::Rotate(frame, bindPosPlusOne - bindPos);
+				const float3 incoming = bindPos - bindPosMinusOne;
+				const float3 outgoing = bindPosPlusOne - bindPos;
+				frame = HairStrandsSim::Transport(frame, incoming, position[i] - position[i - 1]);
+				// A sharp reversal already in the groom makes the bend plane
+				// ambiguous. Trust the animated edge there, preserving its length
+				// and leaving the transported frame intact for the following bend.
+				const float reversal = saturate(-dot(HairStrandsSkin::SafeNormalize(incoming, 0), HairStrandsSkin::SafeNormalize(outgoing, 0)));
+				const float4 identity = float4(0, 0, 0, frame.w < 0.0 ? -1.0 : 1.0);
+				const float3 desired = HairStrandsSkin::Rotate(normalize(lerp(frame, identity, reversal)), outgoing);
+				position[i + 1] += carry;
 				const float3 edge = position[i + 1] - position[i];
 				// Bound angular feedback from a nearly collapsed parent edge.
-				const float leverage = saturate(4.0 * length(bindPos - bindPosMinusOne) / max(length(bindPosPlusOne - bindPos), 1e-5));
+				const float leverage = saturate(4.0 * length(incoming) / max(length(outgoing), 1e-5));
 				// Length projection can lock a reversed edge in place. Raise the
 				// correction only when it points back along the transported style
 				// by over half its rest length. Styled hairpins have zero error.
@@ -528,7 +537,15 @@ namespace HairStrandsSim
 				const float3 del = max(localStiffness * leverage, fold) * (desired - edge);
 				if (i >= 2)
 					position[i] -= del;
-				position[i + 1] += del;
+				// Translate the remaining tail together. Moving only the child
+				// shortens the next edge and can lock a second reversal in place.
+				// Only free a stuck bend. A rapidly turning edge (e.g. in a fall)
+				// must be able to swing through without dragging the whole tail.
+				const float3 oldEdge = previous[i + 1] - previous[i];
+				const float stuck = saturate(1.0 - 4.0 * length(edge - oldEdge) / max(length(outgoing), 1e-5));
+				const float3 advance = desired * (stuck * saturate(turn) * min(0.5, 2.0 * localStiffness * leverage));
+				carry += advance;
+				position[i + 1] += del + advance;
 			}
 		}
 

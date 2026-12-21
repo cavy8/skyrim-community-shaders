@@ -650,8 +650,15 @@ to 32 control points.
    than a quarter of the next edge, taper the correction towards zero at collapse.
    A segment folded completely backwards can satisfy the length constraint indefinitely.
    Compare its projection against the transported rest edge. For a severe reversal the
-   correction can rise by up to 60%, capped at 0.4 for the extra response. A bend already
-   present in the hairstyle still has zero error.
+   correction can rise by up to 60%, capped at 0.4 for the extra response. To release
+   multiple folds, translate the child and the entire remaining tail together by up
+   to half the desired edge. This leaves the lengths farther down the lock unchanged.
+   Fade this extra translation to zero when the edge vector changes by a quarter of
+   its rest length in a step, so a swinging lock can still stream upward in a fall.
+   Where the animated style itself doubles back, the bend plane becomes ambiguous.
+   Blend the rotation for that edge towards identity by the negative cosine of the
+   rest turn, clamped to [0, 1]. Keep the transported frame for subsequent bends.
+   A hairpin already present in the hairstyle has zero error at rest.
 4. **LengthConstriantsWindAndCollision.** Wind (below), then `lengthConstraintsIterations`
    passes of distance constraints, even pairs then odd pairs as TressFX's threads do them.
    Then TressFX's capsule collision: a point inside is put on the surface, keeps 0.4 of its
@@ -1202,7 +1209,9 @@ permutation bit.
     cliff, sprints and stops, turns, bows, steps aside, tilts (up to a head on its side) and
     turns into a shoulder capsule and the head sphere, at 30 to 240 fps and with jittered
     frame times. It fails if hair at rest sags or stretches past a limit or does not come to
-    rest (the `0-2-2` solver fluttered on a tilted head). It builds the body's distance field as
+    rest (the `0-2-2` solver fluttered on a tilted head). The fold checks invert one or
+    two edges of a straight lock on both solver parities, then put the same folds in
+    the rest pose and check that they survive a sprint. It builds the body's distance field as
     `BodySdf.cpp` and `BodySdf.cs.hlsl` do (inside bands from the five thickness rays, the splat
     and its cone, the sign, the filtering) from three synthetic bodies, each one closed skin
     (marching tetrahedra over overlapping parts, about 1.25 units between vertices, as the
