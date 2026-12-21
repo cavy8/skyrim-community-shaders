@@ -516,10 +516,16 @@ namespace HairStrandsSim
 				const float3 bindPosMinusOne = lerp(targetStart[i - 1], targetEnd[i - 1], f);
 				const float3 bindPosPlusOne = lerp(targetStart[i + 1], targetEnd[i + 1], f);
 				frame = HairStrandsSim::Transport(frame, bindPos - bindPosMinusOne, position[i] - position[i - 1]);
-				const float3 orgPos = HairStrandsSkin::Rotate(frame, bindPosPlusOne - bindPos) + position[i];
+				const float3 desired = HairStrandsSkin::Rotate(frame, bindPosPlusOne - bindPos);
+				const float3 edge = position[i + 1] - position[i];
 				// Bound angular feedback from a nearly collapsed parent edge.
 				const float leverage = saturate(4.0 * length(bindPos - bindPosMinusOne) / max(length(bindPosPlusOne - bindPos), 1e-5));
-				const float3 del = localStiffness * leverage * (orgPos - position[i + 1]);
+				// Length projection can lock a reversed edge in place. Raise the
+				// correction only when it points back along the transported style
+				// by over half its rest length. Styled hairpins have zero error.
+				const float turn = -2.0 * dot(edge, desired) / max(dot(desired, desired), 1e-8) - 1.0;
+				const float fold = min(0.4, 1.6 * localStiffness * leverage) * saturate(turn);
+				const float3 del = max(localStiffness * leverage, fold) * (desired - edge);
 				if (i >= 2)
 					position[i] -= del;
 				position[i + 1] += del;

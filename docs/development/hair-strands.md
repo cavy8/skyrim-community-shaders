@@ -648,6 +648,10 @@ to 32 control points.
    the edge count divided by 19 and 1.75 divided by the mean edge length. This reduces
    the lever arm of sparse samples on very long curls. When an incoming edge is shorter
    than a quarter of the next edge, taper the correction towards zero at collapse.
+   A segment folded completely backwards can satisfy the length constraint indefinitely.
+   Compare its projection against the transported rest edge. For a severe reversal the
+   correction can rise by up to 60%, capped at 0.4 for the extra response. A bend already
+   present in the hairstyle still has zero error.
 4. **LengthConstriantsWindAndCollision.** Wind (below), then `lengthConstraintsIterations`
    passes of distance constraints, even pairs then odd pairs as TressFX's threads do them.
    Then TressFX's capsule collision: a point inside is put on the surface, keeps 0.4 of its

@@ -5230,9 +5230,12 @@ namespace CardsToStrands
 					Quat frame;
 					for (uint32_t i = 1; i + 1 < n; ++i) {
 						frame = Transport(frame, t[i] - t[i - 1], pos[i] - pos[i - 1], true);
-						const Vec3 orgPos = frame.Rotate(t[i + 1] - t[i]) + pos[i];
+						const Vec3 desired = frame.Rotate(t[i + 1] - t[i]);
+						const Vec3 edge = pos[i + 1] - pos[i];
 						const float leverage = std::min(1.0f, 4.0f * (t[i] - t[i - 1]).Length() / std::max((t[i + 1] - t[i]).Length(), 1e-5f));
-						const Vec3 del = (orgPos - pos[i + 1]) * (localStiffness * leverage);
+						const float turn = -2.0f * edge.Dot(desired) / std::max(desired.LengthSquared(), 1e-8f) - 1.0f;
+						const float fold = std::min(0.4f, 1.6f * localStiffness * leverage) * std::clamp(turn, 0.0f, 1.0f);
+						const Vec3 del = (desired - edge) * std::max(localStiffness * leverage, fold);
 						if (i >= 2)
 							pos[i] -= del;
 						pos[i + 1] += del;

@@ -911,8 +911,11 @@ class Guide:
                 frame = np.array([0., 0., 0., 1.])
                 for i in range(1, n - 1):
                     frame = transport(frame, t[i] - t[i - 1], position[i] - position[i - 1])
-                    org = rotate(frame, t[i + 1] - t[i]) + position[i]
-                    d = local * leverage[i - 1] * (org - position[i + 1])
+                    desired = rotate(frame, t[i + 1] - t[i])
+                    edge = position[i + 1] - position[i]
+                    turn = -2. * (edge @ desired) / max(desired @ desired, 1e-8) - 1.
+                    fold = min(0.4, 1.6 * local * leverage[i - 1]) * max(0., min(1., turn))
+                    d = max(local * leverage[i - 1], fold) * (desired - edge)
                     if i >= 2:
                         position[i] = position[i] - d
                     position[i + 1] = position[i + 1] + d
@@ -1654,6 +1657,20 @@ def check_shape():
     # Half the axial twist relaxes at the second edge, none at the collapsed one.
     error = np.linalg.norm(rotate(frame, x) - (x + y) / math.sqrt(2))
     results.append(("bend plane survives axial and collapsed edges", error < 1e-6, f"error {error:.6f}"))
+
+    # An inverted edge has the correct length. Either parity of the red/black
+    # sweep must let the local solve unfold a straight lock after contact.
+    line = np.c_[np.zeros((32, 2)), np.linspace(0., -7., 32)]
+    for k in (26, 27):
+        guide, clock, pose = Guide(line), Clock(), still(0.)
+        guide.frame(pose, pose, clock.frame(0.), DEFAULT)
+        guide.position[k:, 2] += 14. / 31
+        guide.previous = guide.position.copy()
+        guide.step_offset = guide.position - line
+        for _ in range(20):
+            guide.frame(pose, pose, clock.frame(STEP), DEFAULT)
+        drift = np.linalg.norm(guide.position[-1] - line[-1])
+        results.append((f"reversed segment {k} unfolds", np.all(np.diff(guide.position[:, 2]) < 0.) and drift < .05, f"tip drift {drift:.4f}"))
     rest = ringlet()
     log = run(rest, DEFAULT, 60, still, 4.0)
     drift = max(deviation(row) for row in log)
