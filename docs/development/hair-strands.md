@@ -74,7 +74,8 @@ That left `LESS_EQUAL` bound while the game and ReverseZ both still took the fli
 as bound, so every later prepass draw tested depth backwards and wrote none. Terrain
 Blending draws terrain from the prepass depth, so the terrain disappeared. The lighting
 pass had escaped until then only because the hair's `EQUAL` test reads the same either
-way. The states are now read with the passthrough on, as bound.
+way. Reads and writes now never mix the two: with Bottle's current ReverseZ (no passthrough),
+everything goes through its hooks, which return requested states and map what is bound.
 
 `0-2-0` (2026-09-28) adds strand physics: guide strands simulated on the GPU, which every
 other strand follows. It works on SMP and non-SMP hair alike, and SMP bone motion only
@@ -415,14 +416,15 @@ Shaders are in `features/Hair Strands/Shaders/HairStrands/`.
     effect does not show on the strands at all (see [Not done](#not-done-candidates)).
 -   **Strands bring their own depth state.** The hair's lighting pass tests depth with
     `EQUAL`. The strand draw uses the pass's own depth-stencil state with writes on and
-    `EQUAL` widened to `LESS_EQUAL`, or `GREATER_EQUAL` when the projection is reversed
-    (ReverseZ; detected from the camera projection's z row). The VS also moves each ribbon
+    `EQUAL` widened to `LESS_EQUAL`, in the game's standard depth convention; ReverseZ's
+    `OMSetDepthStencilState` hook flips it to `GREATER_EQUAL` when depth is reversed. The VS also moves each ribbon
     0.02 units nearer along its view ray, so strands lying on the hairline cap do not
     z-fight it. It is a fixed distance on purpose: a nudge the size of the ribbon (which
     grows with distance and LOD) lifted strands on cards tucked under the scalp through the
-    skin. All state, and the card viewport, is read, set and restored with ReverseZ's hook
-    passthrough on. Its read-back hooks return the unflipped states, and an unflipped state
-    restored raw stays bound behind the game's cache.
+    skin. All state, and the card viewport, is read, set and restored through ReverseZ's
+    context hooks: reads return the requested (unflipped) state and sets map it, so a restore
+    binds exactly what the game's own draw would. Never restore a hooked read raw: an
+    unflipped state bound behind ReverseZ's back makes every later draw test depth backwards.
 -   **Procedural style in the vertex shader.** The generator makes the low-frequency shape
     (flow, clumps, volume) as 4–32 control points per strand. The VS adds curls, coils, waves
     and frizz analytically on a Catmull-Rom spline. That keeps memory small, makes those
