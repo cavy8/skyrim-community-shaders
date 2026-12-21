@@ -1782,7 +1782,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(HAIR_STRANDS)
 	// Hair Strands: a strand's coverage is its geometry, so it takes the card's colour without
 	// the card's alpha, and its shading normal from the strand rather than the card normal map.
-	baseColor = float4(Color::Diffuse(TexColorSampler.SampleBias(SampColorSampler, diffuseUv, SharedData::MipBias + HAIR_STRANDS_COLOR_MIP_BIAS).rgb), 1.0);
+	// Hair Strands: the colour goes through the same working-space and albedo steps as the card's.
+	float4 hairStrandsColor = float4(TexColorSampler.SampleBias(SampColorSampler, diffuseUv, SharedData::MipBias + HAIR_STRANDS_COLOR_MIP_BIAS).rgb, 1.0);
+	baseColor = Permutation::BaseTextureIsWorking ? hairStrandsColor : ColorManagement::DiffuseToWorking(hairStrandsColor, PBRTextures);
+	baseColor.rgb = Color::Albedo(baseColor.rgb);
 	normal.xyz = float3(0.5, 0.5, 1.0);
 #		endif
 #		if defined(TRUE_PBR)

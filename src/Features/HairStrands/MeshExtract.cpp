@@ -577,7 +577,7 @@ namespace Strands
 			winrt::com_ptr<ID3D11Texture2D> texture2D;
 			const auto* texture = a_source ? a_source->rendererTexture : nullptr;
 			if (texture && texture->texture)
-				texture->texture->QueryInterface(IID_PPV_ARGS(texture2D.put()));
+				REX::W32::AsReal(texture->texture)->QueryInterface(IID_PPV_ARGS(texture2D.put()));
 			return texture2D;
 		}
 

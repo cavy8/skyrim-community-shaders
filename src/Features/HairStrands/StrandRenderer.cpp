@@ -6,7 +6,6 @@
 
 #include "AssetFile.h"
 #include "Deferred.h"
-#include "Features/ReverseZ.h"
 #include "MeshExtract.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -2172,16 +2171,19 @@ namespace Strands
 		return slot.get();
 	}
 
-	ID3D11DepthStencilState* StrandRenderer::GetStrandDepthState(ID3D11DepthStencilState* a_current, bool a_reversedDepth)
+	// Depth states are built in the game's own (standard) depth convention, as it requests them:
+	// ReverseZ's OMSetDepthStencilState hook flips whatever is bound when the depth target and
+	// projection are reversed, exactly as it does for the game's draws.
+	ID3D11DepthStencilState* StrandRenderer::GetStrandDepthState(ID3D11DepthStencilState* a_current)
 	{
-		auto& slot = strandDepthStates[a_reversedDepth ? 1 : 0][a_current];
+		auto& slot = strandDepthStates[a_current];
 		if (slot)
 			return slot.get();
 		D3D11_DEPTH_STENCIL_DESC desc{};
 		if (a_current) {
 			a_current->GetDesc(&desc);
 		} else {
-			desc.DepthFunc = a_reversedDepth ? D3D11_COMPARISON_GREATER_EQUAL : D3D11_COMPARISON_LESS_EQUAL;
+			desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
 			desc.StencilReadMask = D3D11_DEFAULT_STENCIL_READ_MASK;
 			desc.StencilWriteMask = D3D11_DEFAULT_STENCIL_WRITE_MASK;
 			desc.FrontFace = desc.BackFace = { D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS };
@@ -2191,16 +2193,16 @@ namespace Strands
 		desc.DepthEnable = TRUE;
 		desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
 		if (desc.DepthFunc == D3D11_COMPARISON_EQUAL)
-			desc.DepthFunc = a_reversedDepth ? D3D11_COMPARISON_GREATER_EQUAL : D3D11_COMPARISON_LESS_EQUAL;
+			desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
 		if (FAILED(globals::d3d::device->CreateDepthStencilState(&desc, slot.put())))
 			return a_current;
 		Util::SetResourceName(slot.get(), "HairStrands::DepthState");
 		return slot.get();
 	}
 
-	ID3D11DepthStencilState* StrandRenderer::GetCardDepthState(ID3D11DepthStencilState* a_current, bool a_reversedDepth)
+	ID3D11DepthStencilState* StrandRenderer::GetCardDepthState(ID3D11DepthStencilState* a_current)
 	{
-		auto& slot = cardDepthStates[a_reversedDepth ? 1 : 0][a_current];
+		auto& slot = cardDepthStates[a_current];
 		if (slot)
 			return slot.get();
 		D3D11_DEPTH_STENCIL_DESC desc{};
@@ -2211,7 +2213,7 @@ namespace Strands
 		// passes; widened, they still show if that draw was missed. Writes stay as the pass has
 		// them (off for blended hair).
 		if (desc.DepthFunc == D3D11_COMPARISON_EQUAL)
-			desc.DepthFunc = a_reversedDepth ? D3D11_COMPARISON_GREATER_EQUAL : D3D11_COMPARISON_LESS_EQUAL;
+			desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
 		if (FAILED(globals::d3d::device->CreateDepthStencilState(&desc, slot.put())))
 			return a_current;
 		Util::SetResourceName(slot.get(), "HairStrands::CardDepthState");
@@ -2268,12 +2270,10 @@ namespace Strands
 
 		globals::profiler->BeginPass(a_depthOnly ? "HairStrands::StrandsDepth" : "HairStrands::StrandsLighting");
 
-		// Everything below is put back exactly, so the game's cached state stays true. ReverseZ
-		// flips the depth test and rasterizer state as it binds them, and its read-back hooks
-		// return the unflipped ones: read, set and restore them raw, as bound. An unflipped state
-		// restored raw stays bound behind the game's and ReverseZ's backs, and every later draw
-		// with the same state tests depth backwards.
-		ReverseZ::SetHookPassthrough(true);
+		// Everything below is put back exactly, so the game's cached state stays true. All of it
+		// goes through ReverseZ's context hooks: its read-backs return the depth, rasterizer and
+		// viewport state as requested (unflipped) and its setters map what is bound, so reading,
+		// setting and restoring through them keeps the bound state consistent with the game's.
 		winrt::com_ptr<ID3D11VertexShader> oldVS;
 		context->VSGetShader(oldVS.put(), nullptr, nullptr);
 		winrt::com_ptr<ID3D11PixelShader> oldPS;
@@ -2297,8 +2297,6 @@ namespace Strands
 		winrt::com_ptr<ID3D11DepthStencilState> oldDepthState;
 		UINT stencilRef = 0;
 		context->OMGetDepthStencilState(oldDepthState.put(), &stencilRef);
-		// Depth values are reversed when the camera's projection is (ReverseZ): its z row is ~0, not ~1.
-		const bool reversedDepth = std::abs(shadowState.cameraData.getEye().projMat.m[2][2]) < 0.5f;
 
 		ID3D11Buffer* drawBuffer = drawCB->CB();
 		ID3D11ShaderResourceView* srvs[3] = { asset.restPoints->srv.get(), asset.strandInfo->srv.get(), a_instance.skinned->srv.get() };
@@ -2313,7 +2311,7 @@ namespace Strands
 		if (colour)
 			context->PSSetShaderResources(0, 1, &colour);
 		context->RSSetState(GetNoCullState(oldRS.get()));
-		context->OMSetDepthStencilState(GetStrandDepthState(oldDepthState.get(), reversedDepth), stencilRef);
+		context->OMSetDepthStencilState(GetStrandDepthState(oldDepthState.get()), stencilRef);
 		if (a_viewport)
 			context->RSSetViewports(1, a_viewport);
 
@@ -2339,7 +2337,6 @@ namespace Strands
 		}
 		if (oldCB)
 			oldCB->Release();
-		ReverseZ::SetHookPassthrough(false);
 
 		globals::profiler->EndPass();
 
@@ -2389,9 +2386,8 @@ namespace Strands
 
 		globals::profiler->BeginPass(a_depthOnly ? "HairStrands::CardsDepth" : "HairStrands::CardsLighting");
 
-		// As Draw: everything is put back exactly, read and set raw under ReverseZ's passthrough. The
-		// cards keep the pass's rasterizer state (culling as authored), blend state and textures.
-		ReverseZ::SetHookPassthrough(true);
+		// As Draw: everything is put back exactly, read and set through ReverseZ's hooks. The cards
+		// keep the pass's rasterizer state (culling as authored), blend state and textures.
 		winrt::com_ptr<ID3D11VertexShader> oldVS;
 		context->VSGetShader(oldVS.put(), nullptr, nullptr);
 		winrt::com_ptr<ID3D11PixelShader> oldPS;
@@ -2414,7 +2410,6 @@ namespace Strands
 		D3D11_VIEWPORT oldViewport{};
 		UINT viewports = 1;
 		context->RSGetViewports(&viewports, &oldViewport);
-		const bool reversedDepth = std::abs(shadowState.cameraData.getEye().projMat.m[2][2]) < 0.5f;
 
 		ID3D11Buffer* drawBuffer = cardCB->CB();
 		ID3D11ShaderResourceView* srvs[2] = { asset.cardVertices->srv.get(), a_instance.palette->srv.get() };
@@ -2425,7 +2420,7 @@ namespace Strands
 		context->PSSetShader(pixelShader, nullptr, 0);
 		context->VSSetConstantBuffers(7, 1, &drawBuffer);
 		context->VSSetShaderResources(0, 2, srvs);
-		context->OMSetDepthStencilState(GetCardDepthState(oldDepthState.get(), reversedDepth), stencilRef);
+		context->OMSetDepthStencilState(GetCardDepthState(oldDepthState.get()), stencilRef);
 		if (a_viewport)
 			context->RSSetViewports(1, a_viewport);
 
@@ -2452,7 +2447,6 @@ namespace Strands
 		}
 		if (oldCB)
 			oldCB->Release();
-		ReverseZ::SetHookPassthrough(false);
 
 		globals::profiler->EndPass();
 	}
@@ -2696,7 +2690,7 @@ namespace Strands
 		// render target, so no fragment of them reaches the pixel shader.
 		auto& shadowState = globals::game::shadowState->GetRuntimeData();
 		savedViewport = shadowState.viewPort;
-		shadowState.viewPort = { kHiddenViewportOrigin, kHiddenViewportOrigin, kHiddenViewportSize, kHiddenViewportSize, savedViewport.MinDepth, savedViewport.MaxDepth };
+		shadowState.viewPort = { kHiddenViewportOrigin, kHiddenViewportOrigin, kHiddenViewportSize, kHiddenViewportSize, savedViewport.minDepth, savedViewport.maxDepth };
 		shadowState.stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_VIEWPORT);
 		currentPass = a_pass;
 		cardsHidden = true;
@@ -2708,10 +2702,8 @@ namespace Strands
 		// resolution scale it applied shows in its size; apply the same to the saved one.
 		D3D11_VIEWPORT applied{};
 		UINT count = 1;
-		// Raw, as bound: ReverseZ's read-back hook returns the unflipped depth range.
-		ReverseZ::SetHookPassthrough(true);
+		// As requested: ReverseZ's read-back hook returns the unflipped depth range.
 		globals::d3d::context->RSGetViewports(&count, &applied);
-		ReverseZ::SetHookPassthrough(false);
 		const float scaleX = applied.Width / kHiddenViewportSize;
 		const float scaleY = applied.Height / kHiddenViewportSize;
 		if (count == 0 || applied.TopLeftX < kHiddenViewportOrigin * 0.1f || scaleX <= 0.0f || scaleY <= 0.0f) {
@@ -2723,8 +2715,8 @@ namespace Strands
 			}
 			return false;
 		}
-		// Depth range as bound (already mapped by ReverseZ): Draw sets this viewport raw.
-		o_viewport = { savedViewport.TopLeftX * scaleX, savedViewport.TopLeftY * scaleY, savedViewport.Width * scaleX, savedViewport.Height * scaleY, applied.MinDepth, applied.MaxDepth };
+		// Depth range as requested: ReverseZ maps it again when Draw binds this viewport.
+		o_viewport = { savedViewport.topLeftX * scaleX, savedViewport.topLeftY * scaleY, savedViewport.width * scaleX, savedViewport.height * scaleY, applied.MinDepth, applied.MaxDepth };
 		return true;
 	}
 

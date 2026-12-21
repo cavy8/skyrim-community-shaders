@@ -385,9 +385,9 @@ namespace Strands
 		void Draw(Instance& a_instance, ShaderVariant& a_variant, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly);
 		ID3D11RasterizerState* GetNoCullState(ID3D11RasterizerState* a_current);
 		/** @brief The pass's depth state with writes on and an equal test widened to less/greater-equal. */
-		ID3D11DepthStencilState* GetStrandDepthState(ID3D11DepthStencilState* a_current, bool a_reversedDepth);
+		ID3D11DepthStencilState* GetStrandDepthState(ID3D11DepthStencilState* a_current);
 		/** @brief The pass's depth state with an equal test widened to less/greater-equal, writes as the pass has them. */
-		ID3D11DepthStencilState* GetCardDepthState(ID3D11DepthStencilState* a_current, bool a_reversedDepth);
+		ID3D11DepthStencilState* GetCardDepthState(ID3D11DepthStencilState* a_current);
 		void RestoreHiddenViewport();
 
 		StyleLibrary& library;
@@ -431,8 +431,8 @@ namespace Strands
 		std::unique_ptr<ConstantBuffer> skinCB;
 		std::unique_ptr<ConstantBuffer> cardCB;
 		std::unordered_map<ID3D11RasterizerState*, winrt::com_ptr<ID3D11RasterizerState>> noCullStates;
-		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> strandDepthStates[2];  // by reversed depth
-		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> cardDepthStates[2];
+		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> strandDepthStates;
+		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> cardDepthStates;
 
 		// The pass between OnSetupGeometry and OnRestoreGeometry.
 		RE::BSRenderPass* currentPass = nullptr;
@@ -440,7 +440,7 @@ namespace Strands
 		ShaderVariant* currentVariant = nullptr;
 		bool currentDepthOnly = false;  // a Utility pass: the strands' depth, if it writes depth
 		bool cardsHidden = false;
-		D3D11_VIEWPORT savedViewport{};
+		REX::W32::D3D11_VIEWPORT savedViewport{};
 		bool loggedViewportMiss = false;
 		std::unordered_set<uint32_t> loggedDepthPasses;  // Utility descriptors that drew strand depth
 
