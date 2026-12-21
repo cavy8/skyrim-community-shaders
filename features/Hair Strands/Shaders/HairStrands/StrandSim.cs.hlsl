@@ -30,9 +30,7 @@
 //     took the root segment from the last step to this one moves the rest of the strand, current
 //     and previous positions alike, by the VSP coefficient (1 when the second point's
 //     pseudo-acceleration passes the threshold, as on teleports).
-//  3. LocalShapeConstraints: each segment is pulled towards its rest direction relative to the
-//     segment before it, turned by the shortest arc from that segment's rest direction to its
-//     current one.
+//  3. LocalShapeConstraints: carry the bend plane down from the root with twist relaxation.
 //  4. LengthConstriantsWindAndCollision: wind across each segment, distance constraints in even
 //     then odd pairs, capsule collision (which stops the point), and the position delta clamp.
 //  5. TressFX's collision with the body's signed distance field (CollideHairVerticesWithSdf):
@@ -152,6 +150,24 @@ namespace HairStrandsSim
 		const float3 uv = cross(q.xyz, v);
 		const float3 uuv = cross(q.xyz, uv);
 		return v + uv * (2.0 * q.w) + uuv * 2.0;
+	}
+
+	// Minimum additional swing from the incoming material frame. Recomputing a fresh
+	// arc from bind space at each edge loses the plane of the next bend on curls.
+	// Mirrors CardsToStrands::Transport, including degenerate edges.
+	float4 Transport(float4 frame, float3 rest, float3 current)
+	{
+		if (dot(rest, rest) < 1e-12 || dot(current, current) < 1e-12)
+			return frame;
+		const float3 predicted = normalize(HairStrandsSkin::Rotate(frame, rest));
+		const float3 tangent = normalize(current);
+		const float4 swing = HairStrandsSkin::ShortestArc(predicted, tangent);
+		const float4 carried = float4(swing.w * frame.xyz + frame.w * swing.xyz + cross(swing.xyz, frame.xyz),
+			swing.w * frame.w - dot(swing.xyz, frame.xyz));
+		// Both align the tangent. Bisect only the relative twist so a tight helix
+		// can unwind after a large swing instead of accumulating roll at its tip.
+		const float4 direct = HairStrandsSkin::ShortestArc(normalize(rest), tangent);
+		return normalize(carried + (dot(carried, direct) < 0.0 ? -direct : direct));
 	}
 
 	// TressFX ApplyDistanceConstraint. The first two points of a strand are immovable
@@ -370,6 +386,7 @@ namespace HairStrandsSim
 	// of the strand. Relax only the pre-field limit, up to five percent.
 	const float fieldStretch = min(1.05, 1.0 + (HairStrandsSkin::MaxStretch - 1.0) * max(density, 1.0));
 	const float lengthScale = saturate(Strands[guide].Length / HairStrandsSim::ShortStrandLength);
+	const float shelter = 0.5 * saturate((HairStrandsSim::FullGravityLength - Strands[guide].Length) / (HairStrandsSim::FullGravityLength - HairStrandsSim::ShortStrandLength));
 	const float globalCount = GlobalRange * (float)n / max(lengthScale, 1e-4);
 	const float3 wind = HairStrandsSim::GuideWind(guide);
 	const bool haveWind = any(wind != 0.0);
@@ -396,12 +413,16 @@ namespace HairStrandsSim
 		const float3 gravity = (headUp * (support * upright) - up) * load;
 
 		// IntegrationAndGlobalShapeConstraints.
+		// Scalp hair is sheltered. Damp partly relative to the root, subtracting
+		// the translation VSP already supplies. Long exposed locks keep full drag.
+		const float3 drift = (position[0] - previous[0]) * (shelter * (1.0 - decay) * (1.0 - VspCoeff * lengthScale));
 		[loop] for (i = 0; i < n; ++i)
 		{
 			const float3 target = lerp(targetStart[i], targetEnd[i], f);
 			float3 next = target;
 			if (i >= 2) {
 				next = position[i] + decay * (position[i] - previous[i]) + gravity + (target - position[i]) * (recovery * upright);
+				next += drift;
 				if (GlobalStiffness > 0.0 && (float)i < globalCount)
 					next += GlobalStiffness * (target - next);
 			}
@@ -433,15 +454,14 @@ namespace HairStrandsSim
 		// LocalShapeConstraints.
 		[loop] for (iteration = 0; iteration < LocalIterations; ++iteration)
 		{
+			float4 frame = float4(0, 0, 0, 1);
 			[loop] for (i = 1; i + 1 < n; ++i)
 			{
 				const float3 bindPos = lerp(targetStart[i], targetEnd[i], f);
 				const float3 bindPosMinusOne = lerp(targetStart[i - 1], targetEnd[i - 1], f);
 				const float3 bindPosPlusOne = lerp(targetStart[i + 1], targetEnd[i + 1], f);
-				const float3 lastVecBindPose = HairStrandsSkin::SafeNormalize(bindPos - bindPosMinusOne, float3(0, 0, -1));
-				const float3 lastVec = HairStrandsSkin::SafeNormalize(position[i] - position[i - 1], lastVecBindPose);
-				const float4 rotGlobal = HairStrandsSim::QuatFromTwoUnitVectors(lastVecBindPose, lastVec);
-				const float3 orgPos = HairStrandsSim::MultQuaternionAndVector(rotGlobal, bindPosPlusOne - bindPos) + position[i];
+				frame = HairStrandsSim::Transport(frame, bindPos - bindPosMinusOne, position[i] - position[i - 1]);
+				const float3 orgPos = HairStrandsSkin::Rotate(frame, bindPosPlusOne - bindPos) + position[i];
 				const float3 del = localStiffness * (orgPos - position[i + 1]);
 				if (i >= 2)
 					position[i] -= del;
@@ -495,6 +515,9 @@ namespace HairStrandsSim
 			const float reach = HairStrandsSkin::MaxStretch * restLength;
 			const float3 predicted = field ? position[i] : HairStrandsSkin::LimitEdge(position[i], position[i - 1], reach, 0);
 			position[i] = predicted;
+			// The previous target is the old position minus the stored offset.
+			// previous[i] already includes VSP, so this is just the residual motion.
+			const float3 carried = (target - previous[i]) + stepOffset[i];
 			bool collided = false;
 			if (collide)
 				collided = HairStrandsSim::Collide(position[i], previous[i], target, position[i - 1], field ? 0.0 : restLength);
@@ -575,7 +598,7 @@ namespace HairStrandsSim
 				const float3 pushed = HairStrandsSkin::CollideHead(position[i], HairStrandsSkin::HeadDepth(target, head), head);
 				if (any(pushed != position[i])) {
 					position[i] = pushed;
-					previous[i] = pushed;
+					previous[i] = pushed - carried;
 				}
 			}
 			if (!field) {
@@ -607,18 +630,19 @@ namespace HairStrandsSim
 
 	// Drawn: the offsets interpolated from the step before the last to the last, at the time this
 	// frame is past the last step, and added to this frame's targets.
+	float4 drawnFrame = float4(0, 0, 0, 1);
 	[loop] for (i = 0; i < n; ++i)
 	{
 		const uint a = i > 0 ? i - 1 : 0;
 		const uint b = min(i + 1, n - 1);
 		const float3 offsetA = lerp(previousStepOffset[a], stepOffset[a], DisplayAlpha);
 		const float3 offsetB = lerp(previousStepOffset[b], stepOffset[b], DisplayAlpha);
-		const float3 restTangent = HairStrandsSkin::SafeNormalize(targetEnd[b] - targetEnd[a], float3(0, 0, -1));
-		const float3 tangent = HairStrandsSkin::SafeNormalize(targetEnd[b] + offsetB - targetEnd[a] - offsetA, restTangent);
+		const float3 restTangent = targetEnd[b] - targetEnd[a];
+		drawnFrame = HairStrandsSim::Transport(drawnFrame, restTangent, restTangent + (offsetB - offsetA));
 
 		// One whole-element write per point: fxc cannot map partial UAV writes under a branch (X4532).
 		HairStrands::GuidePoint result;
-		result.Rotation = HairStrandsSkin::ShortestArc(restTangent, tangent);
+		result.Rotation = drawnFrame;
 		result.Position = position[i];
 		result.PreviousPosition = previous[i];
 		result.PreviousPreviousPosition = i == 1 ? previousPrevious1 : previous[i];

@@ -625,9 +625,15 @@ to 32 control points.
    `vspCoeff` (less on short strands, below). That carries that share of the head's motion
    rigidly without adding velocity. When the second point's pseudo-acceleration
    `|p - 2 p' + p''|` passes `vspAccelThreshold` (a snap or a landing), the share is 1.
-3. **LocalShapeConstraints**, `localConstraintsIterations` times. From the root, each segment's
-   rest vector is turned by the shortest arc from its parent segment's rest direction to its
-   current one. The next point moves towards the end of that vector by
+3. **LocalShapeConstraints**, `localConstraintsIterations` times. Carry a rotation down the
+   guide from the pinned root. At each edge, apply the smallest additional swing that aligns
+   its rotated rest vector with the simulated edge. This preserves the plane of subsequent
+   curls even when an edge happens to lie along the rotation axis. Relax half the axial
+   rotation towards the direct rest-to-current arc at each edge to let a tight helix unwind
+   after a large swing. Both rotations map to the same tangent. Collapsed edges leave the
+   frame unchanged. The drawn normals use the same transport along interpolated tangents.
+   This geometric approximation has no independent angular inertia.
+   The next point moves towards the end of the rotated rest vector by
    `0.5 x min(localConstraintStiffness, 0.95)`, and the point before moves back by as much.
    Pinned points stay put. Below 20 samples, the correction also scales by the cube of the
    edge count divided by 19 to compensate for coarse chains resisting bends.
@@ -639,7 +645,10 @@ to 32 control points.
    `delta x clampPositionDelta^2 / |delta|^2` past `clampPositionDelta`, TressFX's formula.
 5. **Signed distance field collision** (`CollideHairVerticesWithSdf`), which TressFX runs
    after the simulation: here with the head field (below). A point inside is put back on the
-   surface and stops. TressFX does every point but the first two, followers included; the
+   surface and moves with its animated target, less the movement already supplied by VSP.
+   Stopping in world space pulled a walking fringe over the head. Short locks also damp
+   partly relative to their root (half below 10 units, fading to zero at 20).
+   TressFX does every point but the first two, followers included; the
    followers are done in `StrandSkin.cs.hlsl`.
 
 ### Around the step (not TressFX)

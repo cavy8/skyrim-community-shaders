@@ -89,6 +89,13 @@ def safe_normalize(v, fallback):
     return v / math.sqrt(lsq) if lsq > 1e-12 else fallback
 
 
+def cross3(a, b):
+    """Avoid NumPy's array-axis dispatch in the inner per-edge loop."""
+    x, y, z = a
+    i, j, k = b
+    return np.array([y * k - z * j, z * i - x * k, x * j - y * i])
+
+
 def quat_from_two_unit_vectors(u, v):
     r = 1.0 + u @ v
     if r < 1e-7:
@@ -105,9 +112,23 @@ def quat_from_two_unit_vectors(u, v):
 
 def rotate(q, v):
     """MultQuaternionAndVector, for one vector or rows of vectors."""
-    uv = np.cross(q[:3], v)
-    uuv = np.cross(q[:3], uv)
+    cross = cross3 if v.ndim == 1 else np.cross
+    uv = cross(q[:3], v)
+    uuv = cross(q[:3], uv)
     return v + uv * (2.0 * q[3]) + uuv * 2.0
+
+
+def transport(frame, rest, current):
+    """Carry the material frame down the guide with half twist relaxation."""
+    if rest @ rest < 1e-12 or current @ current < 1e-12:
+        return frame
+    predicted = rotate(frame, rest)
+    swing = shortest_arc(predicted / math.sqrt(predicted @ predicted), current / math.sqrt(current @ current))
+    xyz = swing[:3] * frame[3] + frame[:3] * swing[3] + cross3(swing[:3], frame[:3])
+    carried = np.array([*xyz, swing[3] * frame[3] - swing[:3] @ frame[:3]])
+    direct = shortest_arc(rest / math.sqrt(rest @ rest), current / math.sqrt(current @ current))
+    q = carried + (-direct if carried @ direct < 0 else direct)
+    return q / math.sqrt(q @ q)
 
 
 def shortest_arc(a, b):
@@ -116,8 +137,8 @@ def shortest_arc(a, b):
     if d < -0.9999:
         axis = np.cross(a, [1.0, 0, 0]) if abs(a[0]) < 0.9 else np.cross(a, [0, 1.0, 0])
         return np.array([*(axis / np.linalg.norm(axis)), 0.0])
-    q = np.array([*np.cross(a, b), 1.0 + d])
-    return q / np.linalg.norm(q)
+    q = np.array([*cross3(a, b), 1.0 + d])
+    return q / math.sqrt(q @ q)
 
 
 def closest_on_segment(p, a, b):
@@ -864,6 +885,8 @@ class Guide:
             upright = max(up[2], 0.0)
             gravity = load * (support * upright * up - np.array([0., 0., 1.]))
             new[2:] = position[2:] + decay * (position[2:] - previous[2:]) + gravity + recovery * upright * (t[2:] - position[2:])
+            shelter = 0.5 * np.clip((FULL_GRAVITY_LENGTH - self.length) / (FULL_GRAVITY_LENGTH - SHORT_STRAND_LENGTH), 0., 1.)
+            new[2:] += shelter * (1 - decay) * (1 - style["vsp"] * length_scale) * (position[0] - previous[0])
             if style["global_stiffness"] > 0.0:
                 held = np.arange(n) < global_count
                 held[:2] = False
@@ -882,10 +905,10 @@ class Guide:
 
             # LocalShapeConstraints.
             for _ in range(style["local_iterations"]):
+                frame = np.array([0., 0., 0., 1.])
                 for i in range(1, n - 1):
-                    last_bind = safe_normalize(t[i] - t[i - 1], np.array([0, 0, -1.0]))
-                    last = safe_normalize(position[i] - position[i - 1], last_bind)
-                    org = rotate(quat_from_two_unit_vectors(last_bind, last), t[i + 1] - t[i]) + position[i]
+                    frame = transport(frame, t[i] - t[i - 1], position[i] - position[i - 1])
+                    org = rotate(frame, t[i + 1] - t[i]) + position[i]
                     d = local * (org - position[i + 1])
                     if i >= 2:
                         position[i] = position[i] - d
@@ -918,6 +941,7 @@ class Guide:
                 if sdf is None:
                     position[i] = limit_edge(position[i], position[i - 1], reach)
                 predicted = position[i].copy()
+                carried = (t[i] - previous[i]) + self.step_offset[i]
                 collided = False
                 for ca, cb, radius in colliders:
                     target_distance = np.linalg.norm(t[i] - closest_on_segment(t[i], ca, cb))
@@ -961,7 +985,7 @@ class Guide:
                 if head_field is not None:
                     pushed = head_field.collide(position[i], head_field.depth(t[i], head_at), head_at)
                     if np.any(pushed != position[i]):
-                        position[i], previous[i] = pushed, pushed.copy()
+                        position[i], previous[i] = pushed, pushed - carried
                 if sdf is None:
                     resolved = limit_edge(position[i], position[i - 1], reach, position[i] - predicted)
                     previous[i] += resolved - position[i]
@@ -1261,6 +1285,9 @@ def check_head_field():
         for style_name in ("straight", "locs"):
             log = run(rest, PRESETS[style_name], 60, motion, 4.0, head_field=field)
             depth = deepest(log, motion)
+            if motion_name == "walking":
+                drift = max(deviation(row) for row in log)
+                results.append((f"{style_name} fringe stays near the brow on a walk", drift < 2., f"peak drift {drift:.3f}"))
             results.append((f"{style_name} fringe stays out of the head {motion_name}", depth <= 0.05, f"{depth:.2f} units deep"))
     return results
 
@@ -1616,6 +1643,15 @@ def ringlet(n=32):
 
 def check_shape():
     results = []
+    # Swing a lock 90 degrees about z. A segment along z cannot reveal that
+    # rotation on its own. The next bend still belongs in the rotated plane.
+    x, y, z = np.eye(3)
+    frame = transport(np.array([0., 0., 0., 1.]), x, y)
+    frame = transport(frame, z, z)
+    frame = transport(frame, x, np.zeros(3))
+    # Half the axial twist relaxes at the second edge, none at the collapsed one.
+    error = np.linalg.norm(rotate(frame, x) - (x + y) / math.sqrt(2))
+    results.append(("bend plane survives axial and collapsed edges", error < 1e-6, f"error {error:.6f}"))
     rest = ringlet()
     log = run(rest, DEFAULT, 60, still, 4.0)
     drift = max(deviation(row) for row in log)

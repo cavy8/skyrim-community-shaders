@@ -57,7 +57,7 @@ namespace HairStrands
 	// for any camera.
 	struct GuidePoint
 	{
-		float4 Rotation;  // shortest arc from the target's tangent to the drawn tangent
+		float4 Rotation;  // transported frame from the target to the drawn curve
 		float3 Position;  // TressFX's g_HairVertexPositions: at the last step
 		float Pad0;
 		float3 PreviousPosition;  // g_HairVertexPositionsPrev: at the step before (Verlet history)

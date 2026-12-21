@@ -4663,11 +4663,22 @@ namespace CardsToStrands
 		};
 
 		/** @brief Carries a running turn on from one segment to the next: the shortest arc from where it points a_rest to a_now, after it. */
-		Quat Transport(const Quat& a_turn, const Vec3& a_rest, const Vec3& a_now)
+		Quat Transport(const Quat& a_turn, const Vec3& a_rest, const Vec3& a_now, bool a_relaxTwist = false)
 		{
 			if (a_rest.LengthSquared() < 1e-12f || a_now.LengthSquared() < 1e-12f)
 				return a_turn;
-			return Quat::Arc(a_turn.Rotate(a_rest).Normalized(), a_now.Normalized()) * a_turn;
+			const Vec3 now = a_now.Normalized();
+			const Quat carried = Quat::Arc(a_turn.Rotate(a_rest).Normalized(), now) * a_turn;
+			if (!a_relaxTwist)
+				return carried;
+
+			// Both rotations align the tangent. Bisect only their relative twist.
+			const Quat direct = Quat::Arc(a_rest.Normalized(), now);
+			const float sign = direct.x * carried.x + direct.y * carried.y + direct.z * carried.z + direct.w * carried.w < 0 ? -1.0f : 1.0f;
+			const Vec3 v(carried.x + sign * direct.x, carried.y + sign * direct.y, carried.z + sign * direct.z);
+			const float w = carried.w + sign * direct.w;
+			const float scale = 1.0f / std::sqrt(v.LengthSquared() + w * w);
+			return { v.x * scale, v.y * scale, v.z * scale, w * scale };
 		}
 
 		Vec3 ClosestOnSegment(const Vec3& a_p, const Vec3& a_a, const Vec3& a_b)
@@ -5168,6 +5179,7 @@ namespace CardsToStrands
 			const float load = a_motion.gravity * gravityScale * h * h;
 			const float recovery = load * support / std::max({ 0.5f * (r[n - 1] - r[0]).Length(), 0.2f * length, 4.0f });
 			const float lengthScale = std::clamp(length / kShortStrandLength, 0.0f, 1.0f);
+			const float shelter = 0.5f * std::clamp((kFullGravityLength - length) / (kFullGravityLength - kShortStrandLength), 0.0f, 1.0f);
 			const float globalCount = a_motion.globalRange * static_cast<float>(n) / std::max(lengthScale, 1e-4f);
 			// TressFX mixes its four wind vectors per strand, so neighbouring strands blow apart.
 			const float a = static_cast<float>(g % 20) / 20.0f;
@@ -5185,10 +5197,12 @@ namespace CardsToStrands
 				const Vec3 headUp = SafeNormalize(pose.ApplyLinear(up), up);
 				const float upright = std::max(headUp.z, 0.0f);
 				const Vec3 gravity = (headUp * (support * upright) - up) * load;
+				const Vec3 drift = (pos[0] - prev[0]) * (shelter * (1.0f - decay) * (1.0f - a_motion.vspCoeff * lengthScale));
 				for (uint32_t i = 0; i < n; ++i) {
 					Vec3 next = t[i];
 					if (i >= 2) {
 						next = pos[i] + (pos[i] - prev[i]) * decay + gravity + (t[i] - pos[i]) * (recovery * upright);
+						next += drift;
 						if (a_motion.globalStiffness > 0.0f && static_cast<float>(i) < globalCount)
 							next += (t[i] - next) * a_motion.globalStiffness;
 					}
@@ -5210,13 +5224,12 @@ namespace CardsToStrands
 					prev[i] = Vec3::Lerp(prev[i], rotation.Rotate(prev[i]) + translation, vsp);
 				}
 
-				// LocalShapeConstraints.
+				// Transport the bend plane from the pinned root, as on a retained chain.
 				for (uint32_t iteration = 0; iteration < a_motion.localIterations; ++iteration) {
+					Quat frame;
 					for (uint32_t i = 1; i + 1 < n; ++i) {
-						const Vec3 lastVecBindPose = SafeNormalize(t[i] - t[i - 1], Vec3(0.0f, 0.0f, -1.0f));
-						const Vec3 lastVec = SafeNormalize(pos[i] - pos[i - 1], lastVecBindPose);
-						const TfxQuat rotGlobal = TfxQuat::FromTwoUnitVectors(lastVecBindPose, lastVec);
-						const Vec3 orgPos = rotGlobal.Rotate(t[i + 1] - t[i]) + pos[i];
+						frame = Transport(frame, t[i] - t[i - 1], pos[i] - pos[i - 1], true);
+						const Vec3 orgPos = frame.Rotate(t[i + 1] - t[i]) + pos[i];
 						const Vec3 del = (orgPos - pos[i + 1]) * localStiffness;
 						if (i >= 2)
 							pos[i] -= del;
@@ -5248,6 +5261,7 @@ namespace CardsToStrands
 				for (uint32_t i = 2; i < n; ++i) {
 					const float reach = kMaxStretch * (t[i] - t[i - 1]).Length();
 					pos[i] = LimitEdge(pos[i], pos[i - 1], reach);
+					const Vec3 carried = (t[i] - prev[i]) + stepOff[i];
 					Vec3 delta = pos[i] - prev[i];
 					const float speedSquared = delta.LengthSquared();
 					if (speedSquared > clamp * clamp) {
@@ -5256,8 +5270,10 @@ namespace CardsToStrands
 					}
 					if (collideHead) {
 						const Vec3 pushed = CollideHead(*a_headShape, head, pos[i], HeadDepth(*a_headShape, head, t[i]));
-						if (!(pushed == pos[i]))
-							pos[i] = prev[i] = LimitEdge(pushed, pos[i - 1], reach, pushed - pos[i]);
+						if (!(pushed == pos[i])) {
+							pos[i] = LimitEdge(pushed, pos[i - 1], reach, pushed - pos[i]);
+							prev[i] = pos[i] - carried;
+						}
 					}
 				}
 
