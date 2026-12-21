@@ -225,6 +225,7 @@ namespace CardsToStrands
 			int32_t sameAs = -1;   // an earlier triangle on the same welded vertices (dropped as its copy)
 			float streaks = 1.0f;  // how clearly the painted strands its UV island samples run one way (PaintedAxes coherence)
 			bool fromFlowMap = false;
+			bool preserve = false;  // solid or unmappable island, retains its original skin
 			bool valid = false;  // converted: flow, tracing, strands
 		};
 
@@ -570,7 +571,9 @@ namespace CardsToStrands
 			Generator(const CardMesh& a_mesh, const Settings& a_settings) :
 				mesh(a_mesh), settings(a_settings), rng(a_settings.seed * 0x9E3779B9u + static_cast<uint32_t>(a_mesh.positions.size())),
 				useCoverage(!a_mesh.coverage.Empty() && a_settings.coverageThreshold > 0.0f),
-				spacing(std::clamp(a_settings.clumpSize, kMinGuideSpacing, kMaxGuideSpacing))
+				// Trace at least two source paths per groom pitch before reducing
+				// them to guides. A wide clump can span several distinct locks.
+				spacing(std::clamp(std::min(a_settings.clumpSize, 0.5f * a_settings.groom.guideSpacing), kMinGuideSpacing, kMaxGuideSpacing))
 			{}
 
 			bool Run(Result& o_result, std::string& o_error);
@@ -579,6 +582,7 @@ namespace CardsToStrands
 			// Card analysis.
 			void Weld();
 			void BuildTriangles();
+			void ProtectGeometry();
 			void BuildAdjacency();
 			void BuildComponents();
 			void DropBackFaces();
@@ -1141,6 +1145,101 @@ namespace CardsToStrands
 			return totalArea > 0.0f ? mapArea / totalArea : 0.0f;
 		}
 
+		// Read topology before UV flow, on positions alone. Hard normals and atlas seams
+		// split a bead into apparent cards. Conversely, counting both sides of a ribbon
+		// makes it look watertight. Collapse coincident faces before measuring the boundary.
+		void Generator::ProtectGeometry()
+		{
+			struct Edge
+			{
+				uint32_t face;
+				uint32_t count;
+				float length;
+			};
+			struct Island
+			{
+				float area = 0;
+				float perimeter = 0;
+				uint32_t rims = 0;
+				bool manifold = true;
+				bool mapped = false;
+			};
+			DisjointSets islands(tris.size()), boundary(mesh.positions.size());
+			std::unordered_map<uint64_t, uint32_t> faces;
+			std::unordered_map<uint64_t, Edge> edges;
+			faces.reserve(tris.size());
+			edges.reserve(2 * tris.size());
+			for (uint32_t t = 0; t < tris.size(); ++t) {
+				const auto& tri = tris[t];
+				if (tri.area <= 0.0f)
+					continue;
+				if (auto [it, fresh] = faces.try_emplace(tri.positionKey, t); !fresh) {
+					islands.Unite(t, it->second);
+					continue;
+				}
+				for (int i = 0; i < 3; ++i) {
+					const auto a = tri.v[i], b = tri.v[(i + 1) % 3];
+					const auto [lo, hi] = std::minmax(positionId[a], positionId[b]);
+					const uint64_t key = (static_cast<uint64_t>(lo) << 32) | hi;
+					auto [edge, fresh] = edges.try_emplace(key, Edge{ t, 1, (Position(a) - Position(b)).Length() });
+					if (!fresh) {
+						++edge->second.count;
+						islands.Unite(t, edge->second.face);
+					}
+				}
+			}
+			std::vector<Island> stats(tris.size());
+			std::vector<uint32_t> degree(mesh.positions.size());
+			for (const auto& [key, edge] : edges) {
+				auto& island = stats[islands.Find(edge.face)];
+				if (edge.count == 1) {
+					const auto a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key);
+					boundary.Unite(a, b);
+					++degree[a];
+					++degree[b];
+					island.perimeter += edge.length;
+				} else if (edge.count > 2)
+					island.manifold = false;
+			}
+			// A boundary shared at a vertex is ambiguous. Reject the topology
+			// classification for both surfaces if the rim branches there.
+			std::vector<bool> counted(mesh.positions.size());
+			for (const auto& [key, t] : faces) {
+				auto& island = stats[islands.Find(t)];
+				island.area += tris[t].area;
+				for (auto v : tris[t].v) {
+					const auto p = positionId[v];
+					if (!degree[p])
+						continue;
+					if (degree[p] != 2)
+						island.manifold = false;
+					const auto rim = boundary.Find(p);
+					if (!counted[rim]) {
+						++island.rims;
+						counted[rim] = true;
+					}
+				}
+			}
+			for (uint32_t t = 0; t < tris.size(); ++t)
+				if (tris[t].valid)
+					stats[islands.Find(t)].mapped = true;
+			for (uint32_t t = 0; t < tris.size(); ++t) {
+				const auto& island = stats[islands.Find(t)];
+				if (choice[t] != RegionChoice::Auto || island.area == 0)
+					continue;
+				// An open-ended loc has two short rims even when its centreline
+				// curls back on itself. A flat card (including one with a hole)
+				// has 4*pi*area/perimeter^2 <= 1. Allow curvature in ordinary caps.
+				const float p2 = island.perimeter * island.perimeter;
+				const bool tube = island.rims == 2 && 4.0f * kPi * island.area > 1.5f * p2;
+				const bool capped = island.rims == 1 && 4.0f * kPi * island.area > 4.0f * p2;
+				if (!island.mapped || (settings.keepWoven && island.manifold && (!island.rims || tube || capped))) {
+					tris[t].valid = false;
+					tris[t].preserve = true;
+				}
+			}
+		}
+
 		void Generator::BuildAdjacency()
 		{
 			std::unordered_map<uint64_t, std::pair<uint32_t, int>> edges;
@@ -1243,9 +1342,12 @@ namespace CardsToStrands
 				return mesh.boneBindPositions[bone] + Vec3(0.0f, 0.0f, kSkullCentreOffset);
 			// No head bone (wigs on odd skeletons): a point just under the top of the mesh.
 			Vec3 lo(FLT_MAX), hi(-FLT_MAX);
-			for (const auto& p : mesh.positions) {
-				lo = Vec3::Min(lo, p);
-				hi = Vec3::Max(hi, p);
+			for (const auto& tri : tris) {
+				if (tri.valid)
+					for (const auto v : tri.v) {
+						lo = Vec3::Min(lo, Position(v));
+						hi = Vec3::Max(hi, Position(v));
+					}
 			}
 			return { 0.5f * (lo.x + hi.x), 0.5f * (lo.y + hi.y), hi.z - 8.0f };
 		}
@@ -1564,18 +1666,23 @@ namespace CardsToStrands
 
 			const float budget = Limits::kMaxCardGuides * kRootBudgetShare;
 			const float acceptance = total > budget ? budget / total : 1.0f;
+			// Carry the fractional pitch across subdivided edges of the same sheet.
+			// Independent stochastic rounding can miss a whole lock even when its
+			// upstream boundary is several pitches wide.
+			std::vector<float> phase(tris.size(), 0.5f);
 			for (const auto& root : roots) {
 				const auto& tri = tris[root.tri];
-				KeyedRandom random(1, root.tri * 3u + static_cast<uint32_t>(root.edge), settings.seed);
-				const uint32_t count = static_cast<uint32_t>(root.expected * acceptance + random());
+				const float width = root.expected * acceptance;
+				auto& next = phase[tri.component];
 				const Vec3 a = Position(tri.v[root.edge]), b = Position(tri.v[(root.edge + 1) % 3]);
 				const Vec3 centre = (Position(tri.v[0]) + Position(tri.v[1]) + Position(tri.v[2])) / 3.0f;
-				for (uint32_t j = 0; j < count; ++j) {
-					const float s = (j + random()) / count;
+				for (; next < width; next += 1.0f) {
+					const float s = next / width;
 					// Just inside the edge, so the first step starts in this triangle.
 					const Vec3 p = Vec3::Lerp(Vec3::Lerp(a, b, s), centre, 0.002f);
 					TryAddGuide(root.tri, p, Limits::kMaxStrandLength, true, true);
 				}
+				next -= width;
 			}
 		}
 
@@ -3176,6 +3283,12 @@ namespace CardsToStrands
 			regionOf.assign(triCount, Region::Strands);
 			chainOf.assign(triCount, -1);
 			std::vector<bool> labelled(triCount, false);
+			for (uint32_t t = 0; t < triCount; ++t) {
+				if (tris[t].preserve) {
+					regionOf[t] = Region::Cards;
+					labelled[t] = true;
+				}
+			}
 			for (const auto& piece : woven) {
 				for (uint32_t t : piece.tris) {
 					regionOf[t] = piece.region;
@@ -4094,13 +4207,14 @@ namespace CardsToStrands
 				return;
 
 			// It grows over the fitted scalp, and keeps out of it only where the scalp was fitted (over
-			// the top of the head), not down the neck where hair hangs free. The scalp lies on the
-			// innermost hair, not the skull, so with no clearance: one would lift that hair.
+			// the top of the head), not down the neck where hair hangs free. Keep the
+			// roots pinned and ease in a small clearance for chords between samples
+			// that would otherwise cut through the curved surface.
 			const HeadShape surface{ a_scalp.centre, [&a_scalp](const Vec3& a_d) { return a_scalp.Radius(a_d); } };
 			const HeadShape collider{ a_scalp.centre, [&a_scalp](const Vec3& a_d) { return a_d.z < kCapMinZ ? 0.0f : a_scalp.Radius(a_d); } };
 			GroomSettings groomSettings = settings.groom;
 			groomSettings.seed = settings.seed;
-			groomSettings.clearance = 0.0f;
+			groomSettings.clearance = std::clamp(settings.groom.clearance, 0.0f, 0.1f);
 			o_result.groom = groomSettings;
 			MakeGuides(cards, surface, groomSettings, o_result.groomGuides, o_result.partings, &collider);
 			o_result.stats.groomGuides = static_cast<uint32_t>(o_result.groomGuides.size());
@@ -4181,6 +4295,31 @@ namespace CardsToStrands
 			std::vector<uint32_t> order(o_result.StrandCount());
 			std::iota(order.begin(), order.end(), 0u);
 			std::shuffle(order.begin(), order.end(), rng);
+			// Simulation uses the prefix even when LOD draws fewer strands. A random
+			// sample alone can leave thin locks entirely driven by a different layer.
+			// Swap a duplicate out for the first member of each missing lock, within
+			// the existing dispatch budget. Leave area fuzz uniformly shuffled.
+			const uint32_t count = o_result.StrandCount();
+			o_result.guideCount = std::min(count, std::clamp((count + Limits::kStrandsPerGuide - 1) / Limits::kStrandsPerGuide, Limits::kMinGuides, Limits::kMaxGuides));
+			if (o_result.stats.seedingUsed != Seeding::Area) {
+				std::unordered_set<uint32_t> represented;
+				std::vector<uint32_t> spare;
+				for (uint32_t i = 0; i < count; ++i) {
+					const auto& strand = o_result.strands[order[i]];
+					const auto lock = strand.groomGuide != Strand::kNone ? strand.groomGuide :
+					                                                      static_cast<uint32_t>(o_result.groomGuides.size()) + strand.cardGuide;
+					const bool first = represented.insert(lock).second;
+					if (i < o_result.guideCount) {
+						if (!first)
+							spare.push_back(i);
+					} else if (spare.empty()) {
+						break;
+					} else if (first) {
+						std::swap(order[i], order[spare.back()]);
+						spare.pop_back();
+					}
+				}
+			}
 			std::vector<StrandPoint> shuffledPoints(o_result.points.size());
 			std::vector<Strand> shuffledStrands(o_result.strands.size());
 			for (uint32_t i = 0; i < order.size(); ++i) {
@@ -4197,9 +4336,13 @@ namespace CardsToStrands
 			const uint32_t points = o_result.pointsPerStrand;
 			if (strands == 0 || points < 2)
 				return;
-			// The list is shuffled, so its first strands are an even thinning of the hair.
-			const uint32_t guideCount = std::min(strands, std::clamp((strands + Limits::kStrandsPerGuide - 1) / Limits::kStrandsPerGuide, Limits::kMinGuides, Limits::kMaxGuides));
-			o_result.guideCount = guideCount;
+			const uint32_t guideCount = o_result.guideCount;
+			std::vector<uint32_t> representative(o_result.groomGuides.size(), Strand::kNone);
+			for (uint32_t g = 0; g < guideCount; ++g) {
+				const auto owner = o_result.strands[g].groomGuide;
+				if (owner < representative.size())
+					representative[owner] = g;
+			}
 
 			// The point a_distance from a strand's root (clamped to its ends).
 			const auto at = [&](uint32_t a_strand, float a_distance) {
@@ -4227,8 +4370,8 @@ namespace CardsToStrands
 			}
 
 			std::vector<std::pair<float, uint32_t>> candidates;
-			// A strand follows the nearby guide that runs most like it: closest at its root,
-			// middle and tip, each compared with the guide's point at the same distance from
+			// A strand follows the nearby guide that runs most like it: five points
+			// along it, each compared with the guide's point at the same distance from
 			// the root. Guides shorter than the strand lose on the tip, and guides of another
 			// lock that only share the root area lose on the middle and tip.
 			for (uint32_t s = 0; s < strands; ++s) {
@@ -4237,11 +4380,16 @@ namespace CardsToStrands
 					continue;
 				}
 				const float length = o_result.strands[s].length;
-				const Vec3 probes[3] = { at(s, 0.0f), at(s, 0.5f * length), at(s, length) };
+				const Vec3 probes[5] = { at(s, 0.0f), at(s, 0.25f * length), at(s, 0.5f * length), at(s, 0.75f * length), at(s, length) };
+				const auto owner = o_result.strands[s].groomGuide;
 				const auto cost = [&](uint32_t a_guide) {
 					float sum = 0.0f;
-					for (int k = 0; k < 3; ++k)
-						sum += (probes[k] - at(a_guide, 0.5f * k * length)).LengthSquared();
+					for (int k = 0; k < 5; ++k)
+						sum += (probes[k] - at(a_guide, 0.25f * k * length)).LengthSquared();
+					// Prefer motion within a lock unless another guide lies
+					// appreciably closer. Never rigidly couple a long tip to a stub.
+					if (owner != o_result.strands[a_guide].groomGuide)
+						sum += 5.0f * 0.5f * 0.5f;
 					return sum;
 				};
 				uint32_t best = 0;
@@ -4272,6 +4420,15 @@ namespace CardsToStrands
 							bestCost = c;
 							best = g;
 						}
+					}
+				}
+				// A crowded root neighbourhood can truncate the lock's own
+				// representative out of the candidate list.
+				if (owner < representative.size() && representative[owner] != Strand::kNone) {
+					const auto g = representative[owner];
+					if (const float c = cost(g); c < bestCost) {
+						bestCost = c;
+						best = g;
 					}
 				}
 				if (bestCost == FLT_MAX) {
@@ -4311,14 +4468,40 @@ namespace CardsToStrands
 				o_error = "empty mesh";
 				return false;
 			}
+			if (mesh.indices.size() % 3 != 0 || std::ranges::any_of(mesh.indices, [&](uint32_t v) { return v >= mesh.positions.size(); })) {
+				o_error = "invalid triangle indices";
+				return false;
+			}
+			if (!mesh.normals.empty() && mesh.normals.size() != mesh.positions.size()) {
+				o_error = "incomplete normal data";
+				return false;
+			}
 			if (mesh.uvs.size() != mesh.positions.size()) {
 				o_error = "the mesh has no texture coordinates";
 				return false;
+			}
+			// The weld key quantizes each coordinate into 21 signed bits. Reject
+			// corrupt vertices before rounding or using UVs as texture addresses.
+			const auto finite = [](const Vec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
+			for (size_t v = 0; v < mesh.positions.size(); ++v) {
+				const auto& p = mesh.positions[v];
+				const auto& uv = mesh.uvs[v];
+				if (!finite(p) || std::max({ std::abs(p.x), std::abs(p.y), std::abs(p.z) }) * kWeldScale >= 1048575.0f ||
+					!std::isfinite(uv.x) || !std::isfinite(uv.y) || (!mesh.normals.empty() && !finite(mesh.normals[v]))) {
+					o_error = "invalid hair vertex";
+					return false;
+				}
 			}
 			step = std::clamp(settings.segmentLength * 0.5f, 0.2f, 1.0f);
 
 			Weld();
 			BuildTriangles();
+			ResolveChoices();
+			ProtectGeometry();
+			if (std::ranges::none_of(tris, [](const Triangle& t) { return t.valid; })) {
+				o_error = "no loose hair with usable texture coordinates";
+				return false;
+			}
 			BuildAdjacency();
 			BuildComponents();
 			DropBackFaces();
@@ -4351,7 +4534,6 @@ namespace CardsToStrands
 				for (uint16_t bone : bones)
 					chainBoneBase = std::max<uint32_t>(chainBoneBase, bone + 1u);
 			// Braids, ties and buns stay cards: what is left of the cards becomes strands.
-			ResolveChoices();
 			FindWoven(o_result.scalp);
 			o_result.stats.convertedTriangles = static_cast<uint32_t>(std::ranges::count_if(tris, [](const Triangle& t) { return t.valid; }));
 

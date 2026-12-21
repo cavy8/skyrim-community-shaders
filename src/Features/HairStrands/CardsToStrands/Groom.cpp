@@ -1379,9 +1379,15 @@ namespace CardsToStrands
 		const auto same = [&](const Sample& a_a, const Sample& a_b) {
 			// Similar root-relative shapes can still end at different locks/layers. Rebinding
 			// their roots onto one scalp edge must not erase those distinct source tips.
-			if ((a_a.points.back().position - a_b.points.back().position).LengthSquared() > spacing * spacing)
+			// Root spacing controls scalp density. Along the length a single guide
+			// represents only half that pitch on either side. Test both the ends
+			// and the intervening arcs so a loop returning to the same tip survives.
+			const float reach = 0.5f * spacing;
+			if ((a_a.points.back().position - a_b.points.back().position).LengthSquared() > reach * reach)
 				return false;
 			const Gap ab = gap(a_a, a_b), ba = gap(a_b, a_a);
+			if (std::min(ab.distance, ba.distance) > reach)
+				return false;
 			if (ab.distance <= kOnHair || ba.distance <= kOnHair || further(a_a, a_b) || further(a_b, a_a))
 				return true;
 			// Either way round: a sample further along a card lies on the hair of one nearer its

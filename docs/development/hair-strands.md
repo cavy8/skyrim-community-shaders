@@ -438,25 +438,23 @@ these hold:
 1. It belongs to an actor and uses the hair-tint material, the one the HAIR technique (and
    so Hair Specular and Hair Backlighting) treats as hair. Beads, ties and other solid parts
    of a hair mesh keep their own material and stay as they are.
-2. It has an alpha property (test or blend). Hair cards always do.
-3. It is a head part of type **Hair**, or it is not a head part at all (a wig worn as
-   equipment). Brows, lashes, beards and eyes are hair-tinted too, but their types are
-   Eyebrows, Misc or FacialHair, so they keep their cards.
+2. It has an alpha property (test or blend), a diffuse texture and readable skinned geometry.
+3. Under the face node it belongs to a **Hair** head part. Outside that node it belongs
+   to a worn model or uses a hair or long-hair partition. Shape names indicating collision
+   proxies, accessories, braids or locs are excluded, including when grouping siblings.
+   A name covering an entire mixed hairstyle can keep loose hair as cards too.
 
-The Misc extra parts of a Hair part are either its hairline or a second layer of the same
-hair. Checked on 2026-09-28 against `Skyrim.esm` and `KS Hairdo's.esp`: every hairline is a
-Misc extra part, and KS "HL" parts reuse the hair's mesh (identical vertex and triangle
-counts). A Misc extra part is hidden while a strand shape of the same actor with the same
-counts draws strands; if the part is alpha-tested and that hair blended (every KS hair), the
-part's passes draw the strands. Otherwise it keeps its cards: a hairline is a scalp cap that stays
-under the strands, where it covers the gaps between them. Two Hair shapes of one actor with
-identical counts are handled the same way: the first seen becomes strands, the other is
-hidden.
+An extra hairline part keeps its original geometry unless a matching strand draw replaces
+it. A match needs the same actor, diffuse and signature of positions, UVs, triangles,
+bone names, bind origins and skin influences. This also applies to two primary Hair
+shapes. Vertex counts alone cannot distinguish mirrored locks. Reordered copies can
+remain visible. When the matching layer is alpha-tested and the primary is blended,
+the alpha-tested passes draw the strands for depth and deferred lighting.
 
 Since `0-8-0` a hair split into several shapes on one texture converts as one, as the hair
 designer converts it (`FindShapeGroup`): the shapes that pass the checks above under the same
 head part (for a wig, the same parent node) and name the same diffuse texture, in scene order,
-a second copy of a shape (same counts) counting as that shape. The first shape hosts: it reads
+a second copy of a shape (same signature) counting as that shape. The first shape hosts: it reads
 every shape's mesh, takes them into its own skin space through the bind pose of the bone each
 leans on most, and its strands and kept cards stand for them all, drawn with its material and
 under its style. The others are *hosted*: hidden, like a layer, while the host draws strands,
@@ -533,10 +531,11 @@ earlier, kept for the history of the fixes they mention.
    more than about 100° apart), where the flow reverses, or where it re-enters a triangle
    it already crossed (other than stepping straight back): flow circling a bun or a closed
    lock would otherwise wind round to the 200-unit cap.
-4. **Seed.** Roots are placed along boundary edges the flow enters, `density` per unit of
-   width across the flow (85% of the 40k strand cap). A fill pass adds whole streamlines
-   through any triangle the roots under-visited. `seeding: auto` switches to area seeding
-   (short strands scattered over the surface) when the median strand is under 1 unit.
+4. **Seed.** Place source guides along the incoming edges of each sheet at a pitch
+   bounded by half the groom guide spacing. Carry unused fractions of a pitch over
+   to the next edge. A fill pass adds streamlines through triangles the roots missed.
+   Automatic seeding grows short hair directly on the surface when at least half the
+   traced length comes from guides shorter than one unit.
 5. **Trim to the painted hair.** With a coverage mask (the diffuse alpha, read back at no
    more than 512 texels across), each traced streamline keeps only the run from its first
    point whose alpha reaches `coverageThreshold` to the last one before a transparent gap of
@@ -552,14 +551,14 @@ earlier, kept for the history of the fixes they mention.
    optional twist) towards the clump's longest strand at the same distance from the root,
    so the clump centre is a real strand on the hair surface. Members whose roots leave the
    cell more than 60° away from that strand (a parting, a crown whorl) are not pulled.
-   Because of the shuffle, any prefix of the strand list is an even thinning, which is
-   what LOD draws.
-7. **Guides.** The first strands of the shuffled list are the simulated guides: one per 8
-   strands, 64 to 4,096. Each other strand follows the guide nearest its root that runs
-   most like it: the smallest sum of squared distances at its root, middle and tip, each
-   compared with the guide's point at the same distance from the root. A shorter guide
-   loses on the tip, and a guide from another lock that only shares the root area loses on
-   the middle and tip. `StrandInfo.guide` holds the choice; a guide names itself.
+   LOD draws a prefix of this list.
+7. **Guides.** The first strands are simulated, one per eight strands, bounded to
+   64–4,096 and the available count. For scalp and tied hair, a lock missing from this
+   sample replaces a duplicate while slots remain. Each follower compares five points
+   at equal distances along its length against nearby guides and its own groom guide's
+   representative. Switching groom guides adds the cost of half a unit of separation
+   at each point. This helps crossing locks move independently. `StrandInfo.guide`
+   holds the choice and a simulated guide names itself.
 8. **Head collider.** A sphere round the skull centre (the `NPC Head` bone + 5 units up)
    with the radius at which only 2% of strand points lie inside (× 0.95, clamped to 2–10
    units).
@@ -1017,7 +1016,9 @@ with no `match` applies to all hair.
 -   The global **Convert** setting chooses between *All hair (automatic)* and *Authored
     styles only*. With the second, hair with no entry keeps its cards. `"enabled": false`
     excludes a hair in either mode.
--   `preset: auto` (the default) guesses from the head part, model and shape names:
+-   With no authored entry or sidecar, automatic conversion follows the mesh and texture
+    without imposing procedural curls, waves or twists inferred from a name.
+    Within an authored entry, `preset: auto` guesses from the head part, model and shape names.
     `afro`/`coil`/`kink`/`4c` → coily, `locs`/`dread`/`braid`/`twist`/`cornrow` → locs,
     `curl`/`ringlet` → curly, `wave`/`wavy` → wavy, anything else → straight.
 -   Fields: generation (`seeding`, `flowAxis`, `density`, `segmentLength`, `lengthScale`,

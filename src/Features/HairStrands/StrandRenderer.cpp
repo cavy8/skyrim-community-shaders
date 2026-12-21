@@ -190,6 +190,23 @@ namespace Strands
 			return alpha->GetAlphaTesting() || alpha->GetAlphaBlending();
 		}
 
+		bool HasHairSlot(RE::NiSkinInstance* a_skin)
+		{
+			auto* dismember = netimmerse_cast<RE::BSDismemberSkinInstance*>(a_skin);
+			if (!dismember)
+				return false;
+			const auto& data = dismember->GetRuntimeData();
+			if (!data.partitions || data.numPartitions <= 0 || static_cast<uint32_t>(data.numPartitions) > a_skin->skinPartition->numPartitions)
+				return false;
+			for (int32_t i = 0; i < data.numPartitions; ++i) {
+				const auto slot = data.partitions[i].slot;
+				// Hair and long hair, including the corresponding dismember slots.
+				if (slot == 31 || slot == 41 || slot == 131 || slot == 141)
+					return true;
+			}
+			return false;
+		}
+
 		// The hair-tint material: what the HAIR technique, and so every hair shading feature,
 		// treats as hair. Hair worn as equipment (wigs) has only this to go by.
 		bool IsHairTintShader(const RE::BSShaderProperty* a_property)
@@ -289,6 +306,49 @@ namespace Strands
 			return { a_point.x, a_point.y, a_point.z };
 		}
 
+		// Geometry labels are negative evidence only. Never infer loose fibres from
+		// a filename, or assign procedural curls to a shape already modelling them.
+		bool IsProtectedShape(const RE::BSGeometry* a_geometry)
+		{
+			const std::string name = ToLower(a_geometry->name.c_str());
+			if (name.starts_with("virtual"))
+				return true;
+			for (const auto token : { "collision", "collider", "proxy", "hairpin", "hairband", "hairtie", "barrette", "bead", "jewel",
+			         "ornament", "earring", "tiara", "dread", "locs", "cornrow", "braid", "plait" })
+				if (name.find(token) != std::string::npos)
+					return true;
+			return false;
+		}
+
+		// Called on discovery, never per draw. Equal counts are common for
+		// mirrored strips and repeated ornaments. Require matching bind geometry,
+		// texture coordinates, skin and topology before suppressing another draw.
+		uint64_t ShapeSignature(RE::BSGeometry* a_geometry, std::unordered_map<RE::BSGeometry*, uint64_t>& a_cache)
+		{
+			auto [slot, fresh] = a_cache.try_emplace(a_geometry, 0);
+			if (!fresh)
+				return slot->second;
+			HairMeshData mesh;
+			std::string error;
+			if (!ExtractHairMesh(a_geometry, mesh, error))
+				return 0;
+			uint64_t hash = 0xCBF29CE484222325ull;
+			const auto append = [&](const auto& values) {
+				for (const auto b : std::as_bytes(std::span(values)))
+					hash = (hash ^ static_cast<uint8_t>(b)) * 0x100000001B3ull;
+			};
+			append(mesh.positions);
+			append(mesh.uvs);
+			append(mesh.indices);
+			append(mesh.boneIndices);
+			append(mesh.boneWeights);
+			append(mesh.boneBindPositions);
+			for (const auto& name : mesh.boneNames)
+				append(name);
+			slot->second = hash;
+			return hash;
+		}
+
 		/** A hair shape that shares its texture with others of its hair. */
 		struct GroupMember
 		{
@@ -296,16 +356,18 @@ namespace Strands
 			std::string name;
 			uint32_t vertexCount = 0;
 			uint32_t triangleCount = 0;
+			uint64_t signature = 0;
 		};
 
 		// The shapes of a_geometry's hair that share its texture, converted together as one hair
 		// (as the hair designer converts them): skinned hair cards with alpha under the same head
 		// part (or, for hair worn as equipment, the same parent node), in scene order. A second
-		// copy of a shape (same vertex and triangle counts: hair shipped as alpha-tested and
+		// copy of a shape (matching mesh signature: hair shipped as alpha-tested and
 		// blended layers of one mesh) is a layer, not another shape: a_geometry stands in for
 		// the copy it matches. A shape skinned to a bone the first shape is not skinned to is
 		// left to convert on its own. Fewer than two shapes: the hair converts on its own.
-		std::vector<GroupMember> FindShapeGroup(RE::Actor* a_actor, RE::BSGeometry* a_geometry)
+		std::vector<GroupMember> FindShapeGroup(RE::Actor* a_actor, RE::BSGeometry* a_geometry, uint64_t a_signature,
+			std::unordered_map<RE::BSGeometry*, uint64_t>& a_cache)
 		{
 			const auto* faceNode = a_actor->GetFaceNodeSkinned();
 			RE::NiAVObject* root = a_geometry;
@@ -317,9 +379,6 @@ namespace Strands
 			if (!root || texture.empty())
 				return {};
 
-			auto* ownSkin = a_geometry->GetGeometryRuntimeData().skinInstance.get();
-			const uint32_t ownVertices = ownSkin->skinPartition->vertexCount;
-			const uint32_t ownTriangles = TriangleCount(ownSkin->skinPartition.get());
 			std::vector<GroupMember> members;
 			const std::function<void(RE::NiAVObject*, int)> visit = [&](RE::NiAVObject* a_object, int a_depth) {
 				if (!a_object)
@@ -337,14 +396,17 @@ namespace Strands
 				const auto& data = geometry->GetGeometryRuntimeData();
 				auto* skin = data.skinInstance.get();
 				if (!skin || !skin->skinPartition || !skin->skinData || !skin->bones || !HasAlpha(geometry) || !IsHairTintShader(data.shaderProperty.get()) ||
-					DiffuseKey(data.shaderProperty.get()) != texture)
+					DiffuseKey(data.shaderProperty.get()) != texture || IsProtectedShape(geometry))
 					return;
 				GroupMember member{ geometry, geometry->name.c_str(), skin->skinPartition->vertexCount, TriangleCount(skin->skinPartition.get()) };
-				if (member.vertexCount == ownVertices && member.triangleCount == ownTriangles) {
+				member.signature = geometry == a_geometry ? a_signature : ShapeSignature(geometry, a_cache);
+				if (!member.signature)
+					return;
+				if (member.signature == a_signature) {
 					member.geometry = a_geometry;
 					member.name = a_geometry->name.c_str();
 				}
-				if (std::ranges::none_of(members, [&](const GroupMember& m) { return m.vertexCount == member.vertexCount && m.triangleCount == member.triangleCount; }))
+				if (std::ranges::none_of(members, [&](const GroupMember& m) { return m.signature == member.signature; }))
 					members.push_back(std::move(member));
 			};
 			visit(root, 4);
@@ -649,18 +711,13 @@ namespace Strands
 
 		HairKey key;
 		RE::FormID actorId = 0;
+		uint64_t signature = 0;
+		std::string diffuse;
 		bool isHair = false;  // drawn as strands when converted
 		bool layer = false;   // a card layer over hair drawn as strands: hidden while its twin has strands
 		bool hosted = false;  // a shape of a hair converted with the first shape on its texture: hidden while that one has strands
-		// The shapes converted together with this one, the host (which draws them all) first, as
-		// FindShapeGroup found them; empty for a shape converted on its own.
-		struct GroupShape
-		{
-			std::string name;
-			uint32_t vertexCount = 0;
-			uint32_t triangleCount = 0;
-		};
-		std::vector<GroupShape> group;
+		uint64_t hostSignature = 0;
+		std::vector<uint64_t> group;
 		bool blended = false;  // alpha-blended cards: drawn forward, after the deferred passes, with no depth prepass
 		bool isPlayer = false;
 		bool converted = false;
@@ -747,6 +804,7 @@ namespace Strands
 
 	void StrandRenderer::Reset()
 	{
+		shapeSignatures.clear();
 		instances.clear();
 		for (auto& [key, asset] : assets) {
 			if (asset->job.valid())
@@ -763,6 +821,7 @@ namespace Strands
 
 	void StrandRenderer::ForgetInstances()
 	{
+		shapeSignatures.clear();
 		instances.clear();
 		currentPass = nullptr;
 		currentInstance = nullptr;
@@ -858,6 +917,7 @@ namespace Strands
 
 	void StrandRenderer::BeginFrame(const RenderSettings& a_settings)
 	{
+		shapeSignatures.clear();
 		settings = a_settings;
 		++frame;
 		currentPass = nullptr;
@@ -1154,7 +1214,7 @@ namespace Strands
 
 		// Only hair cards: the hair-tint material with alpha. Beads, ties and other solid
 		// pieces of a hair mesh keep their own look.
-		if (!IsHairTintShader(a_pass) || !HasAlpha(a_geometry))
+		if (!IsHairTintShader(a_pass) || !HasAlpha(a_geometry) || IsProtectedShape(a_geometry))
 			return;
 		a_instance.blended = static_cast<const RE::NiAlphaProperty*>(a_geometry->GetGeometryRuntimeData().alphaProperty.get())->GetAlphaBlending();
 
@@ -1172,9 +1232,22 @@ namespace Strands
 			else
 				return;
 		} else {
-			a_instance.isHair = true;  // hair worn as equipment
+			// A wig can be missing from the active biped while changing views.
+			// Require a worn model or explicit hair slot in addition to shader flags.
+			const auto* model = FindWornModel(actor, a_geometry);
+			if (model)
+				a_instance.key.model = ToLower(model);
+			else if (!HasHairSlot(a_instance.skinInstance))
+				return;
+			a_instance.isHair = true;
 		}
 
+		a_instance.signature = ShapeSignature(a_geometry, shapeSignatures);
+		a_instance.diffuse = DiffuseKey(a_pass->shaderProperty);
+		if (!a_instance.signature || a_instance.diffuse.empty()) {
+			a_instance.isHair = a_instance.layer = false;
+			return;
+		}
 		a_instance.actorId = actor->GetFormID();
 		a_instance.isPlayer = actor->IsPlayerRef();
 		a_instance.key.shape = a_geometry->name.c_str();
@@ -1184,16 +1257,14 @@ namespace Strands
 			a_instance.key.headPart = part->formEditorID.c_str();
 			if (const char* model = part->GetModel())
 				a_instance.key.model = ToLower(model);
-		} else if (const char* model = FindWornModel(actor, a_geometry)) {
-			a_instance.key.model = ToLower(model);
 		}
 
 		// Hair shipped as two layers of one mesh (alpha-tested and blended copies): the first
 		// seen becomes strands, the rest are hidden under it.
 		if (a_instance.isHair) {
 			for (const auto& [geometry, other] : instances) {
-				if (other.get() != &a_instance && other->isHair && other->actorId == a_instance.actorId && other->key.vertexCount == a_instance.key.vertexCount &&
-					other->key.triangleCount == a_instance.key.triangleCount && frame - other->lastSeenFrame <= 2) {
+				if (other.get() != &a_instance && other->isHair && other->actorId == a_instance.actorId && other->signature == a_instance.signature &&
+					other->diffuse == a_instance.diffuse && frame - other->lastSeenFrame <= 2) {
 					a_instance.isHair = false;
 					a_instance.layer = true;
 					break;
@@ -1203,10 +1274,9 @@ namespace Strands
 
 		// Hair split into several shapes on one texture converts as one: the first shape hosts.
 		if (a_instance.isHair) {
-			const auto members = FindShapeGroup(actor, a_geometry);
-			for (const auto& member : members)
-				a_instance.group.push_back({ member.name, member.vertexCount, member.triangleCount });
+			const auto members = FindShapeGroup(actor, a_geometry, a_instance.signature, shapeSignatures);
 			if (!members.empty() && members.front().geometry != a_geometry) {
+				a_instance.hostSignature = members.front().signature;
 				a_instance.isHair = false;
 				a_instance.hosted = true;
 			}
@@ -1215,11 +1285,11 @@ namespace Strands
 
 	StrandRenderer::Instance* StrandRenderer::FindGroupHost(const Instance& a_hosted) const
 	{
-		if (a_hosted.group.empty())
+		if (!a_hosted.hostSignature)
 			return nullptr;
-		const auto& host = a_hosted.group.front();
 		for (const auto& [geometry, other] : instances) {
-			if (other->isHair && other->actorId == a_hosted.actorId && other->key.vertexCount == host.vertexCount && other->key.triangleCount == host.triangleCount)
+			if (other->isHair && other->actorId == a_hosted.actorId && other->signature == a_hosted.hostSignature && other->diffuse == a_hosted.diffuse &&
+				std::ranges::find(other->group, a_hosted.signature) != other->group.end())
 				return other.get();
 		}
 		return nullptr;
@@ -1234,7 +1304,7 @@ namespace Strands
 	std::pair<RE::BSGeometry*, StrandRenderer::Instance*> StrandRenderer::FindStrandTwin(const Instance& a_layer) const
 	{
 		for (const auto& [geometry, other] : instances) {
-			if (other->isHair && other->actorId == a_layer.actorId && other->key.vertexCount == a_layer.key.vertexCount && other->key.triangleCount == a_layer.key.triangleCount && DrawsStrands(*other))
+			if (other->isHair && other->actorId == a_layer.actorId && other->signature == a_layer.signature && other->diffuse == a_layer.diffuse && DrawsStrands(*other))
 				return { geometry, other.get() };
 		}
 		return { nullptr, nullptr };
@@ -1271,8 +1341,7 @@ namespace Strands
 			a_instance.authored = true;
 			a_instance.source = entry->sourceFile;
 		} else {
-			a_instance.style = MakePresetStyle(guess);
-			a_instance.style.preset = HairPreset::Auto;
+			a_instance.style = MakePresetStyle(HairPreset::Auto);
 			a_instance.source.clear();
 			// No style entry: a designer export beside the nif (hair.nif -> hair.skhair) is used as is.
 			if (const auto sidecar = SidecarAssetPath(a_instance.key.model); !sidecar.empty()) {
@@ -1293,15 +1362,15 @@ namespace Strands
 		// The shapes converted with this one, as the scene has them now.
 		auto* userData = a_geometry->GetUserData();
 		auto* actor = userData ? userData->As<RE::Actor>() : nullptr;
-		const auto members = actor ? FindShapeGroup(actor, a_geometry) : std::vector<GroupMember>{};
+		const auto members = actor ? FindShapeGroup(actor, a_geometry, a_instance.signature, shapeSignatures) : std::vector<GroupMember>{};
 		a_instance.group.clear();
 		std::string shapes;
 		for (const auto& member : members) {
-			a_instance.group.push_back({ member.name, member.vertexCount, member.triangleCount });
+			a_instance.group.push_back(member.signature);
 			if (member.geometry != a_geometry)
-				shapes += std::format(" + {} ({} verts, {} tris)", member.name, member.vertexCount, member.triangleCount);
+				shapes += std::format(" + {} ({:016X})", member.name, member.signature);
 		}
-		const std::string key = std::format("{}{}#{:016X}", a_instance.key.ToString(), shapes, a_instance.style.GenerationHash());
+		const std::string key = std::format("{}{}#{}#{:016X}#{:016X}", a_instance.key.ToString(), shapes, a_instance.diffuse, a_instance.signature, a_instance.style.GenerationHash());
 		if (auto it = assets.find(key); it != assets.end())
 			return it->second;
 

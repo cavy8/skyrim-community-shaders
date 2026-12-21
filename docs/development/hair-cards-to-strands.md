@@ -93,7 +93,7 @@ read in, as Skyrim's Lighting vertex shader builds it; only the cards kept as ca
 `followCards` and `cardReach` are retained for compatibility and ignored by growth. With it, `density`, `volume`, `layerJitter`, `clumpStrength`,
 `clumpTwist`, `tipVariation` and `fill` above are for tied hair (a ponytail's tail, a braid's
 tuft) and area seeding only; `clumpSize` still spaces the card guides traced. Convert grows
-with `seed` and no clearance (the fitted scalp lies on the innermost hair). The game leaves
+with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game leaves
 `frizz` and `flyaways` at 0: it adds its own as it draws.
 
 ## Outputs
@@ -103,8 +103,8 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
 - `points`: `StrandCount() × pointsPerStrand` points (position, normal, uv, four bones and
   weights, `t` along the strand), every strand the same point count.
 - `strands`: length, a random value, the simulated guide it follows, the clump's random value,
-  the card guide it came from (`cardGuide`) and whether it grows from the scalp. Shuffled, so
-  any prefix is an even thinning; the first `guideCount` are the simulated guides.
+  the card guide it came from (`cardGuide`) and whether it grows from the scalp. The first
+  `guideCount` are simulated, with at least one per lock when the budget allows.
 - `guides`: the card guides left after dropping repeats, as bound (root to tip, the root on
   the scalp), what became of each (`GuideKind`: rooted, merged, bridged, continued, dropped,
   or free with area seeding) and how many strands grew round it. A tool can show or edit
@@ -139,8 +139,17 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
 
 ## Algorithm
 
-1. **Card analysis** (unchanged from `0-5-1`, moved here): weld, adjacency, sheets, back-face
-   drop, flow per triangle (flow map, painted streaks, or a UV axis), root/tip votes, coverage.
+1. **Card analysis** begins with a position-only weld across UV and normal seams.
+   Count coincident triangles once so double-sided sheets remain open. For each connected
+   surface, count open boundary loops and measure surface area and boundary length.
+   With `keepWoven`, closed shells and tubes with short rims relative to their area
+   retain their original triangles and skin. A component without usable UV flow also
+   stays intact. A mesh with no convertible surface falls back to the game's original draw.
+   An explicit triangle choice takes priority. The remaining sheets use the normal-aware
+   weld, back-face removal, texture or UV flow, root votes and painted coverage.
+   This test cannot distinguish an open ornament painted like hair from a loose lock.
+   Use `tools/hair_cards_to_strands/geometry_check.py` with the converter executable to
+   check a mixed mesh and malformed inputs.
 2. **Fit the scalp** (`FitScalp`). The painted hair is sampled (15 probes a triangle, by area).
    Directions from the skull centre are binned (24 azimuth × 12 elevation); below 0.2 under the
    horizon is ignored, because hair hangs free there. In each bin the innermost 10% of hair lies
@@ -151,8 +160,10 @@ with `seed` and no clearance (the fitted scalp lies on the innermost hair). The 
    radius, then smoothed twice over its neighbours. Too little hair over the head: a sphere
    through the innermost 10% of the hair.
 3. **Card guides.** Streamlines traced along the cards from upstream edges and through
-   triangles they missed, trimmed to the painted hair, as before, one per `clumpSize` of card
-   width (clamped to 0.4 to 2 units). `seeding: auto` switches to area seeding when half the
+   triangles they missed, trimmed to the painted hair. The pitch is the smaller of
+   `clumpSize` and half the groom guide spacing, clamped to 0.4–2 units. Each sheet
+   carries fractional pitch forward across its incoming edges.
+   `seeding: auto` switches to area seeding when half the
    traced length lies in guides under 1 unit. That is weighted by length, not a median count:
    dense long hair traces far more short streamlines than long ones. Apachii hair 09 (33,000
    triangles) traces 7,288, 7,005 of them repeats or fragments, and its median guide is under

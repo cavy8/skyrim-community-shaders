@@ -3,7 +3,8 @@
 //
 //   g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands
 //       tools/hair_cards_to_strands/convert.cpp
-//       src/Features/HairStrands/CardsToStrands/CardsToStrands.cpp -o build/cards_to_strands
+//       src/Features/HairStrands/CardsToStrands/CardsToStrands.cpp
+//       src/Features/HairStrands/CardsToStrands/Groom.cpp -o build/cards_to_strands
 //   (one command; check.py builds it the same way)
 //
 //   cards_to_strands <mesh.ctsm> <out.ctsr> [key=value ...]

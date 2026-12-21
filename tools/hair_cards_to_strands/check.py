@@ -66,7 +66,8 @@ def build(out_dir):
     exe = os.path.join(out_dir, "cards_to_strands")
     compiler = os.environ.get("CXX", "g++")
     subprocess.run([compiler, "-std=c++20", "-O2", "-I", CORE, os.path.join(HERE, "convert.cpp"),
-                    os.path.join(CORE, "CardsToStrands.cpp"), "-o", exe], check=True)
+                    os.path.join(CORE, "CardsToStrands.cpp"), os.path.join(CORE, "Groom.cpp"),
+                    "-o", exe], check=True)
     return exe
 
 

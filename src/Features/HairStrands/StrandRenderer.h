@@ -396,6 +396,9 @@ namespace Strands
 		uint32_t libraryGeneration = 0;
 
 		std::unordered_map<RE::BSGeometry*, std::unique_ptr<Instance>> instances;
+		// Discovery can visit each sibling from every shape on a shared atlas.
+		// Cache only for this frame, never retaining the geometry itself.
+		std::unordered_map<RE::BSGeometry*, uint64_t> shapeSignatures;
 		std::unordered_map<std::string, std::shared_ptr<Asset>> assets;
 		std::unordered_map<std::string, StrandStyle> overrides;  // by HairKey::ToString()
 		std::vector<std::shared_ptr<Asset>> jobQueue;            // waiting for a free worker

@@ -123,7 +123,7 @@ shared_integrations:
   package/Shaders/Lighting.hlsl:
     hair_strands:
       source: personal
-      anchor: "HAIR_STRANDS blocks: after the non-landscape base colour/normal sample (card colour without alpha, flat normal) and after the double-sided TBN flip (unflipped TBN for ribbons)"
+      anchor: "HAIR_STRANDS blocks: non-landscape base colour/normal sample (card colour without alpha, flat normal), double-sided TBN flip (unflipped TBN for ribbons), hairT (fibre tangent already follows card flow)"
       match: ["defined(HAIR_STRANDS)", "Hair Strands:"]
   src/Feature.cpp:
     local_features:

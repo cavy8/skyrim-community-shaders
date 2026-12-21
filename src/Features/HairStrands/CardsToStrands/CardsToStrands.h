@@ -514,7 +514,7 @@ namespace CardsToStrands
 		Scalp scalp;
 		std::vector<GuideCurve> guides;  // the card guides left after dropping repeats; Strand::cardGuide indexes these
 		// The guides hair rooted on the scalp grew from (MakeGuides), the parting lines between them, and
-		// the settings it grew with (Settings::groom, with Settings::seed, no clearance, and the density
+		// the settings it grew with (Settings::groom, with Settings::seed, limited clearance, and the density
 		// lowered if it would have grown more than Limits::kMaxStrands): a tool regrows the same hair
 		// from these with a Grower over the fitted scalp (Strand::groomGuide indexes the guides).
 		std::vector<Guide> groomGuides;

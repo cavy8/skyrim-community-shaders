@@ -2322,9 +2322,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(CS_HAIR_SHADING)
 	float3 Bitangent = normalize(float3(input.TBN0.y, input.TBN1.y, input.TBN2.y));
+#		if defined(HAIR_STRANDS)
+	// Hair Strands: flow already shaped the curve. In the ribbon frame a second
+	// rotation by the card's UV flow would turn highlights across the fibre.
+	float3 hairT = Bitangent;
+#		else
 	float3 hairT = 0;
 	hairT = useHairFlowMap ? normalize(mul(tbn, sampledHairFlow)) : Bitangent;
 	hairT = Hair::ReorientTangent(hairT, worldNormal);
+#		endif
 
 	if (SharedData::hairSpecularSettings.Enabled) {
 		if (SharedData::hairSpecularSettings.EnableTangentShift && SharedData::hairSpecularSettings.HairMode != 1) {
