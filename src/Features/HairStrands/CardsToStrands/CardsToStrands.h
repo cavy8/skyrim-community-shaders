@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 /**
@@ -585,8 +586,9 @@ namespace CardsToStrands
 	/**
 	 * Grows hair from guides over a surface (docs/development/hair-cards-to-strands.md,
 	 * Grow strands). Roots are scattered by cell and stay put when guides change. Each root
-	 * belongs to the nearest valid guide within maxGuideDistance, on its side of the partings;
-	 * ties choose the lower index. Its strand is the field there (the owner and the neighbours
+	 * belongs to the nearest valid guide within maxGuideDistance, on its side of the partings,
+	 * except where automatic card guides share nearby cells to preserve distinct locks.
+	 * Distance ties choose the lower index. Its strand is the field there (the owner and the neighbours
 	 * running alike with it, carried onto the root and blended by distance; card-made hair rooted
 	 * along the flow from its guide lies under or over the guide's hair, so a lock has depth), then
 	 * drawn towards the owner's own shape, each strand by a share of its own.
@@ -695,7 +697,10 @@ namespace CardsToStrands
 		 * made from cards.
 		 */
 		bool Shape(const Vec3& a_root, const Vec3& a_normal, float a_pull, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence,
-			float* o_fromCards = nullptr) const;
+			float* o_fromCards = nullptr, uint32_t a_reserved = Strand::kNone) const;
+		float CardSupport(const Vec3& a_root) const;
+		bool SampleRoot(uint32_t a_cell, Root& o_root, bool* o_spare = nullptr) const;
+		void ReserveRoots(float a_reach);
 		/** The nearest centre with the same guide owner, within a_parent if given. */
 		const Centre* NearestCentre(const std::vector<Centre>& a_centres, const Grid& a_grid, const Vec3& a_root, float a_radius, uint32_t a_owner, uint32_t a_parent) const;
 
@@ -707,6 +712,7 @@ namespace CardsToStrands
 		std::vector<Prepared> guides;
 		std::vector<uint8_t> nearGuide;  // per coarse cell of the cube: a guide's root is near enough for roots there
 		Grid guideGrid;
+		std::unordered_map<uint32_t, uint32_t> reserved;  // scalp cell -> card-made guide
 		std::vector<Centre> clumps;
 		std::vector<Centre> subClumps;
 		Grid clumpGrid;

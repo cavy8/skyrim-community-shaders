@@ -5,6 +5,8 @@ For each conversion given:
   the tips), over points 0.25 apart across every triangle where the texture's alpha is at least 0.3
   (every triangle without a texture);
 - the share of those painted points with a strand point within 0.5: the cards' hair it reproduces;
+- area-weighted coverage of painted triangles assigned to strands within 0.6 units of the
+  strand paths, both overall and in the lowest height quartile (Z up);
 - lift over the top of the head: per 10-degree direction above the scalp sphere's centre (higher
   than 0.6 of its radius), the 95th percentile height of the hair off the sphere against the
   outermost card's there, the median of those ratios (1: as high off the head as the cards).
@@ -26,6 +28,7 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 
 import ctsio  # noqa: E402
+from showthrough import dense  # noqa: E402
 
 STEP = 0.25        # painted points this far apart
 PAINTED = 0.3      # alpha at least this is hair
@@ -50,6 +53,34 @@ def painted_points(positions, uvs, triangles, alpha):
     h, wd = alpha.shape
     a = alpha[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * wd).astype(int), 0, wd - 1)]
     return points[a >= PAINTED * 255]
+
+
+def path_coverage(positions, uvs, triangles, alpha, result):
+    """Compare the painted source with entire strand paths, excluding retained geometry."""
+    regions = result["triangleRegions"]
+    if regions is None or len(regions) != len(triangles):
+        return None
+    loose = triangles[regions == 0]
+    v = positions[loose]
+    areas = np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1)
+    if not areas.sum():
+        return None
+    rng = np.random.default_rng(42)
+    sample = rng.choice(len(loose), 40000, p=areas / areas.sum())
+    weights = rng.dirichlet([1, 1, 1], size=len(sample))
+    source = np.einsum("ij,ijk->ik", weights, v[sample])
+    if alpha is not None:
+        uv = np.einsum("ij,ijk->ik", weights, uvs[loose[sample]]) % 1
+        h, w = alpha.shape
+        source = source[alpha[(uv[:, 1] * h).astype(int), (uv[:, 0] * w).astype(int)] >= PAINTED * 255]
+    if not len(source):
+        return None
+    if not len(result["positions"]):
+        return 0.0, 0.0
+    paths = cKDTree(dense(result["positions"], 0.32))
+    covered = paths.query(source, distance_upper_bound=0.6)[0] < 0.6
+    lower = source[:, 2] <= np.percentile(source[:, 2], 25)
+    return covered.mean(), covered[lower].mean()
 
 
 def lift_bins(points, centre, radius):
@@ -82,6 +113,12 @@ def main():
     print(f"{os.path.basename(sys.argv[1])}: {len(cards)} painted points, scalp sphere radius {radius:.2f}")
     for path, result in results:
         pts = result["positions"]
+        coverage = path_coverage(positions, uvs, triangles, alpha, result)
+        if coverage is not None:
+            print(f"  {os.path.basename(path)}: strand path coverage {100 * coverage[0]:.2f}%, lowest quartile {100 * coverage[1]:.2f}%")
+        if not len(pts):
+            print(f"  {os.path.basename(path)}: no strands")
+            continue
         dist = tree.query(pts.reshape(-1, 3))[0].reshape(pts.shape[:2])
         near = cKDTree(pts.reshape(-1, 3)).query(cards, distance_upper_bound=COVERED)[0]
         key, height = lift_bins(pts.reshape(-1, 3), centre, radius)

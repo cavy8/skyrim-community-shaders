@@ -2,6 +2,7 @@
 
 #include <cfloat>
 #include <numeric>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -787,6 +788,8 @@ namespace CardsToStrands
 			}
 		}
 
+		ReserveRoots(reach);
+
 		// Clumps, then sub-clumps within them: centres scattered like roots, clumpSize apart, wherever
 		// hair grows, each shaped by the field.
 		const auto scatter = [&](float a_size, uint32_t a_stream, std::vector<Centre>& o_centres, Grid& o_grid, bool a_sub) {
@@ -831,8 +834,109 @@ namespace CardsToStrands
 		}
 	}
 
+	float Grower::CardSupport(const Vec3& a_root) const
+	{
+		constexpr float reach = 0.6f;
+		float distance = reach;
+		groom.cards->scalpGrid.Query(a_root, reach, [&](uint32_t i) {
+			distance = std::min(distance, (groom.cards->scalpPoints[i] - a_root).Length());
+		});
+		return 1.0f - SmoothBetween(0.3f, reach, distance);
+	}
+
+	// Rebinding separate locks onto the scalp can give hundreds of guides the
+	// same root. A nearest-guide field then erases all but one of their tails.
+	// Assign nearby cells in rounds before interpolating the rest. Use spare
+	// cells only for crowded long locks, within the painted scalp footprint.
+	void Grower::ReserveRoots(float a_reach)
+	{
+		if (!groom.cards || groom.cards->Empty() || guides.size() < 2 ||
+			std::ranges::any_of(groom.guides, [](const Guide& g) { return g.cardGuide < 0; }))
+			return;
+		const float radius = std::min(2.0f, groom.settings.maxGuideDistance);
+		if (radius < 0.05f)
+			return;
+		GrowingGrid grid(radius);
+		struct Cell
+		{
+			uint32_t id;
+			float keep;
+			bool spare;
+		};
+		std::vector<Cell> roots;
+		size_t ordinary = 0;
+		for (uint32_t i = 0; i < Rows(); ++i) {
+			for (uint32_t j = 0; j < perSide; ++j) {
+				Root root;
+				bool spare = false;
+				if (!SampleRoot(CellKey(i, j), root, &spare))
+					continue;
+				if (OnScalp(NormalizedOr(root.position - surface.centre, root.normal)) && root.keep < CardSupport(root.position)) {
+					grid.Insert(root.position, static_cast<uint32_t>(roots.size()));
+					roots.push_back({ root.cell, root.keep, spare });
+					if (!spare)
+						++ordinary;
+				}
+			}
+		}
+
+		// Give the longest paths first choice. One pass per strand keeps a
+		// dense cluster from exhausting its roots on its first few guides.
+		std::vector<uint32_t> order(guides.size());
+		std::iota(order.begin(), order.end(), 0u);
+		std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return guides[a].length > guides[b].length; });
+		const float maxDistance = groom.settings.maxGuideDistance;
+		// Prefer ordinary cells, then distance, then stable cell ID. Bound the
+		// scratch space retained per guide even at very high scalp density.
+		using Candidate = std::tuple<bool, float, uint32_t>;
+		constexpr size_t maxCandidates = 512;
+		std::vector<std::vector<Candidate>> candidates(guides.size());
+		std::vector<Candidate> nearby;
+		for (uint32_t g : order) {
+			const auto& guide = guides[g];
+			if (!guide.valid)
+				continue;
+			const PartingTest partings(groom.partings, surface.centre, guide.root, kInfluence);
+			nearby.clear();
+			grid.Query(guide.root, radius, [&](const Vec3& p, uint32_t id, float d2) {
+				const float support = 1.0f - SmoothBetween((1.0f - kRegionFade) * maxDistance, maxDistance, std::sqrt(d2));
+				if (roots[id].keep < support && !partings.Across(p))
+					nearby.emplace_back(roots[id].spare, d2, roots[id].id);
+			});
+			if (nearby.size() > maxCandidates) {
+				std::nth_element(nearby.begin(), nearby.begin() + maxCandidates, nearby.end());
+				nearby.resize(maxCandidates);
+			}
+			std::sort(nearby.rbegin(), nearby.rend());
+			candidates[g] = nearby;
+		}
+		// Locks longer than a head diameter need more fibres to fill their
+		// silhouette. Short layers still have the ordinary field above them.
+		constexpr uint32_t longQuota = 24, shortQuota = 2;
+		size_t spareBudget = ordinary / 8;
+		for (uint32_t pass = 0; pass < longQuota; ++pass) {
+			for (uint32_t g : order) {
+				const bool longLock = guides[g].length >= a_reach * 2.0f;
+				if (!longLock && pass >= shortQuota)
+					break;
+				auto& cells = candidates[g];
+				while (!cells.empty()) {
+					const auto [spare, distance, cell] = cells.back();
+					if (spare && (!longLock || pass >= longQuota / 2 || !spareBudget))
+						break;
+					cells.pop_back();
+					if (reserved.emplace(cell, g).second) {
+						if (spare)
+							--spareBudget;
+						break;
+					}
+				}
+			}
+		}
+	}
+
 	bool Grower::Shape(const Vec3& a_root, const Vec3& a_normal, float a_pull, Vec3* o_points, float& o_length, float& o_nearest, Influence& o_influence,
-		float* o_fromCards) const
+		float* o_fromCards, uint32_t a_reserved) const
 	{
 		const float maxDistance = std::max(groom.settings.maxGuideDistance, 0.05f);
 		// The guides nearest the root, nearest first (ties: the lower index), those across a
@@ -841,6 +945,10 @@ namespace CardsToStrands
 		size_t count = 0;
 		const PartingTest partings(groom.partings, surface.centre, a_root, kInfluence);
 		for (const float radius : kQueries) {
+			if (a_reserved != Strand::kNone) {
+				found[count++] = { (guides[a_reserved].root - a_root).LengthSquared(), a_reserved };
+				break;
+			}
 			count = 0;
 			guideGrid.Query(a_root, radius, [&](uint32_t g) {
 				if (!guides[g].valid)
@@ -865,7 +973,7 @@ namespace CardsToStrands
 		}
 		if (count == 0 || found[0].first > maxDistance * maxDistance)
 			return false;
-		// The root belongs to its nearest guide.
+		// Unreserved roots belong to the nearest guide.
 		const uint32_t owner = found[0].second;
 		o_nearest = std::sqrt(found[0].first);
 
@@ -905,7 +1013,9 @@ namespace CardsToStrands
 			// so the lock has depth and not only width; no deeper than a layer, which would be one of its own.
 			const Vec3 outward = NormalizedOr(across.Cross(firstWay), g.normal);
 			const float flow = start > 0.0f ? start : std::min((a_root - g.root).Dot(firstWay), 0.0f);
-			const Vec3 spread = across * (a_root - anchor).Dot(across) - outward * std::clamp(kLockDepth * flow, -kLayerGap, kLayerGap);
+			Vec3 spread = across * (a_root - anchor).Dot(across) - outward * std::clamp(kLockDepth * flow, -kLayerGap, kLayerGap);
+			if (a_reserved != Strand::kNone)
+				spread *= kLayerGap / std::max(kLayerGap, spread.Length());
 			for (uint32_t k = 0; k < points; ++k) {
 				const float along = ownLength * static_cast<float>(k) / static_cast<float>(points - 1);
 				const Vec3 o = cardMade ? g.root + EvenAt(g.offsets.data(), points, g.length, start + along) - anchor : g.offsets[k];
@@ -969,24 +1079,35 @@ namespace CardsToStrands
 		length = std::lerp(length, ownLength, pull);
 		fromCards = std::lerp(fromCards, groom.guides[owner].cardGuide >= 0 ? 1.0f : 0.0f, pull);
 		// Rejoining a source lock changes the distance from a scattered root to its tip.
-		// Preserve that curve's length, otherwise normalization translates the tip again.
-		if (groom.cards && fromCards > 0.0f) {
-			float joinedLength = 0.0f;
-			for (uint32_t k = 1; k < points; ++k)
-				joinedLength += (o_points[k] - o_points[k - 1]).Length();
-			length = std::lerp(length, joinedLength, fromCards);
-		}
-		// Walk forward along the joined curve at uniform chord lengths. Normalizing each original
-		// segment independently redistributes length and shifts the tip when the join is nonuniform.
-		const float segment = length / static_cast<float>(points - 1);
 		std::array<Vec3, Limits::kMaxPointsPerStrand> targets;
 		std::array<float, Limits::kMaxPointsPerStrand> segments;
-		for (uint32_t k = 0; k < points; ++k) {
+		for (uint32_t k = 0; k < points; ++k)
 			targets[k] = a_root + o_points[k];
-			segments[k] = segment;
-		}
 		o_points[0] = a_root;
-		Relengthen(o_points, targets.data(), segments.data(), points);
+		if (groom.cards && fromCards > 0.0f) {
+			segments[0] = 0.0f;
+			for (uint32_t k = 1; k < points; ++k)
+				segments[k] = segments[k - 1] + (targets[k] - targets[k - 1]).Length();
+			length = std::lerp(length, segments[points - 1], fromCards);
+		}
+		const float segment = length / static_cast<float>(points - 1);
+		if (groom.cards && fromCards == 1.0f) {
+			// A fixed chord can step over an entire tight curl and continue far
+			// past the tip. Sample the actual path, including its last point.
+			uint32_t j = 1;
+			for (uint32_t k = 1; k + 1 < points; ++k) {
+				const float s = segment * static_cast<float>(k);
+				while (j + 1 < points && segments[j] < s)
+					++j;
+				const float span = segments[j] - segments[j - 1];
+				const float f = span > 1e-8f ? std::clamp((s - segments[j - 1]) / span, 0.0f, 1.0f) : 0.0f;
+				o_points[k] = Vec3::Lerp(targets[j - 1], targets[j], f);
+			}
+			o_points[points - 1] = targets[points - 1];
+		} else {
+			std::fill_n(segments.begin(), points, segment);
+			Relengthen(o_points, targets.data(), segments.data(), points);
+		}
 		o_length = length;
 		if (o_fromCards)
 			*o_fromCards = fromCards;
@@ -1016,18 +1137,19 @@ namespace CardsToStrands
 		o_roots.clear();
 		if (a_row >= Rows())
 			return;
-		const uint32_t face = a_row / perSide, i = a_row % perSide;
-		const uint32_t coarseRow = (face * kCoarseCells + i * kCoarseCells / perSide) * kCoarseCells;
 		for (uint32_t j = 0; j < perSide; ++j) {
-			if (!nearGuide[coarseRow + j * kCoarseCells / perSide])
-				continue;
 			Root root;
-			if (CellRoot(surface, perSide, kRootStream, groom.settings.seed, groom.settings.density, &groom.densityMask, CellKey(a_row, j), root))
+			if (RootOf(CellKey(a_row, j), root))
 				o_roots.push_back(root);
 		}
 	}
 
 	bool Grower::RootOf(uint32_t a_cell, Root& o_root) const
+	{
+		return SampleRoot(a_cell, o_root);
+	}
+
+	bool Grower::SampleRoot(uint32_t a_cell, Root& o_root, bool* o_spare) const
 	{
 		const uint32_t row = a_cell >> 14, j = a_cell & 0x3FFFu;
 		if (row >= Rows() || j >= perSide)
@@ -1035,7 +1157,18 @@ namespace CardsToStrands
 		const uint32_t face = row / perSide, i = row % perSide;
 		if (!nearGuide[(face * kCoarseCells + i * kCoarseCells / perSide) * kCoarseCells + j * kCoarseCells / perSide])
 			return false;
-		return CellRoot(surface, perSide, kRootStream, groom.settings.seed, groom.settings.density, &groom.densityMask, a_cell, o_root);
+		if (CellRoot(surface, perSide, kRootStream, groom.settings.seed, groom.settings.density, &groom.densityMask, a_cell, o_root)) {
+			if (o_spare)
+				*o_spare = false;
+			return true;
+		}
+		// The reservation pass can inspect unused cells at higher local density.
+		// On regrowth only a successful reservation may activate such a cell.
+		if (o_spare)
+			*o_spare = true;
+		else if (!reserved.contains(a_cell))
+			return false;
+		return CellRoot(surface, perSide, kRootStream, groom.settings.seed, groom.settings.density * 3.0f, &groom.densityMask, a_cell, o_root);
 	}
 
 	bool Grower::Influences(const Root& a_root, Influence& o_influence) const
@@ -1053,7 +1186,9 @@ namespace CardsToStrands
 		float length = 0.0f, nearest = 0.0f;
 		Influence influence;
 		float fromCards = 0.0f;
-		if (!Shape(a_root.position, a_root.normal, random.pull, base.data(), length, nearest, influence, &fromCards))
+		const auto it = reserved.find(a_root.cell);
+		const auto owner = it == reserved.end() ? Strand::kNone : it->second;
+		if (!Shape(a_root.position, a_root.normal, random.pull, base.data(), length, nearest, influence, &fromCards, owner))
 			return false;
 		// Only near a guide, thinning out over the last stretch.
 		const float maxDistance = std::max(settings.maxGuideDistance, 0.05f);
@@ -1064,18 +1199,16 @@ namespace CardsToStrands
 		if (groom.cards && !groom.cards->Empty() && fromCards > 0.0f) {
 			if (!OnScalp(NormalizedOr(a_root.position - surface.centre, a_root.normal)) && a_root.keep < fromCards)
 				return false;
-			constexpr float reach = 0.6f;
-			float distance = reach;
-			groom.cards->scalpGrid.Query(a_root.position, reach, [&](uint32_t i) {
-				distance = std::min(distance, (groom.cards->scalpPoints[i] - a_root.position).Length());
-			});
-			if (a_root.keep >= 1.0f - fromCards * SmoothBetween(0.3f, reach, distance))
+			if (a_root.keep >= std::lerp(1.0f, CardSupport(a_root.position), fromCards))
 				return false;
 		}
 
 		// Length: the mask, and a random share short, by trimming.
 		const float mask = groom.lengthMask ? std::clamp(groom.lengthMask(a_root.position), 0.0f, 2.0f) : 1.0f;
-		const float ownLength = std::max(kMinLength, length * mask * (1.0f - std::clamp(settings.lengthVariation, 0.0f, 1.0f) * random.length));
+		// Retain the ends of painted locks. The variation control still sets
+		// the maximum trim, with most fibres ending near their source tip.
+		const float trim = std::lerp(random.length, random.length * random.length * random.length, fromCards);
+		const float ownLength = std::max(kMinLength, length * mask * (1.0f - std::clamp(settings.lengthVariation, 0.0f, 1.0f) * trim));
 		const uint32_t n = points;
 		for (uint32_t k = 0; k < n; ++k)
 			own[k] = EvenAt(base.data(), n, length, ownLength * static_cast<float>(k) / static_cast<float>(n - 1));
@@ -1470,8 +1603,11 @@ namespace CardsToStrands
 			for (uint32_t pass = 0; pass < kSmoothing; ++pass) {
 				for (uint32_t k = 0; k < m; ++k)
 					smoothed[k] = guide.points[k].position;
-				for (uint32_t k = 1; k + 1 < m; ++k)
-					guide.points[k].position = (smoothed[k - 1] + smoothed[k] * 2.0f + smoothed[k + 1]) * 0.25f;
+				for (uint32_t k = 1; k + 1 < m; ++k) {
+					// Bound the shrinkage of tight ringlets on long guides.
+					const Vec3 correction = (smoothed[k - 1] + smoothed[k + 1] - smoothed[k] * 2.0f) * 0.25f;
+					guide.points[k].position += correction * (0.08f / std::max(0.08f, correction.Length()));
+				}
 			}
 			std::array<Vec3, Limits::kMaxPointsPerStrand> keep;
 			for (uint32_t k = 0; k < m; ++k)

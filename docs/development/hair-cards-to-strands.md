@@ -224,8 +224,9 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
       from a guide of the same hair (a lock narrower than that, a row of roots along a
       hairline), a pass at half the inset, then one anywhere.
     - Each guide is the sample at its root (the field of the samples there is the sample
-      itself), resampled to `guidePoints` points, smoothed lightly (two 1-2-1 passes) and kept
-      out of the scalp.
+      itself), resampled to `guidePoints` points and kept out of the scalp. Automatic conversion
+      uses at least as many guide points as strand points. Two 1-2-1 smoothing passes move each
+      point by at most 0.08 units per pass to preserve tight bends.
     - Parting lines: between neighbouring samples (within a spacing) whose hair runs apart, each
       away from the other within 45 degrees of the line between them; through the points halfway
       between, thinned to half a spacing apart. Each point's way is the longer axis of the points
@@ -243,9 +244,18 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
       card samples between -0.5 and 3 units above the scalp are projected onto it, with root
       density fading from 0.3 to 0.6 units from that support. Projection clamps to the scalp edge,
       and automatic roots cannot lie below it. Hand-styled guides release these bounds.
-    - Shape: each root is assigned to the nearest valid guide root within the cutoff, on
-      its side of every parting. Exact distance ties choose the lower guide index. The assignment
-      stays fixed when guide shapes change; moving roots or adding/removing guides rebuilds it.
+    - Separate locks can project onto the same scalp root. In an entirely card-derived groom,
+      `ReserveRoots` assigns cells to guides in rounds, longest guides first. Each guide can
+      claim one root per round on its side of a parting within the cutoff (at most 2 units).
+      Short locks get up to two rounds and locks at least a head diameter long get up to 24.
+      For the first 12 rounds, a long lock that runs out of cells may use unoccupied cells
+      sampled at triple density. These extra cells share a budget of one eighth of the
+      ordinary supported candidates. The overall strand limit still applies. Reserved strands
+      follow one guide with at most 0.5 units of transverse spread after joining the lock.
+      Rebuild reservations when automatic guides change. Adding a hand-styled guide switches
+      the groom back to ordinary assignment.
+    - Shape: each remaining root is assigned to the nearest valid guide root within the cutoff, on
+      its side of every parting. Exact distance ties choose the lower guide index.
       Each of the 8 nearest guides on the root's side of the partings is carried to the root and
       turned with the surface near it (fully up to 0.5 units along, not at all past 2.5). With
       source cards, a root starts at the closest position along that guide's scalp stretch and
@@ -260,8 +270,11 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
       carried shape by a share of its own (0.5, give or take 0.3, from the cell's random
       numbers): it follows its guide, with no seam where the next guide's hair begins and no two
       strands exactly alike. Towards the owner's shape, not its line: a lock keeps the width of
-      its roots. Chord-length resampling walks forward.
+      its roots. Strands derived entirely from cards sample the joined path at even arc
+      distances through its final point. This keeps tight turns from skipping ahead past
+      the tip. Hand-styled paths use uniform chords.
     - Length: the length mask, and up to `lengthVariation` short at random, by trimming.
+      For card guides the random fraction is cubed so most fibres reach close to the painted tip.
     - Clumping: clump centres scattered `clumpSize` apart like roots, each shaped by the field. A
       strand gathers towards the nearest clump within twice the clump size with the same guide owner, by
       `clumpStrength` x (distance along / clump length)^`clumpProfile`, `twist` turning it round
@@ -759,8 +772,11 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   same scalp (see Results).
 - `fidelity.py`: how closely conversions keep to the cards they came from (`fidelity.py
   mesh.ctsm a.ctsr b.ctsr ...`): distance from the painted cards, the share of them reproduced,
-  and lift over the top of the head (see Results). For real meshes, which `check.py`'s
-  synthetic styles do not stand for.
+  and lift over the top of the head (see Results). Strand path coverage takes 40,000 deterministic
+  area-weighted samples on triangles assigned to strands, skips texels below 0.3 alpha, and
+  measures the fraction within 0.6 units of a strand sampled every 0.32 units or closer.
+  The lowest quartile uses the bottom 25% of painted samples by Z. Compare the same
+  triangle assignments across runs. Coverage alone cannot measure fullness or motion.
 
 ## Limits
 
@@ -775,12 +791,9 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
 - Root ownership is discrete at nearest-guide boundaries, but shapes are not: alike
   neighbours blend in near the boundary. Unlike neighbours never do, so a missing lock between
   unlike guides must be supplied by a guide.
-- Blended growth with lock depth (2026-10-06) passes the owner/path regressions. One
-  `check.py` layered-long card-coverage limit still fails: seed 7 0.844 against 0.85 (0.826
-  with single-guide growth; locs and wide clumps now pass at 0.856 and 0.862). Strands lie
-  further from the card surface (median fidelity about 0.13 to 0.20 units; the bob's 95th
-  percentile 0.25 to 0.51), since locks now have depth; all fidelity limits pass. Use zero
-  clumping and variation to judge the guide paths alone.
+- Locks have depth, so individual fibres can lie off the source surface. Use zero clumping
+  and variation to judge the guide paths alone. Dense clusters can exhaust the local root
+  budget and leave some locks thin.
 - Making guides from the card guides needs them to be good: the regions chosen by hand, the
   attach points and the flow choices are still the way to fix a conversion.
 - The scalp is fitted to the innermost hair. Big-volume hair with no scalp cap and no cards

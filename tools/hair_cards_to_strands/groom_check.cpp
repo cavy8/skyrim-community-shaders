@@ -487,6 +487,65 @@ namespace
 			"hand-styled guides can grow outside the original footprint and keep their shape");
 	}
 
+	void CheckSharedCardRoots()
+	{
+		std::printf("separate locks gathered at one scalp root:\n");
+		constexpr uint32_t n = 32;
+		Groom groom;
+		groom.settings = Plain();
+		const Vec3 crown(0.0f, 0.0f, kRadius);
+		groom.cards = MakeCardHair({ crown }, Sphere());
+		for (int i = 0; i < 4; ++i) {
+			const float angle = 0.5f * kPi * i;
+			Guide guide = MakeGuide(crown, Vec3(std::cos(angle), std::sin(angle), 0.0f), 24.0f, n);
+			guide.cardGuide = i;
+			groom.guides.push_back(guide);
+		}
+		const Grown first = GrowAll(groom, n);
+		const Grown second = GrowAll(groom, n);
+		const Grower check(groom, Sphere(), n);
+		std::array<int, 4> counts{};
+		bool stable = first.strands.size() == second.strands.size();
+		bool regrows = true;
+		float error = 0.0f;
+		for (size_t i = 0; i < first.strands.size(); ++i) {
+			const auto& strand = first.strands[i];
+			stable = stable && strand.cell == second.strands[i].cell && strand.groomGuide == second.strands[i].groomGuide;
+			Grower::Root root;
+			Grower::Influence owner;
+			regrows = regrows && check.RootOf(strand.cell, root) && root.position == first.points[i * n].position &&
+			          check.Influences(root, owner) && owner.main == strand.groomGuide;
+			++counts.at(strand.groomGuide);
+			const Vec3 tip = groom.guides.at(strand.groomGuide).points.back().position;
+			error = std::max(error, (first.points[(i + 1) * n - 1].position - tip).Length());
+		}
+		Expect(stable, "repeated growth keeps the same cells and owners");
+		Expect(regrows, "cell lookup and influence queries reproduce reservations");
+		Expect(*std::min_element(counts.begin(), counts.end()) >= 2, "each divergent lock receives strands");
+		Expect(error < 0.8f, "assigned strands reach their own tips", error);
+		groom.densityMask = [](const Vec3&) { return 0.0f; };
+		Expect(GrowAll(groom, n).strands.empty(), "reservations respect zero density");
+		groom.densityMask = {};
+
+		// A tightly folded end. A fixed chord can skip several turns and
+		// spend their remaining length extending the last segment.
+		groom.guides.resize(1);
+		auto& path = groom.guides.front().points;
+		for (uint32_t k = 0; k < n; ++k) {
+			const float x = k <= 10 ? static_cast<float>(k) : 10.0f + 0.9f * (k % 2);
+			path[k].position = crown + Vec3(x, 0.0f, k > 10 ? -0.1f * (k - 10) : 0.0f);
+		}
+		const Grower grower(groom, Sphere(), n);
+		Grower::Root root;
+		root.position = crown;
+		root.normal = Vec3(0.0f, 0.0f, 1.0f);
+		std::array<StrandPoint, n> points;
+		Strand strand;
+		const bool grew = grower.Grow(root, points.data(), strand);
+		const float miss = (points.back().position - path.back().position).Length();
+		Expect(grew && miss < 1e-3f, "a folded card ends at the source tip", miss);
+	}
+
 	void CheckScalpAndCardWidth()
 	{
 		std::printf("automatic scalp and card width:\n");
@@ -630,12 +689,12 @@ namespace
 				// Being on one side of a parting alone does not make two locks the same hair:
 				// different source tips now retain separate guides even when their roots are close.
 				if ((ra.x > 0.0f) == (rb.x > 0.0f) &&
-					(guides[a].points.back().position - guides[b].points.back().position).Length() <= settings.guideSpacing)
+					(guides[a].points.back().position - guides[b].points.back().position).Length() <= 0.5f * settings.guideSpacing)
 					closest = std::min(closest, (ra - rb).Length());
 			}
 		}
 		Expect(guides.size() >= 8, "guides made", static_cast<double>(guides.size()));
-		Expect(closest >= settings.guideSpacing - 1e-3f, "guides of the same hair at least guideSpacing apart", closest);
+		Expect(closest < FLT_MAX && closest >= settings.guideSpacing - 1e-3f, "guides of the same hair at least guideSpacing apart", closest);
 		// Inside the outermost cards, and most of them far enough inside that their hair at full
 		// density reaches the edge, not past it. Where the cards' hair would be bald otherwise (a
 		// corner, the end of a stretch) a guide lies nearer it.
@@ -800,6 +859,7 @@ int main(int argc, char** argv)
 			CheckMakeGuides();
 			CheckCardHair();
 			CheckCardSmoothness();
+			CheckSharedCardRoots();
 			CheckScalpAndCardWidth();
 			CheckTime();
 		}

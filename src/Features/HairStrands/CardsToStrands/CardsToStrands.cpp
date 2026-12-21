@@ -4213,6 +4213,9 @@ namespace CardsToStrands
 			const HeadShape surface{ a_scalp.centre, [&a_scalp](const Vec3& a_d) { return a_scalp.Radius(a_d); } };
 			const HeadShape collider{ a_scalp.centre, [&a_scalp](const Vec3& a_d) { return a_d.z < kCapMinZ ? 0.0f : a_scalp.Radius(a_d); } };
 			GroomSettings groomSettings = settings.groom;
+			// Resolve the rest curve at least as finely as its simulated strands.
+			// Upsampling a coarse guide cannot recover a turn already lost.
+			groomSettings.guidePoints = std::max(groomSettings.guidePoints, o_result.pointsPerStrand);
 			groomSettings.seed = settings.seed;
 			groomSettings.clearance = std::clamp(settings.groom.clearance, 0.0f, 0.1f);
 			o_result.groom = groomSettings;
