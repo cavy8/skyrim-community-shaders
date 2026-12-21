@@ -732,7 +732,7 @@ void DoF::Draw(TextureInfo& inout_tex)
 		autoFocus = false;
 
 		RE::TESObjectREFR* target = resolver->FindTarget(renderSettings.consoleSelection, currentRef);
-		if (!target)
+		if (!target || target->IsDisabled() || target->IsDeleted() || !target->Is3DLoaded())  // Personal fix P2
 			return;
 
 		targetFocusDistanceGame = resolver->GetDistanceToReference(target);

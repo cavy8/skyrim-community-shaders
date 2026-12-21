@@ -458,11 +458,11 @@ void PostProcessing::BuildPipeline()
 
 void PostProcessing::ApplyDefaultEnabledStates()
 {
-	using enum FeaturePipelineIndex;
-	constexpr std::array kOffByDefault = { MotionBlur, PhysicalGlare, PhysicalLens, Camera, Border };
-	for (size_t index = 0; index < pipeline.size(); ++index) {
-		if (auto& pipe = pipeline[index]; pipe && !pipe->IsAutoEnabled())
-			pipe->enabled = std::ranges::find(kOffByDefault, static_cast<FeaturePipelineIndex>(index)) == kOffByDefault.end();
+	// Personal default P1: every effect starts off (Bottle: all but MotionBlur, PhysicalGlare,
+	// PhysicalLens, Camera and Border start on). Auto-enabled passes manage their own state.
+	for (auto& pipe : pipeline) {
+		if (pipe && !pipe->IsAutoEnabled())
+			pipe->enabled = false;
 	}
 }
 

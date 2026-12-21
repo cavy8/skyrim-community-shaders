@@ -63,12 +63,14 @@ namespace CinematicCamera
 
 	bool FocusResolver::GetTargetLockEnabled()
 	{
-		return g_TDM && g_TDM->GetCurrentTarget();
+		return g_TDM && g_TDM->GetTargetLockState() && g_TDM->GetCurrentTarget();  // Personal fix P2: an active lock, not TDM's last target
 	}
 
 	bool FocusResolver::GetInDialogue()
 	{
-		return RE::MenuTopicManager::GetSingleton()->speaker || RE::MenuTopicManager::GetSingleton()->lastSpeaker;
+		// Personal fix P2: the Dialogue Menu on the UI stack, not lastSpeaker or MenuTopicManager::menuOpen
+		auto* menuTopicManager = RE::MenuTopicManager::GetSingleton();
+		return globals::game::ui && globals::game::ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME) && menuTopicManager && (menuTopicManager->speaker || menuTopicManager->lastSpeaker);
 	}
 
 	// Thanks Ershin!
