@@ -1,5 +1,6 @@
 // Standalone D3D11 WARP regression test. Pass the cs_5_0 binaries compiled from
-// GuideGrid.cs.hlsl and StrandSim.cs.hlsl, in that order. No Skyrim or GPU required.
+// GuideGrid.cs.hlsl and StrandSim.cs.hlsl, in that order. Optionally append
+// StrandSkin.cs.hlsl and the StrandLighting vertex shader to test motion.
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -69,7 +70,7 @@ namespace
 		float damping = 0, local = 0, global = 0, range = 0;
 		float gravity = 0, vsp = 0, threshold = 1.208f, limit = 20;
 		float unused[120]{};
-		UINT chainBase = 1, step = 0, pad[2]{};
+		UINT chainBase = 1, step = 0, historyPoints = 0, pad = 0;
 	};
 	static_assert(sizeof(Rest) == 48 && sizeof(Guide) == 128 && sizeof(Constants) == 608);
 
@@ -100,7 +101,7 @@ namespace
 			if (!flags) {
 				desc.Usage = D3D11_USAGE_STAGING;
 				desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			} else if (flags != D3D11_BIND_CONSTANT_BUFFER) {
+			} else if (flags != D3D11_BIND_CONSTANT_BUFFER && flags != D3D11_BIND_STREAM_OUTPUT) {
 				desc.StructureByteStride = stride;
 				desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 			}
@@ -112,11 +113,115 @@ namespace
 				Check(device->CreateUnorderedAccessView(resource.Get(), nullptr, &uav));
 		}
 	};
+
+	// Stream out the two world positions that feed Lighting's motion vectors.
+	// The second draw changes pose, strand frame, LOD width and pixel floor.
+	bool CheckRibbon(const char* skinPath, const char* vertexPath)
+	{
+		context->ClearState();
+		auto skin = Shader(skinPath);
+		std::ifstream file(vertexPath, std::ios::binary);
+		std::vector<char> data{ std::istreambuf_iterator<char>(file), {} };
+		ComPtr<ID3D11VertexShader> vs;
+		ComPtr<ID3D11GeometryShader> stream;
+		Check(device->CreateVertexShader(data.data(), data.size(), nullptr, &vs));
+		const D3D11_SO_DECLARATION_ENTRY outputs[] = { { 0, "POSITION", 1, 0, 4, 0 }, { 0, "POSITION", 2, 0, 4, 0 } };
+		constexpr UINT stride = 8 * sizeof(float);
+		Check(device->CreateGeometryShaderWithStreamOutput(data.data(), data.size(), outputs, 2, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &stream));
+
+		constexpr UINT read = D3D11_BIND_SHADER_RESOURCE;
+		constexpr UINT divisions = 6, vertices = 2 * (2 * divisions + 1);
+		struct Draw
+		{
+			UINT samples = 3, subdivisions = divisions;
+			float width = 1.f, floor = .001f;
+			Float3 eye{};
+			float root = .12f;
+			Float3 previousEye{};
+			float tip = .05f;
+			float wave = .2f, waveLength = 4.f, radius = .3f, period = 1.6f;
+			float start = .15f, frizz = .2f, flyaways = .4f, coherence = .9f;
+			float previousWidth = 1.f, previousFloor = .001f, pad[2]{};
+		} draw;
+		static_assert(sizeof(Draw) == 96);
+		Constants settings;
+		settings.points = 3;
+		settings.guides = 1;
+		settings.flags = 0;
+		Rest points[3]{};
+		points[0].position = { 0, 0, 12 };
+		points[1].position = { .04f, 0, 11.9f };
+		points[1].binding = 1200;
+		points[2].position = { 1, .2f, 6 };
+		points[2].binding = 65535;
+		for (auto& p : points)
+			p.normal = { 0, 1, 0 };
+		float bones[6][4] = { { 1 }, { 0, 1 }, { 0, 0, 1 }, { 1 }, { 0, 1 }, { 0, 0, 1 } };
+		const float info[5] = { 6.2f, .2f, 0, .7f, 1 };
+		Buffer rest(3, sizeof(Rest), read, points), palette(6, 16, read), strands(1, 20, read, info);
+		Buffer skinned(3, 48, read | D3D11_BIND_UNORDERED_ACCESS);
+		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), drawCB(1, sizeof(Draw), D3D11_BIND_CONSTANT_BUFFER);
+		Buffer output(vertices, stride, D3D11_BIND_STREAM_OUTPUT), staging(vertices, stride, 0);
+		ID3D11ShaderResourceView* inputs[] = { rest.srv.Get(), palette.srv.Get(), strands.srv.Get() };
+		ID3D11ShaderResourceView* geometry[] = { rest.srv.Get(), strands.srv.Get(), skinned.srv.Get() };
+		context->CSSetShaderResources(0, 3, inputs);
+		context->CSSetConstantBuffers(0, 1, cb.resource.GetAddressOf());
+		context->CSSetShader(skin.Get(), nullptr, 0);
+		context->VSSetConstantBuffers(7, 1, drawCB.resource.GetAddressOf());
+		context->VSSetShader(vs.Get(), nullptr, 0);
+		context->GSSetShader(stream.Get(), nullptr, 0);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+		float first[vertices][3]{};
+		for (int frame = 0; frame < 2; ++frame) {
+			if (frame) {
+				settings.historyPoints = 3;
+				bones[0][0] = bones[1][1] = 0;
+				bones[0][1] = -1;
+				bones[1][0] = 1;
+				bones[3][3] = 2;  // previous skinning alone would miss prior contact
+				draw.width = 2;
+				draw.floor = .03f;
+			}
+			context->UpdateSubresource(cb.resource.Get(), 0, nullptr, &settings, 0, 0);
+			context->UpdateSubresource(palette.resource.Get(), 0, nullptr, bones, 0, 0);
+			context->UpdateSubresource(drawCB.resource.Get(), 0, nullptr, &draw, 0, 0);
+			ID3D11ShaderResourceView* noView = nullptr;
+			context->VSSetShaderResources(2, 1, &noView);
+			context->CSSetUnorderedAccessViews(0, 1, skinned.uav.GetAddressOf(), nullptr);
+			context->Dispatch(1, 1, 1);
+			ID3D11UnorderedAccessView* none = nullptr;
+			context->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+			context->VSSetShaderResources(0, 3, geometry);
+			const UINT offset = 0;
+			context->SOSetTargets(1, output.resource.GetAddressOf(), &offset);
+			context->Draw(vertices, 0);
+			context->SOSetTargets(0, nullptr, nullptr);
+			context->CopyResource(staging.resource.Get(), output.resource.Get());
+			D3D11_MAPPED_SUBRESOURCE mapped;
+			Check(context->Map(staging.resource.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+			const auto* values = static_cast<const float*>(mapped.pData);
+			bool ok = true;
+			for (UINT i = 0; i < vertices; ++i) {
+				const auto* v = values + 8 * i;
+				ok &= v[3] == 1 && v[7] == 1;
+				for (UINT k = 0; k < 3; ++k) {
+					if (!frame)
+						first[i][k] = v[k];
+					else
+						ok &= std::abs(v[4 + k] - first[i][k]) < 1e-5f;
+				}
+			}
+			context->Unmap(staging.resource.Get(), 0);
+			if (!ok)
+				return false;
+		}
+		return true;
+	}
 }
 
 int main(int argc, char** argv)
 {
-	if (argc != 3)
+	if (argc != 3 && argc != 5)
 		return 2;
 	Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
 	auto scatter = Shader(argv[1]);
@@ -202,5 +307,11 @@ int main(int argc, char** argv)
 	const bool ok = std::abs(still[5].position.x - .2f) < 1e-6f && push > .005f && push < .041f && crossed[5].position.x > -.195f &&
 	                std::abs(packed[2].position.x + packed[5].position.x) < 1e-5f && slip > 0 && slip < .099f &&
 	                std::abs(free - .1f) < 1e-5f && rate < 1e-5f && history < 1e-6f && slow[5].position.x > packed[5].position.x;
+	if (argc == 5) {
+		const bool motion = CheckRibbon(argv[3], argv[4]);
+		std::printf("ribbon history %s\n", motion ? "passed" : "failed");
+		if (!motion)
+			return 1;
+	}
 	return ok ? 0 : 1;
 }

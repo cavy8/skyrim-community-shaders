@@ -79,7 +79,8 @@ cbuffer SkinCB : register(b0)
 
 	uint ChainBoneBase;  // palette bones from here on are the joints of chains (hanging braids)
 	uint GridStep;  // fixed step within this frame when rebuilding the guide grid
-	uint2 SkinPad;
+	uint HistoryPoints;  // previously drawn prefix with valid skinned positions and normals
+	uint SkinPad;
 };
 
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);

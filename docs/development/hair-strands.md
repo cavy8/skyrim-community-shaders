@@ -291,6 +291,11 @@ corrections; vanilla remake female hair01 now has about 11,300 strands, against 
 earlier default. Explicit style settings keep their value. See [Hair cards to strands](hair-cards-to-strands.md) (Grow strands,
 Results). It builds with MSVC; it has not run in game.
 
+`0-18-0` adds guide interaction, moving scalp contact, transported curl frames,
+spacing-dependent bend strength and motion history for procedural ribbons.
+Update the plugin and Hair Strands shaders together. The draw constants have changed
+and the new grid kernel needs to be present. Existing hairstyles and settings still load.
+
 Earlier builds are build-verified, and the generator fixes are checked on real meshes (see
 [Verifying changes](#verifying-changes)). Work through
 [Unverified assumptions](#unverified-assumptions) first.
@@ -343,8 +348,9 @@ Shaders are in `features/Hair Strands/Shaders/HairStrands/`.
 -   **Skin from the bone palette, not the card vertices.** Each strand point gets the
     barycentric blend of its triangle's bone weights (top four, unorm8). A compute shader
     applies `boneWorld × skinToBone`, the same transform the game skins the cards with.
-    Positions are camera relative (`posAdjust`); previous positions use last frame's palette
-    and `previousPosAdjust`. With physics on, the same pass makes each strand follow its
+    Positions are camera relative (`posAdjust`). The previous draw supplies motion history
+    with a fallback to last frame's palette and `previousPosAdjust` for new points.
+    With physics on, the same pass makes each strand follow its
     simulated guide (see [Physics](#physics-strandsimcshlsl)).
 -   **Game objects are only read inside the two hooks.** At that point the geometry, skin
     instance and bone nodes are guaranteed alive. Instances are keyed by `BSGeometry*` but
@@ -427,8 +433,10 @@ Shaders are in `features/Hair Strands/Shaders/HairStrands/`.
     unflipped state bound behind ReverseZ's back makes every later draw test depth backwards.
 -   **Procedural style in the vertex shader.** The generator makes the low-frequency shape
     (flow, clumps, volume) as 4–32 control points per strand. The VS adds curls, coils, waves
-    and frizz analytically on a Catmull-Rom spline. That keeps memory small, makes those
-    fields update live in the editor, and lets LOD drop curve detail with distance.
+    and frizz analytically on a centripetal Catmull-Rom spline. The knots account for
+    uneven control point spacing. Style offsets and slopes use the normal, binormal
+    and tangent of each frame separately. The previous edge uses the previous LOD
+    width and pixel floor so a change of projected width produces motion.
 
 ## What converts
 
@@ -953,8 +961,12 @@ rotation changes the normal. Tip separation scales the rest offset from the guid
 The first two points stay on their own skinning. Each follower limits the length of its
 incoming edge. If radial correction amplifies both input displacements, it blends from the
 parent's displacement toward the guide's until the edge reaches the allowed length.
-The LOD fade precedes contact. The same process runs for the previous position used in motion
-vectors. Plain skinning with simulation disabled still runs one thread per point.
+The LOD fade precedes contact. Each thread can read its own final position and normal
+from the previous draw before overwriting it. The previous normal occupies three unused
+floats in each 48-byte skinned point. An asset change, gap in skinning or mismatched
+camera invalidates that history. Newly drawn strands outside the previous LOD prefix
+use the previous palette and simulated offsets. Plain skinning with simulation disabled
+still runs one thread per point.
 
 ### Settings
 
@@ -1175,7 +1187,9 @@ permutation bit.
     `cl /std:c++20 /EHsc tools\hair_cards_to_strands\grid_check.cpp d3d11.lib` and
     `grid_check.exe GuideGrid.cso StrandSim.cso`. It runs both kernels on D3D11 WARP
     and checks equilibrium, compression, velocity exchange, isolated locks, camera
-    movement and previous-frame history across two steps.
+    movement and previous-frame history across two steps. Append `StrandSkin.cso`
+    and the `StrandLighting.cso` vertex shader (compile with `VSHADER`, `HAIR` and
+    `SKINNED`) to check prior ribbon positions with stream output.
 -   Solver: `python tools/hair_strands_sim_check.py` (a few minutes on 4 cores) runs a NumPy
     port of `StrandSim.cs.hlsl` and `StrandSkin.cs.hlsl` on the clock `BeginFrame` keeps, for
     every preset. Locks of 1.5 to 40 units hang from a head that stays still, falls off a

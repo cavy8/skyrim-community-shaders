@@ -22,7 +22,14 @@ namespace HairStrandsGrid
 
 	float3 Coordinates(float3 position)
 	{
-		const float3 origin = mul(HairStrandsSkin::LoadBone(HeadBone, BoneCount * 3), float4(HeadFieldCentre, 1.0)) + PreviousToCurrent;
+		// Sample at the time of the stored guides. A frame can start part way
+		// through a step or contain several, so anchoring at the last render
+		// pose makes the grid slide through the hair even at constant speed.
+		const float4 centre = float4(HeadFieldCentre, 1.0);
+		const float3 start = mul(HairStrandsSkin::LoadBone(HeadBone, BoneCount * 3), centre) + PreviousToCurrent;
+		const float3 end = mul(HairStrandsSkin::LoadBone(HeadBone, 0), centre);
+		const float f = FirstStep + (float(GridStep) - 1.0) * StepFraction;
+		const float3 origin = lerp(start, end, f);
 		return (position - origin) / CellSize + float3(15.5, 15.5, 35.5);
 	}
 

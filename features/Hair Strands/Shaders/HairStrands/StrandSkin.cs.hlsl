@@ -7,8 +7,8 @@
 // do (UpdateFollowHairVertices): it sits off the guide's drawn position by its own rest offset
 // from the guide, turned with the skinning. That is the point's own target moved by the guide's
 // drawn offset from the guide's target. TressFX's tip separation widens the rest offset towards
-// the tip. Previous positions go the same way with the guide's previous drawn offset, so motion
-// vectors carry the simulated motion. The guide's rotation turns only the normal: turning the
+// the tip. Reuse last frame's skinned result for motion, reconstructing only points without
+// history from the previous palette and guide offsets. The guide's rotation turns only the normal: turning the
 // offset from the guide with it would make the offset a lever, and a strand beside a short
 // guide, or longer than it, would swing and stretch by the offset times every bend of the guide.
 //
@@ -57,6 +57,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 	[loop] for (uint i = 0; i < count; ++i)
 	{
 		const uint id = base + i;
+		const bool history = id < HistoryPoints;
 		const HairStrands::RestPoint rest = RestPoints[id];
 		float3x4 current, previous;
 		HairStrandsSkin::Skin(rest, current, previous);
@@ -65,10 +66,8 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		HairStrands::SkinnedPoint result;
 		result.Position = mul(current, position);
 		result.PreviousPosition = mul(previous, position);
-		result.Normal = normalize(mul((float3x3)current, rest.Normal));
-		result.Pad0 = 0;
-		result.Pad1 = 0;
-		result.Pad2 = 0;
+		result.Normal = HairStrandsSkin::SafeNormalize(mul((float3x3)current, rest.Normal), float3(0, 0, 1));
+		float3 previousNormal = HairStrandsSkin::SafeNormalize(mul((float3x3)previous, rest.Normal), result.Normal);
 
 		float3 target = result.Position;
 		float3 previousTarget = result.PreviousPosition;
@@ -118,7 +117,8 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			// a second time when drawing. Followers need their own length constraint.
 			if (dispatchID.x != guide) {
 				followed = FollowEdge(followed, parent, target, parentTarget, reach);
-				followedPrevious = FollowEdge(followedPrevious, parentPrevious, previousTarget, parentPreviousTarget, previousReach);
+				if (!history)
+					followedPrevious = FollowEdge(followedPrevious, parentPrevious, previousTarget, parentPreviousTarget, previousReach);
 			}
 			const float3 predicted = followed;
 			const float3 predictedPrevious = followedPrevious;
@@ -126,7 +126,8 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				const HairStrandsSkin::HeadFrame head = HairStrandsSkin::LoadHeadFrame(0);
 				const HairStrandsSkin::HeadFrame previousHead = HairStrandsSkin::LoadHeadFrame(BoneCount * 3);
 				followed = HairStrandsSkin::CollideHead(followed, HairStrandsSkin::HeadDepth(target, head), head);
-				followedPrevious = HairStrandsSkin::CollideHead(followedPrevious, HairStrandsSkin::HeadDepth(previousTarget, previousHead), previousHead);
+				if (!history)
+					followedPrevious = HairStrandsSkin::CollideHead(followedPrevious, HairStrandsSkin::HeadDepth(previousTarget, previousHead), previousHead);
 			}
 			if (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) {
 				// Last frame's position goes against last frame's surface: this frame's, taken back by its
@@ -135,9 +136,11 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				float surfaceDistance;
 				float3 normal, move;
 				HairStrandsSkin::CollideBody(followed, (float3)0, limits, surfaceDistance, normal, move);
-				float3 previousHere = followedPrevious + PreviousToCurrent;
-				HairStrandsSkin::CollideBody(previousHere, HairStrandsSkin::BodyAhead(previousHere, 0.0), limits, surfaceDistance, normal, move);
-				followedPrevious = previousHere - PreviousToCurrent;
+				if (!history) {
+					float3 previousHere = followedPrevious + PreviousToCurrent;
+					HairStrandsSkin::CollideBody(previousHere, HairStrandsSkin::BodyAhead(previousHere, 0.0), limits, surfaceDistance, normal, move);
+					followedPrevious = previousHere - PreviousToCurrent;
+				}
 			}
 			if (Flags & HAIR_STRANDS_FLAG_CARD_FIELD) {
 				float targetDistance;
@@ -154,9 +157,11 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 						followed += cardNormal * (clearance - cardDistance);
 				}
 				// Last frame's position against last frame's cards: this frame's, taken back by their move.
-				float3 previousHere = followedPrevious + PreviousToCurrent;
-				HairStrandsCards::CollideCards(previousHere, HairStrandsCards::CardsAhead(previousHere, 0.0), clearance, cardDistance, cardNormal, cardMove);
-				followedPrevious = previousHere - PreviousToCurrent;
+				if (!history) {
+					float3 previousHere = followedPrevious + PreviousToCurrent;
+					HairStrandsCards::CollideCards(previousHere, HairStrandsCards::CardsAhead(previousHere, 0.0), clearance, cardDistance, cardNormal, cardMove);
+					followedPrevious = previousHere - PreviousToCurrent;
+				}
 			}
 			const float4 rotation = normalize(lerp(a.Rotation, dot(a.Rotation, b.Rotation) < 0.0 ? -b.Rotation : b.Rotation, w));
 
@@ -170,6 +175,14 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		parentPrevious = nextParentPrevious;
 		parentTarget = target;
 		parentPreviousTarget = previousTarget;
+		// Each thread owns its element. Read the previous draw before replacing it.
+		if (history) {
+			result.PreviousPosition = Skinned[id].Position;
+			previousNormal = Skinned[id].Normal;
+		}
+		result.PreviousNormalX = previousNormal.x;
+		result.PreviousNormalY = previousNormal.y;
+		result.PreviousNormalZ = previousNormal.z;
 		Skinned[id] = result;
 	}
 }

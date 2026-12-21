@@ -74,6 +74,10 @@ cbuffer StrandDraw : register(b7)
 	float Frizz;
 	float Flyaways;
 	float CurlCoherence;  // 0: every strand curls on its own phase, 1: whole clumps spiral together
+
+	float PreviousWidthScale;
+	float PreviousMinWidthPerDistance;
+	float2 DrawPad;
 };
 
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);
@@ -85,16 +89,26 @@ namespace HairStrandsVS
 	static const float TwoPi = 6.28318530718;
 	static const float DepthNudge = 0.02;  // units, about 0.3 mm
 
-	float3 CatmullRom(float3 p0, float3 p1, float3 p2, float3 p3, float t)
+	// Centripetal knots keep a long neighbouring edge from pulling a short
+	// interval into a loop. Use the same cubic for position and derivative.
+	void Curve(float3 p0, float3 p1, float3 p2, float3 p3, float t, out float3 position, out float3 tangent)
 	{
-		float t2 = t * t;
-		float t3 = t2 * t;
-		return 0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3);
+		const float3 a = p1 - p0, b = p2 - p1, c = p3 - p2;
+		const float3 h = sqrt(max(float3(length(a), length(b), length(c)), 1e-6));
+		const float3 m0 = (a * (h.y * h.y / h.x) + b * h.x) / (h.x + h.y);
+		const float3 m1 = (c * (h.y * h.y / h.z) + b * h.z) / (h.y + h.z);
+		const float3 quadratic = 3.0 * b - 2.0 * m0 - m1;
+		const float3 cubic = m0 + m1 - 2.0 * b;
+		position = p1 + t * (m0 + t * (quadratic + t * cubic));
+		tangent = m0 + t * (2.0 * quadratic + 3.0 * t * cubic);
+		if (dot(tangent, tangent) < 1e-10)
+			tangent = b;
+		tangent = dot(tangent, tangent) > 1e-10 ? normalize(tangent) : float3(0, 0, -1);
 	}
 
-	float3 CatmullRomTangent(float3 p0, float3 p1, float3 p2, float3 p3, float t)
+	float3 PreviousNormal(HairStrands::SkinnedPoint p)
 	{
-		return 0.5 * ((p2 - p0) + 2.0 * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t + 3.0 * (3.0 * p1 - p0 - 3.0 * p2 + p3) * t * t);
+		return float3(p.PreviousNormalX, p.PreviousNormalY, p.PreviousNormalZ);
 	}
 
 	float3 Perpendicular(float3 direction, float3 preferred)
@@ -162,55 +176,57 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const HairStrands::RestPoint r2 = RestPoints[base + seg + 1];
 	const HairStrands::StrandInfo info = Strands[instanceID];
 
-	float3 position = HairStrandsVS::CatmullRom(p0, s1.Position, s2.Position, p3, f) + EyeDelta;
-	float3 previousPosition = HairStrandsVS::CatmullRom(q0, s1.PreviousPosition, s2.PreviousPosition, q3, f) + PreviousEyeDelta;
-	float3 tangent = HairStrandsVS::CatmullRomTangent(p0, s1.Position, s2.Position, p3, f);
-	if (dot(tangent, tangent) < 1e-10)
-		tangent = s2.Position - s1.Position;
-	tangent = dot(tangent, tangent) > 1e-10 ? normalize(tangent) : float3(0, 0, -1);
+	float3 position, tangent, previousPosition, prevT;
+	HairStrandsVS::Curve(p0, s1.Position, s2.Position, p3, f, position, tangent);
+	HairStrandsVS::Curve(q0, s1.PreviousPosition, s2.PreviousPosition, q3, f, previousPosition, prevT);
+	position += EyeDelta;
+	previousPosition += PreviousEyeDelta;
 
-	// Strand frame: the card's (shading) normal made perpendicular to the strand.
 	float3 normal = HairStrandsVS::Perpendicular(tangent, lerp(s1.Normal, s2.Normal, f));
 	const float3 binormal = cross(tangent, normal);
+	const float3 prevN = HairStrandsVS::Perpendicular(prevT, lerp(HairStrandsVS::PreviousNormal(s1), HairStrandsVS::PreviousNormal(s2), f));
+	const float3 prevB = cross(prevT, prevN);
 
 	const float t = lerp(float(r1.Binding & 0xffff), float(r2.Binding & 0xffff), f) / 65535.0;
 	const float s = t * info.Length;  // distance from the root
 
-	// Procedural style, identical this frame and last so it adds no false motion.
+	// Evaluate style once in strand coordinates (normal, binormal, tangent).
+	// Transform it through each frame separately, including the ribbon slope.
 	float3 offset = 0;
-	float3 slope = 0;
+	float2 slope = 0;
 	{
 		const float phase = HairStrandsVS::TwoPi * lerp(info.Random, info.ClumpRandom, CurlCoherence);
 		const float curlRamp = smoothstep(0.0, max(CurlStart, 1e-3), t);
 		const float curlAngle = HairStrandsVS::TwoPi * s / CurlLength + phase;
-		const float3 radial = cos(curlAngle) * normal + sin(curlAngle) * binormal;
-		offset += CurlRadius * curlRamp * radial;
+		const float2 radial = float2(cos(curlAngle), sin(curlAngle));
+		offset.xy += CurlRadius * curlRamp * radial;
 		// Local derivative with respect to arc length, including both root ramps.
 		// High frequency frizz only perturbs position to keep highlights stable.
 		const float curlSpan = max(CurlStart, 1e-3);
 		const float u = saturate(t / curlSpan);
 		const float curlRate = 6.0 * u * (1.0 - u) / (curlSpan * max(info.Length, 1e-4));
-		slope += CurlRadius * (curlRate * radial + (curlRamp * HairStrandsVS::TwoPi / CurlLength) * cross(tangent, radial));
+		slope += CurlRadius * (curlRate * radial + (curlRamp * HairStrandsVS::TwoPi / CurlLength) * float2(-radial.y, radial.x));
 
 		const float wavePlane = info.ClumpRandom * 3.14159265;
-		const float3 waveDir = cos(wavePlane) * binormal + sin(wavePlane) * normal;
+		const float2 waveDir = float2(sin(wavePlane), cos(wavePlane));
 		const float waveAngle = HairStrandsVS::TwoPi * s / WaveLength + info.ClumpRandom * 6.0;
 		const float waveRamp = smoothstep(0.0, 0.2, t);
 		const float v = saturate(5.0 * t);
 		const float waveRate = 30.0 * v * (1.0 - v) / max(info.Length, 1e-4);
-		offset += WaveAmplitude * waveRamp * sin(waveAngle) * waveDir;
+		offset.xy += WaveAmplitude * waveRamp * sin(waveAngle) * waveDir;
 		slope += WaveAmplitude * (waveRate * sin(waveAngle) + waveRamp * (HairStrandsVS::TwoPi / WaveLength) * cos(waveAngle)) * waveDir;
 
 		const bool flyaway = frac(info.Random * 13.37) < Flyaways;
 		const float frizz = Frizz * t * t + (flyaway ? 0.4 * t : 0.0);
 		const float3 noise = HairStrandsVS::Noise3(s * 1.5, info.Random * 97.0);
-		offset += frizz * (noise.x * normal + noise.y * binormal + 0.5 * noise.z * tangent);
+		offset += frizz * float3(noise.xy, 0.5 * noise.z);
 		if (flyaway)
-			offset += normal * (0.6 * t * t);
+			offset.x += 0.6 * t * t;
 	}
-	position += offset;
-	previousPosition += offset;
-	tangent = normalize(tangent + slope);
+	position += normal * offset.x + binormal * offset.y + tangent * offset.z;
+	previousPosition += prevN * offset.x + prevB * offset.y + prevT * offset.z;
+	tangent = normalize(tangent + normal * slope.x + binormal * slope.y);
+	prevT = normalize(prevT + prevN * slope.x + prevB * slope.y);
 	normal = HairStrandsVS::Perpendicular(tangent, normal);
 
 	// Camera-facing ribbon (the camera is at the origin of camera-relative space).
@@ -222,12 +238,10 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	position += sideDir * (0.5 * width * side);
 	// Reconstruct the previous ribbon edge for motion vectors. Reusing today's
 	// side and projected width treats head rotation as a rigid translation.
-	float3 prevT = HairStrandsVS::CatmullRomTangent(q0, s1.PreviousPosition, s2.PreviousPosition, q3, f);
-	prevT = dot(prevT, prevT) > 1e-10 ? normalize(prevT) + slope : tangent;
 	const float prevDistance = length(previousPosition);
 	float3 prevSide = cross(prevT, previousPosition / max(prevDistance, 1e-4));
-	prevSide = dot(prevSide, prevSide) > 1e-8 ? normalize(prevSide) : sideDir;
-	const float prevWidth = max(lerp(RootWidth, TipWidth, t) * info.Width * WidthScale, MinWidthPerDistance * prevDistance);
+	prevSide = dot(prevSide, prevSide) > 1e-8 ? normalize(prevSide) : cross(prevT, HairStrandsVS::Perpendicular(prevT, prevN));
+	const float prevWidth = max(lerp(RootWidth, TipWidth, t) * info.Width * PreviousWidthScale, PreviousMinWidthPerDistance * prevDistance);
 	previousPosition += prevSide * (0.5 * prevWidth * side);
 
 	const float4 worldPosition = float4(position, 1.0);

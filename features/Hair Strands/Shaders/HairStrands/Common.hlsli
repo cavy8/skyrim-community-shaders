@@ -45,11 +45,11 @@ namespace HairStrands
 	struct SkinnedPoint
 	{
 		float3 Position;  // camera-relative, this frame
-		float Pad0;
+		float PreviousNormalX;
 		float3 PreviousPosition;  // relative to the previous frame's camera
-		float Pad1;
+		float PreviousNormalY;
 		float3 Normal;
-		float Pad2;
+		float PreviousNormalZ;
 	};
 
 	// One simulated guide point. Positions are relative to the camera of the simulation that

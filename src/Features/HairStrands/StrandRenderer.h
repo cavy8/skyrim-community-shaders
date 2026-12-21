@@ -21,11 +21,11 @@ namespace Strands
 	struct SkinnedPoint
 	{
 		float3 position;
-		float pad0;
+		float previousNormalX;
 		float3 previousPosition;
-		float pad1;
+		float previousNormalY;
 		float3 normal;
-		float pad2;
+		float previousNormalZ;
 	};
 	static_assert(sizeof(SkinnedPoint) == 48);
 
@@ -52,9 +52,13 @@ namespace Strands
 		float frizz;
 		float flyaways;
 		float curlCoherence;
+
+		float previousWidthScale;
+		float previousMinWidthPerDistance;
+		float pad[2];
 	};
 	STATIC_ASSERT_ALIGNAS_16(StrandDrawCB);
-	static_assert(sizeof(StrandDrawCB) == 80);
+	static_assert(sizeof(StrandDrawCB) == 96);
 
 	/** @brief Mirrors cbuffer CardDraw (b7) in HairStrands/CardLighting.hlsl. */
 	struct alignas(16) CardDrawCB
@@ -157,7 +161,8 @@ namespace Strands
 
 		uint32_t chainBoneBase;  // palette bones from here on are chain joints (hanging braids)
 		uint32_t gridStep;
-		uint32_t pad[2];
+		uint32_t historyPoints;
+		uint32_t pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SkinCB);
 	static_assert(sizeof(SkinCB) == 208 + kMaxColliders * 32 + 144);

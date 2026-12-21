@@ -763,6 +763,10 @@ namespace Strands
 		uint32_t subdivisions = 1;
 		float widthScale = 1.0f;
 		float minWidthPerDistance = 0.0f;
+		float previousWidthScale = 1.0f;
+		float previousMinWidthPerDistance = 0.0f;
+		uint32_t historyPoints = 0;
+		uint32_t historySerial = 0;
 		float3 skinEye;
 		float3 skinPreviousEye;
 
@@ -1624,6 +1628,8 @@ namespace Strands
 		const auto& asset = *a_instance.asset;
 		const auto& style = a_instance.style;
 		const float fade = Smoothstep(settings.lodStart, settings.lodEnd, a_instance.distance);
+		a_instance.previousWidthScale = a_instance.widthScale;
+		a_instance.previousMinWidthPerDistance = a_instance.minWidthPerDistance;
 
 		// Fewer, wider strands with distance: coverage (count x width) stays about the same.
 		float fraction = std::clamp(std::lerp(1.0f, settings.minStrandFraction, fade) * settings.densityScale * a_instance.budgetScale, 1e-3f, 1.0f);
@@ -1727,6 +1733,15 @@ namespace Strands
 		cb.chainBoneBase = a_instance.asset->chainBoneCount > 0 ? paletteBones - a_instance.asset->chainBoneCount : paletteBones;
 		cb.pointsPerStrand = a_instance.asset->pointsPerStrand;
 		cb.guideCount = a_instance.asset->guideCount;
+		// The prefix drawn last frame still holds its final contact-corrected
+		// positions. A new asset, camera discontinuity or buffer loses that history.
+		if (havePrevious && a_instance.historySerial == a_instance.asset->serial && a_instance.skinEye == previousEye) {
+			cb.historyPoints = std::min(cb.pointCount, a_instance.historyPoints);
+		} else {
+			a_instance.previousWidthScale = a_instance.widthScale;
+			a_instance.previousMinWidthPerDistance = a_instance.minWidthPerDistance;
+		}
+		a_instance.historyPoints = 0;
 		const auto simProgram = settings.physics && cb.pointCount > 0 ? EnsureComputeShader(simShader, kSimShaderPath, "main", kSimShaderFailure) : nullptr;
 		BodyRequest bodyRequest;
 		const bool simulate = simProgram && PrepareSimulation(a_instance, a_skin, absolute, eye, previousEye, cb, bodyRequest);
@@ -1871,6 +1886,8 @@ namespace Strands
 		context->CSSetShader(skinProgram.get(), nullptr, 0);
 		const uint32_t skinThreads = simulate ? a_instance.activeStrands : cb.pointCount;
 		context->Dispatch((skinThreads + 63) / 64, 1, 1);
+		a_instance.historyPoints = cb.pointCount;
+		a_instance.historySerial = asset.serial;
 		globals::profiler->EndPass();
 
 		context->CSSetUnorderedAccessViews(0, kUAVs, oldUAVs, nullptr);
@@ -2381,6 +2398,8 @@ namespace Strands
 		cb.subdivisions = a_instance.subdivisions;
 		cb.widthScale = a_instance.widthScale;
 		cb.minWidthPerDistance = a_instance.minWidthPerDistance;
+		cb.previousWidthScale = a_instance.previousWidthScale;
+		cb.previousMinWidthPerDistance = a_instance.previousMinWidthPerDistance;
 		cb.eyeDelta = a_instance.skinEye - ToFloat3(shadowState.posAdjust.getEye());
 		cb.previousEyeDelta = a_instance.skinPreviousEye - ToFloat3(shadowState.previousPosAdjust.getEye());
 		cb.rootWidth = style.rootWidth;
