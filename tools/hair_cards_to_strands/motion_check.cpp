@@ -1,0 +1,399 @@
+// Checks CardsToStrands::StrandSimulator (Motion.h), the reference for the game's strand
+// simulation, against what a real lock of hair does. Builds on any platform with a C++20 compiler:
+//
+//   g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands
+//       tools/hair_cards_to_strands/motion_check.cpp
+//       src/Features/HairStrands/CardsToStrands/Motion.cpp -o build/motion_check
+//   (one command)
+//
+// Checked: a styled shape at rest does not move, whatever it is; a limp lock swings with a hanging
+// chain's period; a stiff one stands out by as much as its stiffness says; the motion does not
+// depend on the frame rate or on the number of points; segments keep their length in every motion;
+// a lock held at both ends keeps both and swings only between them; held hair keeps its place by
+// as much as it is held; hair comes to rest after the head stops, leans back as the actor runs and
+// is not thrown by snap turns or stairs; it stays out of the head. Exit code 1 on failure.
+
+#include "Motion.h"
+
+#include <cstdio>
+#include <numbers>
+
+using namespace CardsToStrands;
+
+namespace
+{
+	constexpr float kPi = std::numbers::pi_v<float>;
+	const Vec3 kSkull(0.0f, 0.0f, 120.0f);
+	const Vec3 kNeck(0.0f, -1.0f, 112.0f);
+	int failures = 0;
+
+	void Expect(const char* a_name, float a_value, float a_low, float a_high)
+	{
+		const bool ok = a_value >= a_low && a_value <= a_high;
+		std::printf("%s  %-58s %9.4f  (%g to %g)\n", ok ? "ok  " : "FAIL", a_name, a_value, a_low, a_high);
+		failures += !ok;
+	}
+
+	struct Move
+	{
+		Vec3 move;
+		float yaw = 0.0f;
+		float pitch = 0.0f;
+	};
+	using Path = std::function<Move(float)>;
+
+	// The head's pose: a turn about the neck (yaw about Z after pitch about X), then a move.
+	Affine Pose(const Move& a_move)
+	{
+		const float cy = std::cos(a_move.yaw), sy = std::sin(a_move.yaw), cp = std::cos(a_move.pitch), sp = std::sin(a_move.pitch);
+		Affine affine;
+		affine.rows = { { { cy, -sy * cp, sy * sp, 0.0f }, { sy, cy * cp, -cy * sp, 0.0f }, { 0.0f, sp, cp, 0.0f } } };
+		const Vec3 translate = kNeck - affine.ApplyLinear(kNeck) + a_move.move;
+		for (int r = 0; r < 3; ++r)
+			affine.rows[r][3] = translate[r];
+		return affine;
+	}
+
+	/** Guides of one shape, simulated along a path of the head. */
+	struct Lock
+	{
+		std::vector<Vec3> rest;
+		std::vector<float> hold;
+		uint32_t points = 0;
+		StrandMotion motion;
+		HeadShape head;
+		Vec3 wind;
+		std::vector<Capsule> body;  // styled with the head in the bind pose, and carried as the path's move carries it
+
+		StrandSimulator sim;
+		SimClock clock;
+		std::vector<Vec3> targets, previous;
+		Affine pose;
+		Vec3 bodyMove;
+		float time = 0.0f;
+		float stretch = 0.0f;  // the worst so far
+
+		void Start(const Path& a_path)
+		{
+			hold.resize(rest.size(), 0.0f);
+			pose = Pose(a_path(0.0f));
+			Skin(pose, targets);
+			sim.Reset(rest, hold, points, targets.data());
+			clock.Reset();
+			time = stretch = 0.0f;
+			bodyMove = a_path(0.0f).move;
+		}
+		void Skin(const Affine& a_pose, std::vector<Vec3>& o_points) const
+		{
+			o_points.resize(rest.size());
+			for (size_t i = 0; i < rest.size(); ++i)
+				o_points[i] = a_pose.Apply(rest[i]);
+		}
+		void Frame(const Path& a_path, float a_dt)
+		{
+			time += a_dt;
+			previous = targets;
+			StrandSimulator::Pose now;
+			now.previousHead = pose;
+			now.head = pose = Pose(a_path(time));
+			Skin(pose, targets);
+			now.targets = targets.data();
+			now.previousTargets = previous.data();
+			now.headShape = head.surface ? &head : nullptr;
+			std::vector<Capsule> before, after;
+			for (const auto& c : body) {
+				before.push_back({ c.a + bodyMove, c.b + bodyMove, c.radius });
+				after.push_back({ c.a + a_path(time).move, c.b + a_path(time).move, c.radius });
+			}
+			bodyMove = a_path(time).move;
+			now.capsules = after.data();
+			now.previousCapsules = before.data();
+			now.capsuleCount = static_cast<uint32_t>(after.size());
+			now.wind = wind;
+			sim.Frame(now, clock.Advance(a_dt), motion);
+			for (uint32_t g = 0; g < sim.GuideCount(); ++g) {
+				const Vec3* p = sim.Positions(g);
+				for (uint32_t i = 0; i + 1 < points; ++i) {
+					const size_t at = static_cast<size_t>(g) * points + i;
+					stretch = std::max(stretch, std::abs((p[i + 1] - p[i]).Length() / (rest[at + 1] - rest[at]).Length() - 1.0f));
+				}
+			}
+		}
+		void Run(const Path& a_path, float a_seconds, float a_dt = 1.0f / 60.0f)
+		{
+			for (int i = 0, n = static_cast<int>(std::lround(a_seconds / a_dt)); i < n; ++i)
+				Frame(a_path, a_dt);
+		}
+		Vec3 Drawn(uint32_t a_guide, uint32_t a_point) const
+		{
+			std::vector<Vec3> p(points);
+			sim.Drawn(a_guide, p.data());
+			return p[a_point];
+		}
+		/** How far the furthest point drawn lies from where it is styled. */
+		float Offset() const
+		{
+			float worst = 0.0f;
+			std::vector<Vec3> p(points);
+			for (uint32_t g = 0; g < sim.GuideCount(); ++g) {
+				sim.Drawn(g, p.data());
+				for (uint32_t i = 0; i < points; ++i)
+					worst = std::max(worst, (p[i] - targets[static_cast<size_t>(g) * points + i]).Length());
+			}
+			return worst;
+		}
+	};
+
+	template <class F>
+	Lock Make(uint32_t a_points, F&& a_shape)
+	{
+		Lock lock;
+		lock.points = a_points;
+		for (uint32_t i = 0; i < a_points; ++i)
+			lock.rest.push_back(a_shape(static_cast<float>(i) / static_cast<float>(a_points - 1)));
+		lock.motion.cohesion = 0.0f;
+		return lock;
+	}
+	Lock Hanging(float a_length, uint32_t a_points)
+	{
+		return Make(a_points, [&](float t) { return Vec3(0.0f, -9.0f, 118.0f - a_length * t); });
+	}
+	/** Off the back of the head, over it and down, in waves. */
+	Vec3 Wavy(float t)
+	{
+		const float s = 32.0f * t;
+		const float a = std::min(s / 7.5f, 1.6f);
+		const float down = std::max(s - 12.0f, 0.0f);
+		return Vec3(1.2f * std::sin(0.9f * s) * std::min(t * 4.0f, 1.0f), -7.5f * std::sin(a) - 0.2f - 0.1f * down, 120.0f + 7.5f * std::cos(a) - down);
+	}
+
+	const Path kStill = [](float) { return Move{}; };
+
+	// Seconds between the tip's crossings of a_centre, twice: the period of its swing.
+	float Period(Lock& io_lock, const Path& a_path, float a_centre, float a_seconds)
+	{
+		std::vector<float> crossings;
+		float last = io_lock.Drawn(0, io_lock.points - 1).x - a_centre;
+		for (int i = 0; i < static_cast<int>(a_seconds * 120.0f); ++i) {
+			io_lock.Frame(a_path, 1.0f / 120.0f);
+			const float x = io_lock.Drawn(0, io_lock.points - 1).x - a_centre;
+			if (x * last < 0.0f)
+				crossings.push_back(io_lock.time);
+			last = x;
+		}
+		return crossings.size() < 3 ? 0.0f : 2.0f * (crossings.back() - crossings.front()) / static_cast<float>(crossings.size() - 1);
+	}
+}
+
+int main()
+{
+	{
+		// Styled shapes stay as styled: hanging, wavy, standing up, lying forward.
+		Lock locks[] = { Hanging(30.0f, 24), Make(32, Wavy), Make(16, [](float t) { return Vec3(0.0f, 2.0f * t, 128.0f + 9.0f * t); }),
+			Make(20, [](float t) { return Vec3(3.0f * std::sin(9.0f * t), 7.0f + 4.0f * t, 126.0f + 3.0f * std::cos(9.0f * t) - 8.0f * t); }) };
+		const char* names[] = { "rest, hanging: moves", "rest, wavy: moves", "rest, standing up: moves", "rest, curled forward: moves" };
+		for (int k = 0; k < 4; ++k) {
+			locks[k].Start(kStill);
+			locks[k].Run(kStill, 5.0f);
+			Expect(names[k], locks[k].Offset(), 0.0f, 0.03f);
+		}
+	}
+	{
+		// A limp hanging chain swings with a period of 2 pi / (1.2024 sqrt(g / L)): the first root of J0, over two.
+		Lock lock = Hanging(30.0f, 30);
+		lock.motion.stiffness = 0.5f;
+		lock.motion.damping = lock.motion.airDrag = 0.0f;
+		lock.motion.inertia = 1.0f;
+		const Path nudge = [](float t) { return Move{ Vec3(2.0f - 2.0f * std::cos(kPi * std::min(t, 1.0f)), 0.0f, 0.0f) }; };
+		lock.Start(nudge);
+		const float period = Period(lock, nudge, 4.0f, 8.0f);
+		const float real = 2.0f * kPi / (1.2024f * std::sqrt(StrandMotion::kGravity / 30.0f));
+		Expect("a limp lock's swing: period, relative to a real one", period / real, 0.93f, 1.07f);
+		Expect("a limp lock's swing: stretch", lock.stretch, 0.0f, 0.01f);
+	}
+	{
+		// A head tipped over by a quarter turn lays a short lock out level: it droops as a cantilever of
+		// its stiffness, q L^4 / (8 B) at the tip for small droops, plus nothing for being styled upright.
+		for (const uint32_t points : { 10u, 20u, 32u }) {
+			Lock lock = Make(points, [](float t) { return Vec3(0.0f, 0.0f, 128.0f + 4.0f * t); });
+			lock.motion.stiffness = 6.0f;
+			lock.motion.gravity = 1.0f;
+			const Path tip = [](float t) { return Move{ {}, 0.0f, 0.5f * kPi * std::min(t, 1.0f) }; };
+			lock.Start(tip);
+			lock.Run(tip, 6.0f);
+			const float droop = lock.targets[points - 1].z - lock.Drawn(0, points - 1).z;
+			char name[96];
+			std::snprintf(name, sizeof(name), "a short stiff lock laid level, %u points: droop", points);
+			// The support its style gives it (its own weight, up along it) is turned level with it and pushes along it.
+			Expect(name, droop, 0.10f, 0.19f);
+		}
+	}
+	{
+		// The same motion at 30, 60, 144 and uneven frames per second.
+		const Path walk = [](float t) { return Move{ Vec3(0.0f, 100.0f * t, 1.5f * std::sin(11.0f * t)), 0.5f * std::sin(3.0f * t), 0.2f * std::sin(5.0f * t) }; };
+		std::vector<Vec3> tips;
+		for (int k = 0; k < 4; ++k) {
+			Lock lock = Make(32, Wavy);
+			lock.Start(walk);
+			if (k < 3) {
+				lock.Run(walk, 4.0f, k == 0 ? 1.0f / 60.0f : (k == 1 ? 1.0f / 30.0f : 1.0f / 144.0f));
+			} else {
+				while (lock.time < 4.0f - 1e-4f)
+					lock.Frame(walk, std::min(4.0f - lock.time, 0.008f + 0.02f * std::abs(std::sin(40.0f * lock.time))));
+			}
+			tips.push_back(lock.Drawn(0, 31) - lock.targets[31]);
+			if (k == 0)
+				Expect("walking: stretch", lock.stretch, 0.0f, 0.01f);
+		}
+		Expect("30 fps against 60: tip apart", (tips[1] - tips[0]).Length(), 0.0f, 1.2f);
+		Expect("144 fps against 60: tip apart", (tips[2] - tips[0]).Length(), 0.0f, 1.2f);
+		Expect("uneven frames against 60: tip apart", (tips[3] - tips[0]).Length(), 0.0f, 1.2f);
+	}
+	{
+		// The same lock with few points and many.
+		const Path sway = [](float t) { return Move{ Vec3(4.0f * std::sin(4.0f * t), 0.0f, 0.0f), 0.0f, 0.0f }; };
+		std::vector<Vec3> tips;
+		for (const uint32_t points : { 10u, 32u }) {
+			Lock lock = Hanging(26.0f, points);
+			lock.Start(sway);
+			lock.Run(sway, 3.0f);
+			tips.push_back(lock.Drawn(0, points - 1));
+		}
+		Expect("10 points against 32: tip apart", (tips[1] - tips[0]).Length(), 0.0f, 1.0f);
+	}
+	{
+		// Held at both ends: a loop hanging from the temple to a tie at the back.
+		Lock lock = Make(24, [](float t) { return Vec3(7.0f * std::cos(kPi * 0.5f * t), -8.0f * std::sin(kPi * 0.5f * t), 122.0f - 6.0f * std::sin(kPi * t)); });
+		lock.hold.assign(24, 0.0f);
+		lock.hold[22] = lock.hold[23] = 1.0f;
+		const Path shake = [](float t) { return Move{ Vec3(0.0f, 0.0f, 3.0f * std::sin(9.0f * t) * (t < 3.0f)), 0.8f * std::sin(6.0f * t) * (t < 3.0f), 0.4f * std::sin(5.0f * t) * (t < 3.0f) }; };
+		lock.Start(shake);
+		float tip = 0.0f, middle = 0.0f;
+		for (int i = 0; i < 180; ++i) {
+			lock.Frame(shake, 1.0f / 60.0f);
+			tip = std::max(tip, (lock.Drawn(0, 23) - lock.targets[23]).Length());
+			middle = std::max(middle, (lock.Drawn(0, 12) - lock.targets[12]).Length());
+		}
+		Expect("held at both ends: tip leaves its place", tip, 0.0f, 0.001f);
+		Expect("held at both ends: middle swings", middle, 0.3f, 6.0f);
+		Expect("held at both ends: stretch", lock.stretch, 0.0f, 0.02f);
+		lock.Run(shake, 4.0f);
+		Expect("held at both ends: comes back to its style", lock.Offset(), 0.0f, 0.05f);
+	}
+	{
+		// More firmly held hair moves less.
+		const Path shake = [](float t) { return Move{ {}, 0.8f * std::sin(6.0f * t), 0.0f }; };
+		float moved[3]{};
+		for (int k = 0; k < 3; ++k) {
+			Lock lock = Hanging(12.0f, 14);
+			lock.hold.assign(14, k == 0 ? 0.0f : (k == 1 ? 0.6f : 0.95f));
+			lock.Start(shake);
+			for (int i = 0; i < 180; ++i) {
+				lock.Frame(shake, 1.0f / 60.0f);
+				moved[k] = std::max(moved[k], lock.Offset());
+			}
+		}
+		Expect("held by 0.6: motion against loose", moved[1] / moved[0], 0.1f, 0.75f);
+		Expect("held by 0.95: motion against loose", moved[2] / moved[0], 0.0f, 0.2f);
+	}
+	{
+		// Running: leans back steadily, and settles once stopped.
+		Lock lock = Hanging(28.0f, 24);
+		const Path run = [](float t) { return Move{ Vec3(0.0f, 370.0f * std::min(t, 4.0f), 0.0f) }; };
+		lock.Start(run);
+		lock.Run(run, 3.9f);
+		const Vec3 lean = lock.targets[23] - lock.Drawn(0, 23);
+		Expect("running: the tip trails", lean.y, 3.0f, 16.0f);
+		lock.Run(run, 6.0f);
+		Expect("stopped: back at rest", lock.Offset(), 0.0f, 0.1f);
+		const Vec3 before = lock.Drawn(0, 23);
+		lock.Frame(run, 1.0f / 60.0f);
+		Expect("stopped: still moving, units a second", (lock.Drawn(0, 23) - before).Length() * 60.0f, 0.0f, 0.3f);
+	}
+	{
+		// Snap turns, stairs and fast motion: nothing flies, stretches or goes through the head.
+		struct Case
+		{
+			const char* name;
+			Path path;
+			float swing;
+		};
+		const Case cases[] = {
+			{ "snap turns: furthest from its style", [](float t) { return Move{ {}, static_cast<int>(t / 1.5f) % 2 ? kPi : 0.0f }; }, 14.0f },
+			{ "stairs: furthest from its style", [](float t) { return Move{ Vec3(0.0f, 150.0f * t, 9.0f * std::floor(t * 4.0f)) }; }, 22.0f },
+			{ "head shake: furthest from its style", [](float t) { return Move{ {}, 0.8f * std::sin(6.0f * t), 0.3f * std::sin(4.0f * t) }; }, 34.0f },
+			{ "sprint: furthest from its style", [](float t) { return Move{ Vec3(0.0f, 500.0f * t, 3.0f * std::sin(19.0f * t)), 0.15f * std::sin(9.5f * t), 0.1f * std::sin(19.0f * t) }; }, 32.0f },
+		};
+		for (const auto& c : cases) {
+			Lock lock = Make(32, Wavy);
+			lock.head = { kSkull, [](const Vec3&) { return 7.4f; } };
+			lock.Start(c.path);
+			float swing = 0.0f, inside = 0.0f;
+			for (int i = 0; i < 360; ++i) {
+				lock.Frame(c.path, 1.0f / 60.0f);
+				swing = std::max(swing, lock.Offset());
+				const Vec3 skull = lock.pose.Apply(kSkull);
+				for (uint32_t k = 0; k < 32; ++k)
+					inside = std::max(inside, 7.4f - (lock.Drawn(0, k) - skull).Length());
+			}
+			Expect(c.name, swing, 0.2f, c.swing);
+			Expect("  inside the head", inside, -100.0f, 0.35f);
+			Expect("  stretch", lock.stretch, 0.0f, 0.03f);
+		}
+	}
+	{
+		// Hair blown against a shoulder lies on it, carried along as the actor walks, and slides
+		// off it as the head turns.
+		const Path walk = [](float t) { return Move{ Vec3(0.0f, 100.0f * t, 0.0f) }; };
+		const Path look = [](float t) { return Move{ {}, 0.9f * std::sin(3.0f * t) }; };
+		for (const auto& [name, path] : { std::pair{ "walking", walk }, std::pair{ "looking round", look } }) {
+			Lock lock = Hanging(28.0f, 24);
+			lock.body = { { Vec3(-20.0f, -13.0f, 100.0f), Vec3(20.0f, -13.0f, 100.0f), 3.5f } };
+			lock.wind = { 0.0f, -300.0f, 0.0f };
+			lock.motion.gravity = 1.0f;
+			lock.Start(path);
+			lock.Run(path, 3.0f);
+			float inside = 0.0f, shake = 0.0f, resting = 0.0f;
+			Vec3 last = lock.Drawn(0, 23) - lock.targets[23];
+			for (int i = 0; i < 180; ++i) {
+				lock.Frame(path, 1.0f / 60.0f);
+				float nearest = 100.0f;
+				for (uint32_t k = 2; k < 24; ++k) {
+					const Vec3 d = lock.sim.Positions(0)[k] - (lock.body[0].a + lock.bodyMove);
+					nearest = std::min(nearest, std::hypot(d.y, d.z) - 3.5f);
+				}
+				inside = std::max(inside, -nearest);
+				resting += nearest < 0.05f ? 1.0f / 180.0f : 0.0f;
+				const Vec3 now = lock.Drawn(0, 23) - lock.targets[23];
+				shake = std::max(shake, (now - last).Length());
+				last = now;
+			}
+			std::printf("%s against a shoulder\n", name);
+			Expect("  inside the shoulder", inside, 0.0f, 0.05f);
+			Expect("  share of the time on it", resting, 0.5f, 1.01f);
+			Expect("  furthest the tip moves in a frame", shake, 0.0f, 1.5f);
+			Expect("  stretch", lock.stretch, 0.0f, 0.05f);
+		}
+	}
+	{
+		// Neighbours move together: two locks side by side, one stiff and one limp.
+		const Path shake = [](float t) { return Move{ {}, 0.7f * std::sin(5.0f * t), 0.0f }; };
+		float apart[2]{};
+		for (int k = 0; k < 2; ++k) {
+			Lock lock = Hanging(28.0f, 24);
+			for (int i = 0; i < 24; ++i)
+				lock.rest.push_back(Vec3(0.6f, -9.3f, 118.0f - 18.0f * i / 23.0f));
+			lock.motion.cohesion = k ? 0.7f : 0.0f;
+			lock.Start(shake);
+			for (int i = 0; i < 240; ++i) {
+				lock.Frame(shake, 1.0f / 60.0f);
+				// The second lock's tip against the first at the same height.
+				const Vec3 a = lock.Drawn(0, 15) - lock.targets[15], b = lock.Drawn(1, 23) - lock.targets[47];
+				apart[k] = std::max(apart[k], (a - b).Length());
+			}
+		}
+		Expect("cohesion: neighbours part, against without", apart[1] / apart[0], 0.0f, 0.6f);
+	}
+	std::printf("%s\n", failures ? "FAILED" : "all passed");
+	return failures ? 1 : 0;
+}

@@ -2,6 +2,8 @@
 
 #include "Feature.h"
 #include "FeatureCategories.h"
+#include "Features/HairStrands/AssetCache.h"
+#include "Features/HairStrands/Preparation.h"
 #include "Features/HairStrands/StrandRenderer.h"
 #include "Features/HairStrands/StrandStyle.h"
 
@@ -20,6 +22,7 @@ struct HairStrands : Feature
 	{
 		bool Enable = true;
 		bool AutoConvert = true;
+		float FlyawayScale = 1.0f;  // of hair converted without a style of its own
 		bool PlayerOnly = false;
 		uint MaxActors = 6;
 		float DensityScale = 1.0f;
@@ -36,6 +39,9 @@ struct HairStrands : Feature
 		float WindStrength = 1.0f;
 		bool BodyCollision = true;
 		bool CardCollision = true;
+		bool Cache = true;
+		uint Prepare = 1;        // ahead of time: 0 nothing, 1 the hair characters have, 2 all hair
+		uint CacheLimit = 4096;  // MB on disk
 	};
 
 	virtual inline std::string GetName() override { return "Hair Strands"; }
@@ -51,12 +57,14 @@ struct HairStrands : Feature
 				T("feature.hair_strands.key_feature_2", "Straight, wavy, curly, coily and locs presets, tuned per hairstyle"),
 				T("feature.hair_strands.key_feature_3", "In-game hairstyle editor; authored styles can replace automatic conversion"),
 				T("feature.hair_strands.key_feature_4", "Follows the hair's bones and physics, and uses every hair lighting feature"),
-				T("feature.hair_strands.key_feature_6", "TressFX 4.1 strand physics with gravity, inertia, wind and body collision, guided by SMP hair physics where present"),
+				T("feature.hair_strands.key_feature_6", "Strand physics that keeps each hairstyle's shape: gravity, inertia, wind and body collision, guided by SMP hair physics where present"),
 				T("feature.hair_strands.key_feature_5", "Distance LOD, actor and strand budgets keep the cost bounded") } };
 	}
 
 	/** @brief Installs the Lighting and Utility shader SetupGeometry/RestoreGeometry hooks and loads the style files. */
 	virtual void PostPostLoad() override;
+	/** @brief Starts converting hair ahead of time, in the background. */
+	virtual void DataLoaded() override;
 	/** @brief Starts the frame: finishes generation jobs, evicts unused hair, assigns the budget. */
 	virtual void Prepass() override;
 	/** @brief Drops the compiled strand shaders so edited HLSL recompiles. */
@@ -116,13 +124,32 @@ private:
 	Strands::RenderSettings MakeRenderSettings() const;
 	void DrawPerformanceSettings();
 	void DrawPhysicsSettings();
+	void DrawCacheSettings();
 	void DrawStatistics();
 	void DrawEditor();
 	/** @brief Draws the style fields; returns true if a field changed, and whether it needs regeneration. */
 	bool DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regenerate);
 
+	/**
+	 * @brief Starts a preparation run over the hair Settings::Prepare asks for, once the game's data is loaded.
+	 * With a run still going, tells it to stop and starts anew when it has (WatchPreparation).
+	 */
+	void StartPreparation();
+	/** @brief Tells a run to end, and none to follow it. */
+	void StopPreparation();
+	/** @brief Reports a preparation run's start and end, and starts the one waiting for it to end. Once per frame. */
+	void WatchPreparation();
+
 	Strands::StyleLibrary library;
+	Strands::AssetCache cache{ Strands::StyleLibrary::GetDirectory() / "Cache" };
 	std::unique_ptr<Strands::StrandRenderer> renderer;
+	std::unique_ptr<Strands::Preparation> preparation;  // after what it uses, so its workers end first
+	bool dataLoaded = false;
+	bool preparing = false;         // a run is being watched
+	bool preparationShown = false;  // and the player was told of it
+	bool preparationWaits = false;  // another is to start when it ends
+	Strands::AssetCache::Usage cacheUsage;
+	double cacheMeasured = -1.0;  // ImGui time of cacheUsage
 	bool hooksInstalled = false;
 
 	// Hairstyle editor.

@@ -115,7 +115,7 @@ namespace Strands
 			point.v = a_point.uv.y;
 			point.bones01 = a_point.bones[0] | (static_cast<uint32_t>(a_point.bones[1]) << 16);
 			point.bones23 = a_point.bones[2] | (static_cast<uint32_t>(a_point.bones[3]) << 16);
-			point.weights = PackWeights(a_point.weights);
+			point.weights = PackSkin(a_point.weights, a_point.hold);
 			return point;
 		}
 
@@ -133,6 +133,27 @@ namespace Strands
 			vertex.weights = PackWeights(a_vertex.weights);
 			return vertex;
 		}
+	}
+
+	uint32_t PackSkin(const std::array<float, 4>& a_weights, float a_hold)
+	{
+		// The first three bones' weights, the largest taking the rounding error if they pass one
+		// between them; the shader gives the fourth the rest.
+		float total = 0.0f;
+		for (float w : a_weights)
+			total += std::max(w, 0.0f);
+		std::array<uint32_t, 3> packed{};
+		uint32_t sum = 0;
+		for (size_t i = 0; i < 3; ++i) {
+			packed[i] = static_cast<uint32_t>(std::lround(total > 0.0f ? std::max(a_weights[i], 0.0f) / total * 255.0f : (i == 0 ? 255.0f : 0.0f)));
+			sum += packed[i];
+		}
+		// Without a fourth bone nothing may be left over for it.
+		if (sum > 255 || !(a_weights[3] > 0.0f)) {
+			auto& largest = *std::ranges::max_element(packed);
+			largest = largest + 255 - sum;
+		}
+		return packed[0] | (packed[1] << 8) | (packed[2] << 16) | (static_cast<uint32_t>(std::lround(std::clamp(a_hold, 0.0f, 1.0f) * 255.0f)) << 24);
 	}
 
 	void StrandAssetData::BindGuides()
@@ -171,7 +192,10 @@ namespace Strands
 			uint32_t curl = 0;
 			for (size_t i = 0; i < strand.curl.size(); ++i)
 				curl |= static_cast<uint32_t>(std::lround(std::clamp(strand.curl[i], 0.0f, 1.0f) * 255.0f)) << (8 * i);
-			o_asset.strands.push_back({ strand.length, strand.random, strand.guide, strand.clumpRandom, 1.0f, curl, strand.curlShift });
+			// Weights in [0, 1] adding to at most one, so the first guide's rest is never negative.
+			const auto share = [&](size_t a_near) { return static_cast<uint32_t>(std::clamp(strand.nearWeights[a_near], 0.0f, 1.0f) * 65535.0f); };
+			o_asset.strands.push_back({ strand.length, strand.random, strand.guide, strand.clumpRandom, 1.0f, curl, strand.curlShift,
+				strand.nearGuides[0] | (strand.nearGuides[1] << 16), share(0) | (share(1) << 16) });
 		}
 		o_asset.guideCount = result.guideCount;
 		o_asset.headBone = result.headBone;

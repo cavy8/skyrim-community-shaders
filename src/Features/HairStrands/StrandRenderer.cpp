@@ -28,16 +28,12 @@ namespace Strands
 
 		// Simulation.
 		constexpr uint32_t kGridCells = 32 * 32 * 48;  // HairStrandsGrid::Size
-		constexpr uint32_t kGridStride = 10 * sizeof(int32_t);
+		constexpr uint32_t kGridStride = 7 * sizeof(int32_t);
 		constexpr uint32_t kMaxSimGapFrames = 2;    // unsimulated longer than this: restart from the targets
-		constexpr float kMaxFrameTime = 0.05f;      // TressFX's clamp: longer frames slow the hair rather than destabilise it
-		constexpr float kSimStep = 1.0f / 60.0f;    // TressFX's settings are per step, and its samples ran at 60 Hz
-		constexpr uint32_t kMaxSimSteps = 4;        // kMaxFrameTime and the remainder of a step
 		constexpr float kSimFadeStart = 0.75f;      // of the physics distance
 		constexpr float kTeleportDistance = 40.0f;  // a root moving further in one frame restarts its strand,
 		constexpr float kTeleportSpeed = 4000.0f;   // or, in a long frame, moving faster than this (units/s)
-		constexpr float kWindMagnitude = 125.0f;    // TressFX's wind magnitude at the weather's full wind speed
-		constexpr float kWindConeAngle = 40.0f;     // degrees between TressFX's four wind vectors and the wind
+		constexpr float kWindSpeed = 500.0f;        // units/s (about 7 m/s) at the weather's full wind: hair lies in the lee of the head
 		// Body colliders, radii at scale 1: well inside a body, so hair resting on it stays put.
 		constexpr float kNeckRadius = 3.0f;
 		constexpr float kChestRadius = 5.5f;
@@ -81,20 +77,6 @@ namespace Strands
 			std::string result{ a_text };
 			std::ranges::transform(result, result.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 			return result;
-		}
-
-		// The .skhair file beside a hair's nif (relative to Data), or empty if the model is unknown
-		// or no such file exists. a_model is lowercase and relative to Meshes.
-		std::string SidecarAssetPath(std::string_view a_model)
-		{
-			if (a_model.empty())
-				return {};
-			std::filesystem::path relative = std::filesystem::path("meshes") / std::string(a_model);
-			relative.replace_extension(".skhair");
-			std::error_code ec;
-			if (!std::filesystem::is_regular_file(Util::PathHelpers::GetDataPath() / relative, ec))
-				return {};
-			return relative.string();
 		}
 
 		// The Lighting shader's TexcoordOffset for a pass: its material's UV offset and scale.
@@ -316,14 +298,7 @@ namespace Strands
 		// a filename, or assign procedural curls to a shape already modelling them.
 		bool IsProtectedShape(const RE::BSGeometry* a_geometry)
 		{
-			const std::string name = ToLower(a_geometry->name.c_str());
-			if (name.starts_with("virtual"))
-				return true;
-			for (const auto token : { "collision", "collider", "proxy", "hairpin", "hairband", "hairtie", "barrette", "bead", "jewel",
-					 "ornament", "earring", "tiara", "dread", "locs", "cornrow", "braid", "plait" })
-				if (name.find(token) != std::string::npos)
-					return true;
-			return false;
+			return IsProtectedShapeName(a_geometry->name.c_str());
 		}
 
 		// Called on discovery, never per draw. Equal counts are common for
@@ -673,6 +648,9 @@ namespace Strands
 		CoverageReadback flowReadback;  // decoded into mesh.flow by the job
 		StrandColourImage colourImage;  // taken when the job finishes
 		StrandStyle style;
+		bool useCache = false;
+		bool keep = false;  // add the conversion to the cache; not for a style still being edited
+		AssetCache::Hit hit = AssetCache::Hit::None;
 		std::future<std::unique_ptr<StrandAssetData>> job;
 
 		uint32_t strandCount = 0;
@@ -786,6 +764,12 @@ namespace Strands
 		float3 chainEye;
 		uint32_t chainSerial = 0;
 		uint32_t lastChainFrame = UINT32_MAX;
+
+		// Capsules the hair keeps out of, world space: (end A, radius), (end B, unused).
+		std::array<float4, kMaxColliders * 2> colliders{};
+		std::array<float4, kMaxColliders * 2> previousColliders{};  // last frame's; this frame's without them
+		uint32_t colliderCount = 0;
+		uint32_t colliderFrame = UINT32_MAX;              // RenderFrame() they are of
 		float4 texcoordOffset{ 0.0f, 0.0f, 1.0f, 1.0f };  // the material's UV offset and scale, for the kept cards
 	};
 
@@ -800,8 +784,9 @@ namespace Strands
 		bool Failed() const { return vsDone && psDone && (!vs || !ps); }
 	};
 
-	StrandRenderer::StrandRenderer(StyleLibrary& a_library) :
+	StrandRenderer::StrandRenderer(StyleLibrary& a_library, const AssetCache& a_cache) :
 		library(a_library),
+		cache(a_cache),
 		bodyCollision(std::make_unique<BodyCollision>()),
 		cardField(std::make_unique<CardField>())
 	{}
@@ -942,34 +927,14 @@ namespace Strands
 		// Simulation clock, once per frame: fixed steps shared by all hair, so every hair's steps end
 		// at the same times. Paused, no step runs and the hair holds still.
 		const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
-		frameDeltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxFrameTime);
-		const float elapsed = simAccumulator + frameDeltaTime;
-		frameSteps = std::min(static_cast<uint32_t>(elapsed / kSimStep + 1e-4f), kMaxSimSteps);
-		firstStepFraction = frameDeltaTime > 0.0f ? (kSimStep - simAccumulator) / frameDeltaTime : 0.0f;
-		stepFraction = frameDeltaTime > 0.0f ? kSimStep / frameDeltaTime : 0.0f;
-		simAccumulator = std::clamp(elapsed - frameSteps * kSimStep, 0.0f, kSimStep * 0.999f);
-		displayAlpha = simAccumulator / kSimStep;
-		simulationStep += frameSteps;
+		simFrame = simClock.Advance(paused ? 0.0f : RE::GetSecondsSinceLastFrame());
 
-		// The weather's wind, as TressFX's SetWind makes it: the magnitude swells and fades with
-		// sin^2(frame x 0.01) + 0.5, and four vectors 40 degrees off the wind's direction form a cone
-		// that each strand mixes its own wind from. Weather wind is level, so the turn from TressFX's
-		// X axis to it is a turn about Z.
-		windCorners = {};
+		wind = float3();
 		if (settings.physics && !Util::IsInterior()) {
 			Wind::Update();
-			const auto& wind = Wind::Get();
-			const double swell = std::sin(static_cast<double>(simulationStep) * 0.01);
-			const float magnitude = wind.speed * kWindMagnitude * settings.windStrength * static_cast<float>(swell * swell + 0.5);
-			const float cone = DirectX::XMConvertToRadians(kWindConeAngle);
-			const float c = std::cos(cone), s = std::sin(cone);
-			// TressFX's corners: X turned about +Y, -Y, +Z and -Z.
-			const float3 corners[4] = { { c, 0.0f, -s }, { c, 0.0f, s }, { c, s, 0.0f }, { c, -s, 0.0f } };
-			const float ch = wind.direction.x, sh = wind.direction.y;
-			for (size_t k = 0; k < std::size(corners); ++k) {
-				const float3& v = corners[k];
-				windCorners[k] = { (v.x * ch - v.y * sh) * magnitude, (v.x * sh + v.y * ch) * magnitude, v.z * magnitude, 0.0f };
-			}
+			const auto& ambient = Wind::Get();
+			const float speed = ambient.speed * kWindSpeed * settings.windStrength;
+			wind = { ambient.direction.x * speed, ambient.direction.y * speed, 0.0f };
 		}
 
 		if (library.GetGeneration() != libraryGeneration) {
@@ -1070,7 +1035,9 @@ namespace Strands
 							asset->strandCount, asset->pointsPerStrand, asset->averageLength, asset->seedingUsed == SeedMode::Area ? "area" : "scalp", asset->guideCount, asset->headRadius,
 							asset->colour ? std::format("{}x{} strand colour", colourImage.width, colourImage.height) : std::string("card colour"), asset->cardIndexCount / 3, asset->chains.size(), asset->chainBoneCount);
 				} else {
-					logger::info("[HairStrands] {}: {} strands x {} points (avg length {:.1f}, {} seeding), {} guides, head collider radius {:.1f}, {}{}; card guides: {} traced, {} repeats dropped, {} on the scalp, {} carrying on from rooted hair, {} following rooted hair, {} bridged to the scalp, {} too far from it, {} gathered into braids or ties, {} growing from them", asset->key, asset->strandCount,
+					logger::info("[HairStrands] {}: {}{} strands x {} points (avg length {:.1f}, {} seeding), {} guides, head collider radius {:.1f}, {}{}; card guides: {} traced, {} repeats dropped, {} on the scalp, {} carrying on from rooted hair, {} following rooted hair, {} bridged to the scalp, {} too far from it, {} gathered into braids or ties, {} growing from them", asset->key, asset->hit == AssetCache::Hit::Exact ? "from the cache: " : asset->hit == AssetCache::Hit::Fitted ? "from the cache, fitted to this head: " :
+																																																																																																																										 "",
+						asset->strandCount,
 						asset->pointsPerStrand, asset->averageLength, asset->seedingUsed == SeedMode::Area ? "area" : "scalp", asset->guideCount, asset->headRadius,
 						asset->colour ? std::format("{}x{} strand colour", colourImage.width, colourImage.height) : std::string("card colour"),
 						data->flowMapShare > 0.0f ? std::format(", flow map on {:.0f}% of the hair", data->flowMapShare * 100.0f) : std::string(),
@@ -1095,14 +1062,14 @@ namespace Strands
 			asset->state = Asset::State::Running;
 			// Raw pointer: the task is stored in the future the asset owns. A running asset is
 			// never evicted, and Reset() waits for every job before freeing assets.
-			asset->job = std::async(std::launch::async, [asset = asset.get()]() -> std::unique_ptr<StrandAssetData> {
+			asset->job = std::async(std::launch::async, [asset = asset.get(), &cache = cache]() -> std::unique_ptr<StrandAssetData> {
 				auto data = std::make_unique<StrandAssetData>();
 				std::string error;
 				bool ok = false;
 				try {
 					if (!asset->readback.bytes.empty()) {
 						std::string coverageError;
-						if (!DecodeCoverage(asset->readback, asset->mesh.coverage, asset->colourImage, coverageError))
+						if (!DecodeCoverage(asset->readback, asset->mesh.coverage, &asset->colourImage, coverageError))
 							logger::warn("[HairStrands] {}: {}; strands fill the whole cards", asset->key, coverageError);
 						asset->readback = {};
 					}
@@ -1129,7 +1096,15 @@ namespace Strands
 							if (!DecodeFlow(asset->flowReadback, asset->mesh.flow, flowError))
 								logger::warn("[HairStrands] {}: flow map: {}; flow follows the texture", asset->key, flowError);
 						}
-						ok = GenerateStrands(asset->mesh, asset->style, *data, error);
+						const auto cacheKey = asset->useCache ? AssetCache::MakeKey(asset->mesh, asset->style.GenerationHash()) : CacheKey{};
+						if (asset->useCache)
+							asset->hit = cache.Load(asset->mesh, cacheKey, *data);
+						ok = asset->hit != AssetCache::Hit::None;
+						if (!ok) {
+							ok = GenerateStrands(asset->mesh, asset->style, *data, error);
+							if (ok && asset->useCache && asset->keep && !cache.Store(asset->mesh, cacheKey, *data))
+								logger::warn("[HairStrands] {}: the conversion could not be added to the cache", asset->key);
+						}
 					}
 					asset->flowReadback = {};
 				} catch (const std::exception& e) {
@@ -1353,25 +1328,13 @@ namespace Strands
 	void StrandRenderer::ResolveStyle(Instance& a_instance)
 	{
 		a_instance.styleGeneration = libraryGeneration;
-		const auto guess = GuessPreset(a_instance.key.headPart, a_instance.key.model, a_instance.key.shape);
-		a_instance.authored = false;
 		a_instance.edited = false;
 		a_instance.paintedCurlFrom = 0;
 
-		if (auto entry = library.Find(a_instance.key)) {
-			a_instance.style = StyleFromJson(entry->style, guess);
-			a_instance.authored = true;
-			a_instance.source = entry->sourceFile;
-		} else {
-			a_instance.style = MakePresetStyle(HairPreset::Auto);
-			a_instance.source.clear();
-			// No style entry: a designer export beside the nif (hair.nif -> hair.skhair) is used as is.
-			if (const auto sidecar = SidecarAssetPath(a_instance.key.model); !sidecar.empty()) {
-				a_instance.style.asset = sidecar;
-				a_instance.authored = true;
-				a_instance.source = sidecar;
-			}
-		}
+		auto resolved = library.Resolve(a_instance.key, settings.flyawayScale);
+		a_instance.style = std::move(resolved.style);
+		a_instance.authored = resolved.authored;
+		a_instance.source = std::move(resolved.source);
 		if (auto it = overrides.find(a_instance.key.ToString()); it != overrides.end()) {
 			a_instance.style = it->second;
 			a_instance.edited = true;
@@ -1400,6 +1363,8 @@ namespace Strands
 		asset->key = key;
 		asset->serial = ++nextAssetSerial;
 		asset->style = a_instance.style;
+		asset->useCache = settings.useCache;
+		asset->keep = !a_instance.edited;
 		const auto renamed = [&](const std::string& a_name) { return !a_instance.key.headPart.empty() && _stricmp(a_name.c_str(), a_instance.key.headPart.c_str()) == 0; };
 		asset->shapes.push_back({ a_instance.key.shape, a_instance.key.vertexCount, a_instance.key.triangleCount, renamed(a_instance.key.shape) });
 		for (const auto& member : members) {
@@ -1694,8 +1659,10 @@ namespace Strands
 				absolute[b * 3 + r] = { m.rotate.entry[r][0] * m.scale, m.rotate.entry[r][1] * m.scale, m.rotate.entry[r][2] * m.scale, translate[r] };
 		}
 
+		if (settings.physics && settings.collision && a_instance.style.simulate && a_instance.simWeight > 0.0f)
+			GatherColliders(a_instance, a_skin, absolute, bones);
 		// Hanging braids: their chains' joints join the palette as bones after the skin instance's.
-		const uint32_t paletteBones = SimulateChains(a_instance, a_skin, absolute, bones, eye);
+		const uint32_t paletteBones = SimulateChains(a_instance, absolute, bones, eye);
 
 		// Last frame's palette gives the motion vectors; without one (first frame, or a gap)
 		// the hair moves only with the camera this frame.
@@ -1751,7 +1718,7 @@ namespace Strands
 		a_instance.historyPoints = 0;
 		const auto simProgram = settings.physics && cb.pointCount > 0 ? EnsureComputeShader(simShader, kSimShaderPath, "main", kSimShaderFailure) : nullptr;
 		BodyRequest bodyRequest;
-		const bool simulate = simProgram && PrepareSimulation(a_instance, a_skin, absolute, eye, previousEye, cb, bodyRequest);
+		const bool simulate = simProgram && PrepareSimulation(a_instance, absolute, eye, previousEye, cb, bodyRequest);
 		if (!simulate) {
 			a_instance.lastSimFrame = UINT32_MAX;
 			// Physics off for this hair: free its guide state. Past the physics distance it is kept.
@@ -1797,8 +1764,7 @@ namespace Strands
 				cb.bodyRootMove[r] = body.rootMove[r];
 		} else if (simulate && bodyRequest.wanted) {
 			// A mesh was available but the field could not be built this frame.
-			const auto skeleton = FindBodySkeleton(a_skin->bones ? a_skin->bones[cb.headBone] : nullptr);
-			cb.colliderCount = GatherColliders(a_instance, skeleton, a_instance.previousAbsolute, cb.headBone, eye, true, cb.colliders);
+			cb.colliderCount = a_instance.colliderCount;
 		}
 		// Then the cards the hair keeps, where its braids swing to this frame.
 		CardFieldView cards;
@@ -1821,7 +1787,7 @@ namespace Strands
 		// .skhair files can exceed the generator limit used for fixed-point sums.
 		winrt::com_ptr<ID3D11ComputeShader> gridProgram;
 		if (simulate && settings.collision && !settings.simpleCollision && cb.steps && !(cb.flags & SkinCB::kReset) &&
-			cb.guideCount > 1 && cb.guideCount <= 4096 && !gridAllocationFailed) {
+			cb.cohesion > 0.0f && cb.guideCount > 1 && cb.guideCount <= CardsToStrands::Limits::kMaxGuides && !gridAllocationFailed) {
 			gridProgram = EnsureComputeShader(gridShader, kGridShaderPath, "main", kGridShaderFailure);
 			if (gridProgram && !guideGrid) {
 				try {
@@ -1852,17 +1818,19 @@ namespace Strands
 			// The guides first: every strand follows one.
 			globals::profiler->BeginPass("HairStrands::Simulation");
 			ID3D11UnorderedAccessView* guideUAV = a_instance.guideState->uav.get();
-			const uint32_t dispatches = gridProgram ? cb.steps : 1;
+			// One step per dispatch, and one dispatch without any: it draws the guides between steps.
+			const uint32_t dispatches = cb.flags & SkinCB::kReset ? 1 : std::max(cb.steps, 1u);
 			for (uint32_t step = 0; step < dispatches; ++step) {
+				if (step > 0) {
+					// The state is this frame's camera's from the first dispatch on.
+					cb.step = step;
+					cb.eyeShift = float3();
+					skinCB->Update(cb);
+				}
+				ID3D11ShaderResourceView* none = nullptr;
 				if (gridProgram) {
-					if (step > 0) {
-						cb.gridStep = step;
-						cb.eyeShift = float3();
-						skinCB->Update(cb);
-					}
 					// Scatter and consume one snapshot per fixed step, including at 30 fps.
 					constexpr UINT zero[4]{};
-					ID3D11ShaderResourceView* none = nullptr;
 					context->CSSetShaderResources(9, 1, &none);
 					ID3D11UnorderedAccessView* gridUAV = guideGrid->uav.get();
 					context->ClearUnorderedAccessViewUint(gridUAV, zero);
@@ -1879,7 +1847,7 @@ namespace Strands
 					context->CSSetShaderResources(9, 1, &grid);
 				}
 				context->CSSetShader(simProgram.get(), nullptr, 0);
-				// One guide per thread. Keep the group small for the 32-point scratch arrays.
+				// One guide per thread.
 				context->Dispatch((cb.guideCount + 31) / 32, 1, 1);
 			}
 			globals::profiler->EndPass();
@@ -1921,7 +1889,7 @@ namespace Strands
 		return true;
 	}
 
-	uint32_t StrandRenderer::SimulateChains(Instance& a_instance, RE::NiSkinInstance* a_skin, std::vector<float4>& io_palette, uint32_t a_bones, const float3& a_eye)
+	uint32_t StrandRenderer::SimulateChains(Instance& a_instance, std::vector<float4>& io_palette, uint32_t a_bones, const float3& a_eye)
 	{
 		const auto& asset = *a_instance.asset;
 		if (asset.chainBoneCount == 0 || asset.chains.empty())
@@ -1973,28 +1941,40 @@ namespace Strands
 		const bool simulate = settings.physics && a_instance.style.simulate && a_instance.simWeight > 0.0f;
 		const bool havePrevious = a_instance.previousAbsolute.size() >= static_cast<size_t>(a_bones) * 3 && a_instance.previousFrame + 1 == RenderFrame();
 		CardsToStrands::ChainSettings chainSettings;
-		chainSettings.gravity = a_instance.style.chainGravity;
-		chainSettings.damping = a_instance.style.chainDamping;
-		chainSettings.stiffness = a_instance.style.chainStiffness;
-		std::vector<CardsToStrands::ChainCollider> colliders;
-		if (simulate && frameSteps > 0 && settings.collision) {
-			// The head (a sphere) and the body's bone capsules, camera-relative.
-			const bool haveHead = asset.headBone >= 0 && static_cast<uint32_t>(asset.headBone) < a_bones;
-			const uint32_t frameBone = haveHead ? static_cast<uint32_t>(asset.headBone) : 0;
-			const float4* rows = &io_palette[frameBone * 3];
-			const float4 centre(asset.headCentre.x, asset.headCentre.y, asset.headCentre.z, 1.0f);
-			const float3 head = float3(rows[0].Dot(centre), rows[1].Dot(centre), rows[2].Dot(centre)) - a_eye;
-			colliders.push_back({ { head.x, head.y, head.z }, { head.x, head.y, head.z }, asset.headRadius * float3(rows[0].x, rows[1].x, rows[2].x).Length() });
-			const BodySkeleton skeleton = FindBodySkeleton(haveHead && a_skin->bones ? a_skin->bones[asset.headBone] : nullptr);
-			std::array<float4, kMaxColliders * 2> capsules{};
-			const uint32_t count = GatherColliders(a_instance, skeleton, io_palette, frameBone, a_eye, true, capsules.data());
-			for (uint32_t k = 0; k < count; ++k) {
-				const float4& a = capsules[k * 2];
-				const float4& b = capsules[k * 2 + 1];
-				if (a.w > 0.0f && !(a_instance.headField == nullptr && k == 0))  // without the head field, the first is the head sphere, already in
-					colliders.push_back({ { a.x, a.y, a.z }, { b.x, b.y, b.z }, a.w });
+		chainSettings.gravity = a_instance.style.braidGravity;
+		chainSettings.damping = a_instance.style.braidDamping;
+		chainSettings.stiffness = a_instance.style.braidStiffness;
+		chainSettings.inertia = a_instance.style.braidInertia;
+		const float3 chainWind = wind * a_instance.style.windResponse;
+		std::vector<CardsToStrands::Capsule> colliders, previousColliders;  // over the frame, camera-relative
+		if (simulate && simFrame.steps > 0 && settings.collision) {
+			// The head (a sphere) and the body's bone capsules.
+			if (a_instance.headField) {
+				const uint32_t frameBone = asset.headBone >= 0 && static_cast<uint32_t>(asset.headBone) < a_bones ? static_cast<uint32_t>(asset.headBone) : 0;
+				const auto sphere = [&](const std::vector<float4>& a_rows) {
+					const CardsToStrands::Vec3 centre = parentRows(a_rows, static_cast<int32_t>(frameBone), a_eye).Apply({ asset.headCentre.x, asset.headCentre.y, asset.headCentre.z });
+					const float4* rows = &a_rows[frameBone * 3];
+					return CardsToStrands::Capsule{ centre, centre, asset.headRadius * float3(rows[0].x, rows[1].x, rows[2].x).Length() };
+				};
+				colliders.push_back(sphere(io_palette));
+				previousColliders.push_back(sphere(havePrevious ? a_instance.previousAbsolute : io_palette));
+			}
+			const auto capsule = [&](const std::array<float4, kMaxColliders * 2>& a_from, uint32_t a_index) {
+				const float4 &a = a_from[a_index * 2], &b = a_from[a_index * 2 + 1];
+				return CardsToStrands::Capsule{ { a.x - a_eye.x, a.y - a_eye.y, a.z - a_eye.z }, { b.x - a_eye.x, b.y - a_eye.y, b.z - a_eye.z }, a.w };
+			};
+			for (uint32_t k = 0; k < a_instance.colliderCount; ++k) {
+				colliders.push_back(capsule(a_instance.colliders, k));
+				previousColliders.push_back(capsule(a_instance.previousColliders, k));
 			}
 		}
+		// The colliders a_f of the way through the frame.
+		const auto collidersAt = [&](float a_f) {
+			std::vector<CardsToStrands::Capsule> at(colliders.size());
+			for (size_t k = 0; k < at.size(); ++k)
+				at[k] = { CardsToStrands::Vec3::Lerp(previousColliders[k].a, colliders[k].a, a_f), CardsToStrands::Vec3::Lerp(previousColliders[k].b, colliders[k].b, a_f), colliders[k].radius };
+			return at;
+		};
 		std::vector<CardsToStrands::Affine> jointBones;
 		uint32_t next = base;
 		for (size_t c = 0; c < asset.chains.size(); ++c) {
@@ -2002,12 +1982,12 @@ namespace Strands
 			const CardsToStrands::Affine parent = parentRows(io_palette, chain.parentBone, a_eye);
 			auto& sim = a_instance.chainSims[c];
 			// A root that jumps (a teleport, a loading screen) restarts its chain.
-			if (sim.Started() && (sim.Joints()[0] - parent.Apply(chain.joints[0])).Length() > std::max(kTeleportDistance, kTeleportSpeed * frameDeltaTime))
+			if (sim.Started() && (sim.Joints()[0] - parent.Apply(chain.joints[0])).Length() > std::max(kTeleportDistance, kTeleportSpeed * simFrame.deltaTime))
 				sim.Reset(chain, parent);
 			if (simulate) {
-				for (uint32_t step = 0; step < frameSteps; ++step) {
+				for (uint32_t step = 0; step < simFrame.steps; ++step) {
 					// Where the parent bone is at the step's end: last frame's pose blended to this frame's.
-					const float f = std::clamp(firstStepFraction + step * stepFraction, 0.0f, 1.0f);
+					const float f = std::clamp(simFrame.firstStep + step * simFrame.stepFraction, 0.0f, 1.0f);
 					CardsToStrands::Affine stepParent = parent;
 					if (havePrevious) {
 						const CardsToStrands::Affine before = parentRows(a_instance.previousAbsolute, chain.parentBone, a_eye);
@@ -2015,12 +1995,13 @@ namespace Strands
 							for (int k = 0; k < 4; ++k)
 								stepParent.rows[r][k] = std::lerp(before.rows[r][k], parent.rows[r][k], f);
 					}
-					sim.Step(chain, stepParent, kSimStep, chainSettings, colliders.data(), colliders.size());
+					const auto after = collidersAt(f), before = collidersAt(f - simFrame.stepFraction);
+					sim.Step(chain, stepParent, CardsToStrands::SimClock::kStepTime, chainSettings, after.data(), after.size(), before.data(), { chainWind.x, chainWind.y, chainWind.z }, simFrame.time);
 				}
 			} else {
 				sim.Reset(chain, parent);
 			}
-			sim.Bones(chain, parent, simulate ? displayAlpha : 1.0f, jointBones);
+			sim.Bones(chain, parent, simulate ? simFrame.displayAlpha : 1.0f, jointBones);
 			for (const auto& bone : jointBones)
 				toRows(bone, next++);
 		}
@@ -2029,12 +2010,12 @@ namespace Strands
 		return total;
 	}
 
-	bool StrandRenderer::PrepareSimulation(Instance& a_instance, RE::NiSkinInstance* a_skin, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb, BodyRequest& o_body)
+	bool StrandRenderer::PrepareSimulation(Instance& a_instance, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb, BodyRequest& o_body)
 	{
 		const auto& asset = *a_instance.asset;
 		const auto& style = a_instance.style;
-		// Short hair (area seeding) barely moves: it keeps plain skinning. TressFX pins the first two
-		// points of a strand, so it needs a third to move.
+		// Short hair (area seeding) barely moves: it keeps plain skinning. The first two points of a
+		// strand are pinned, so it needs a third to move.
 		if (!style.simulate || asset.guideCount == 0 || asset.pointsPerStrand < 3 || asset.seedingUsed == SeedMode::Area || a_instance.simWeight <= 0.0f)
 			return false;
 
@@ -2070,32 +2051,53 @@ namespace Strands
 		// This frame's steps on the shared clock.
 		o_cb.eyeShift = reset ? float3() : a_instance.simEye - a_eye;
 		o_cb.previousToCurrent = a_previousEye - a_eye;
-		o_cb.steps = frameSteps;
-		o_cb.firstStep = firstStepFraction;
-		o_cb.stepFraction = stepFraction;
-		o_cb.displayAlpha = displayAlpha;
-		o_cb.stepTime = kSimStep;
-		o_cb.teleportDistance = std::max(kTeleportDistance, kTeleportSpeed * frameDeltaTime);
+		o_cb.steps = simFrame.steps;
+		o_cb.firstStep = simFrame.firstStep;
+		o_cb.stepFraction = simFrame.stepFraction;
+		o_cb.displayAlpha = simFrame.displayAlpha;
+		o_cb.stepTime = CardsToStrands::SimClock::kStepTime;
+		o_cb.teleportDistance = std::max(kTeleportDistance, kTeleportSpeed * simFrame.deltaTime);
 
-		// TressFX's simulation settings.
+		o_cb.gravity = CardsToStrands::StrandMotion::kGravity * style.gravity;
+		o_cb.stiffness = style.stiffness;
+		o_cb.holdScale = style.hold;
 		o_cb.damping = style.damping;
-		o_cb.localStiffness = style.localConstraintStiffness;
-		o_cb.globalStiffness = style.globalConstraintStiffness;
-		o_cb.globalRange = style.globalConstraintsRange;
-		o_cb.gravity = style.gravityMagnitude;
-		o_cb.vspCoeff = style.vspCoeff;
-		o_cb.vspAccelThreshold = style.vspAccelThreshold;
-		o_cb.clampPositionDelta = style.clampPositionDelta;
-		o_cb.localIterations = style.localConstraintsIterations;
-		o_cb.lengthIterations = style.lengthConstraintsIterations;
-		o_cb.tipSeparation = style.tipSeparation;
-		for (size_t k = 0; k < windCorners.size(); ++k)
-			o_cb.wind[k] = windCorners[k] * style.windResponse;
+		o_cb.airDrag = style.airDrag;
+		o_cb.cohesion = style.cohesion;
+		o_cb.friction = style.friction;
+		o_cb.inertia = style.inertia;
+		o_cb.wind = wind * style.windResponse;
+		o_cb.windTime = simFrame.time;
+		// The head's turn, in this frame's camera space.
+		const auto headPose = [&](const std::vector<float4>& a_rows) {
+			CardsToStrands::Affine pose;
+			const float eyeRows[3] = { a_eye.x, a_eye.y, a_eye.z };
+			for (int r = 0; r < 3; ++r)
+				pose.rows[r] = { a_rows[frameBone * 3 + r].x, a_rows[frameBone * 3 + r].y, a_rows[frameBone * 3 + r].z, a_rows[frameBone * 3 + r].w - eyeRows[r] };
+			return pose;
+		};
+		const bool havePrevious = a_instance.previousAbsolute.size() == a_palette.size() && a_instance.previousFrame + 1 == RenderFrame();
+		const auto turn = CardsToStrands::MeasureTurn(headPose(havePrevious ? a_instance.previousAbsolute : a_palette), headPose(a_palette),
+			{ asset.headCentre.x, asset.headCentre.y, asset.headCentre.z }, simFrame, style.inertia);
+		o_cb.carriedTurn = { turn.carried[0], turn.carried[1], turn.carried[2], turn.carried[3] };
+		o_cb.excessTurn = { turn.excess[0], turn.excess[1], turn.excess[2], turn.excess[3] };
+		o_cb.excessFrom = { turn.excessFrom.x, turn.excessFrom.y, turn.excessFrom.z };
+		o_cb.excessTo = { turn.excessTo.x, turn.excessTo.y, turn.excessTo.z };
+
 		// The body: its distance field where the actor has a collision mesh (built in Skin), else the
-		// bone capsules (always, with simple physics).
-		const BodySkeleton skeleton = FindBodySkeleton(haveHead && a_skin->bones ? a_skin->bones[asset.headBone] : nullptr);
+		// bone capsules (always, with simple physics). The head sphere, without a head field, is the
+		// first of them and stays.
 		const bool bodyMesh = settings.collision && !settings.simpleCollision && haveHead && bodyCollision->HasMesh(a_instance.actorId) && GetBodyPrograms().Ready();
-		o_cb.colliderCount = settings.collision ? GatherColliders(a_instance, skeleton, a_palette, frameBone, a_eye, !bodyMesh, o_cb.colliders) : 0;
+		if (settings.collision) {
+			o_cb.colliderCount = bodyMesh ? std::min(a_instance.colliderCount, a_instance.headField ? 0u : 1u) : a_instance.colliderCount;
+			for (uint32_t k = 0; k < a_instance.colliderCount * 2; ++k) {
+				const float4 eye(a_eye.x, a_eye.y, a_eye.z, 0.0f);
+				o_cb.colliders[k] = a_instance.colliders[k] - eye;
+				const float4 previous = a_instance.previousColliders[k] - eye;
+				const CardsToStrands::Vec3 start = turn.ApplyExcess({ previous.x, previous.y, previous.z });
+				o_cb.previousColliders[k] = { start.x, start.y, start.z, previous.w };
+			}
+		}
 		if (haveHead) {
 			const float4* rows = &a_palette[frameBone * 3];
 			const float scale = float3(rows[0].x, rows[1].x, rows[2].x).Length();
@@ -2252,48 +2254,51 @@ namespace Strands
 		log(std::format("head collider from head mesh {} ({:.0f}% of directions)", face->name.c_str(), coverage * 100.0f));
 	}
 
-	uint32_t StrandRenderer::GatherColliders(const Instance& a_instance, const BodySkeleton& a_skeleton, const std::vector<float4>& a_palette, uint32_t a_frameBone, const float3& a_eye, bool a_bodyCapsules, float4* o_colliders) const
+	void StrandRenderer::GatherColliders(Instance& a_instance, RE::NiSkinInstance* a_skin, const std::vector<float4>& a_palette, uint32_t a_bones) const
 	{
+		const auto before = a_instance.colliders;
+		const uint32_t lastCount = a_instance.colliderCount;
 		uint32_t count = 0;
 		const auto add = [&](const float3& a_a, const float3& a_b, float a_radius) {
 			if (count >= kMaxColliders || !(a_radius > 0.0f))
 				return;
-			const float3 a = a_a - a_eye;
-			const float3 b = a_b - a_eye;
-			o_colliders[count * 2] = { a.x, a.y, a.z, a_radius };
-			o_colliders[count * 2 + 1] = { b.x, b.y, b.z, 0.0f };
+			a_instance.colliders[count * 2] = { a_a.x, a_a.y, a_a.z, a_radius };
+			a_instance.colliders[count * 2 + 1] = { a_b.x, a_b.y, a_b.z, 0.0f };
 			++count;
 		};
 
 		// The head: without the head field, a sphere round the skull centre, fitted just inside
 		// the strands when they were generated.
 		const auto& asset = *a_instance.asset;
+		const bool haveHead = asset.headBone >= 0 && static_cast<uint32_t>(asset.headBone) < a_bones;
 		if (!a_instance.headField) {
-			const float4* rows = &a_palette[a_frameBone * 3];
+			const float4* rows = &a_palette[(haveHead ? static_cast<size_t>(asset.headBone) : 0) * 3];
 			const float4 centre(asset.headCentre.x, asset.headCentre.y, asset.headCentre.z, 1.0f);
 			const float3 headCentre(rows[0].Dot(centre), rows[1].Dot(centre), rows[2].Dot(centre));
 			add(headCentre, headCentre, asset.headRadius * float3(rows[0].x, rows[1].x, rows[2].x).Length());
 		}
 
-		// The body, from the head bone down its humanoid skeleton, while its actor has no collision
-		// mesh. The radii are well inside a body, and the shader never pushes a point further out than
-		// its own target lies.
-		if (!a_bodyCapsules || !a_skeleton.Has(BodySlot::Neck))
-			return count;
-		const float scale = a_skeleton.end[static_cast<uint32_t>(BodySlot::Neck)]->world.scale;  // the head's
-		const auto capsule = [&](BodySlot a_slot, float a_radius) {
-			const auto slot = static_cast<uint32_t>(a_slot);
-			if (a_skeleton.Has(a_slot))
-				add(ToFloat3(a_skeleton.start[slot]->world.translate), ToFloat3(a_skeleton.end[slot]->world.translate), a_radius * scale);
-		};
-		capsule(BodySlot::Neck, kNeckRadius);
-		capsule(BodySlot::Chest, kChestRadius);
-		capsule(BodySlot::Back, kBackRadius);
-		capsule(BodySlot::LeftShoulder, kShoulderRadius);
-		capsule(BodySlot::LeftArm, kArmRadius);
-		capsule(BodySlot::RightShoulder, kShoulderRadius);
-		capsule(BodySlot::RightArm, kArmRadius);
-		return count;
+		// The body, from the head bone down its humanoid skeleton. The radii are well inside a body,
+		// and a point is never pushed further out than its own target lies.
+		const BodySkeleton skeleton = FindBodySkeleton(haveHead && a_skin->bones ? a_skin->bones[asset.headBone] : nullptr);
+		if (skeleton.Has(BodySlot::Neck)) {
+			const float scale = skeleton.end[static_cast<uint32_t>(BodySlot::Neck)]->world.scale;  // the head's
+			const auto capsule = [&](BodySlot a_slot, float a_radius) {
+				const auto slot = static_cast<uint32_t>(a_slot);
+				if (skeleton.Has(a_slot))
+					add(ToFloat3(skeleton.start[slot]->world.translate), ToFloat3(skeleton.end[slot]->world.translate), a_radius * scale);
+			};
+			capsule(BodySlot::Neck, kNeckRadius);
+			capsule(BodySlot::Chest, kChestRadius);
+			capsule(BodySlot::Back, kBackRadius);
+			capsule(BodySlot::LeftShoulder, kShoulderRadius);
+			capsule(BodySlot::LeftArm, kArmRadius);
+			capsule(BodySlot::RightShoulder, kShoulderRadius);
+			capsule(BodySlot::RightArm, kArmRadius);
+		}
+		a_instance.colliderCount = count;
+		a_instance.previousColliders = lastCount == count && a_instance.colliderFrame + 1 == RenderFrame() ? before : a_instance.colliders;
+		a_instance.colliderFrame = RenderFrame();
 	}
 
 	void StrandRenderer::UpdateBody(Instance& a_instance, RE::BSGeometry* a_geometry, RE::NiSkinInstance* a_skin)

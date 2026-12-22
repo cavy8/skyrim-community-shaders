@@ -2,7 +2,9 @@
 
 #include <algorithm>
 
+#include "Features/HairStrands/HairForms.h"
 #include "I18n/I18n.h"
+#include "Utils/Notifications.h"
 
 #define I18N_KEY_PREFIX "feature.hair_strands."
 
@@ -10,6 +12,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HairStrands::Settings,
 	Enable,
 	AutoConvert,
+	FlyawayScale,
 	PlayerOnly,
 	MaxActors,
 	DensityScale,
@@ -25,7 +28,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SmpGuidance,
 	WindStrength,
 	BodyCollision,
-	CardCollision);
+	CardCollision,
+	Cache,
+	Prepare,
+	CacheLimit);
 
 namespace
 {
@@ -43,6 +49,20 @@ namespace
 	constexpr uint kPhysicsSimple = 1;
 	constexpr uint kPhysicsAdvanced = 2;
 	constexpr float kMaxWindStrength = 3.0f;
+	constexpr float kMaxFlyawayScale = 3.0f;
+	constexpr uint kPrepareNothing = 0;
+	constexpr uint kPrepareWorn = 1;
+	constexpr uint kPrepareAll = 2;
+	constexpr uint kMinCacheLimit = 256;
+	constexpr uint kMaxCacheLimit = 32768;
+	constexpr double kCacheMeasureSeconds = 5.0;
+
+	/** Conversions at once: many while there is no game to slow down, few while there is. */
+	uint32_t PreparationThreads(bool a_playing)
+	{
+		const uint32_t cores = std::max(std::thread::hardware_concurrency(), 1u);
+		return a_playing ? std::clamp(cores / 8, 1u, 2u) : std::clamp(cores / 2, 1u, 6u);
+	}
 
 	struct QualityPreset
 	{
@@ -82,7 +102,7 @@ namespace
 void HairStrands::PostPostLoad()
 {
 	library.Reload();
-	renderer = std::make_unique<Strands::StrandRenderer>(library);
+	renderer = std::make_unique<Strands::StrandRenderer>(library, cache);
 	// Chained after every other Lighting SetupGeometry hook, so the pass's state is final.
 	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
@@ -149,6 +169,8 @@ Strands::RenderSettings HairStrands::MakeRenderSettings() const
 {
 	Strands::RenderSettings result;
 	result.autoConvert = settings.AutoConvert;
+	result.useCache = settings.Cache;
+	result.flyawayScale = settings.FlyawayScale;
 	result.playerOnly = settings.PlayerOnly;
 	result.maxActors = settings.MaxActors;
 	result.densityScale = settings.DensityScale;
@@ -169,8 +191,74 @@ Strands::RenderSettings HairStrands::MakeRenderSettings() const
 	return result;
 }
 
+void HairStrands::DataLoaded()
+{
+	dataLoaded = true;
+	StartPreparation();
+}
+
+void HairStrands::StartPreparation()
+{
+	preparationWaits = false;
+	if (!dataLoaded || !settings.Enable || !settings.Cache || settings.Prepare == kPrepareNothing)
+		return;
+	if (preparation && preparation->GetProgress().running) {
+		preparation->RequestStop();
+		preparationWaits = true;
+		return;
+	}
+	auto forms = Strands::CollectHairForms(settings.Prepare == kPrepareAll);
+	logger::info("[HairStrands] Preparing hair in the background: {} files", forms.jobs.size());
+	Strands::Preparation::Settings run;
+	run.read = Strands::ReadGameFile;
+	run.resolve = [this, automatic = settings.AutoConvert](const Strands::HairKey& a_key) -> std::optional<Strands::StrandStyle> {
+		auto resolved = library.Resolve(a_key, 1.0f);
+		// Hair with an asset file is loaded from it.
+		if (!resolved.style.enabled || !resolved.style.asset.empty() || !(resolved.authored || automatic))
+			return std::nullopt;
+		return std::move(resolved.style);
+	};
+	run.parts = std::move(forms.parts);
+	run.cacheLimit = static_cast<uint64_t>(settings.CacheLimit) << 20;
+	if (!preparation)
+		preparation = std::make_unique<Strands::Preparation>(cache, Strands::StyleLibrary::GetDirectory() / "Cache");
+	preparation->Start(std::move(forms.jobs), std::move(run), PreparationThreads(false));
+	preparing = true;
+	preparationShown = false;
+}
+
+void HairStrands::StopPreparation()
+{
+	preparationWaits = false;
+	if (preparation)
+		preparation->RequestStop();
+}
+
+void HairStrands::WatchPreparation()
+{
+	if (!preparing || !preparation)
+		return;
+	const auto progress = preparation->GetProgress();
+	if (progress.running) {
+		preparation->SetThreads(PreparationThreads(!RE::UI::GetSingleton()->IsMenuOpen(RE::MainMenu::MENU_NAME)));
+		// Only a run with something to convert is worth a word.
+		if (!preparationShown && progress.converted > 0) {
+			preparationShown = true;
+			Util::Notifications::Show(T(TKEY("preparing_started"), "Hair Strands is preparing hairstyles in the background."), Util::Colors::GetInfo());
+		}
+		return;
+	}
+	preparing = false;
+	logger::info("[HairStrands] Preparation ended: {} of {} files, {} hairs converted, {} known, {} not converted", progress.done, progress.total, progress.converted, progress.known, progress.failed);
+	if (preparationShown)
+		Util::Notifications::Show(I18n::GetSingleton()->Format("feature.hair_strands.preparing_finished", { { "count", std::to_string(progress.converted) } }, "Hair Strands prepared {count} hairstyles."), Util::Colors::GetInfo());
+	if (preparationWaits)
+		StartPreparation();
+}
+
 void HairStrands::Prepass()
 {
+	WatchPreparation();
 	if (renderer && settings.Enable)
 		renderer->BeginFrame(MakeRenderSettings());
 }
@@ -200,11 +288,20 @@ void HairStrands::DrawSettings()
 		ImGui::Text("%s", T(TKEY("conversion_tooltip"), "All hair: every hairstyle is converted, using its authored style if it has one.\nAuthored styles only: only hairstyles with a style file entry (or edited in the\nhairstyle editor below) are converted; every other hair keeps its cards."));
 	}
 
+	if (ImGui::SliderFloat(T(TKEY("flyaway_scale"), "Flyaways and Frizz"), &settings.FlyawayScale, 0.0f, kMaxFlyawayScale, "%.2fx", ImGuiSliderFlags_AlwaysClamp) && renderer)
+		renderer->InvalidateStyles();
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("flyaway_scale_tooltip"), "Stray hairs on every hairstyle converted automatically, against the hair type's\ndefault. 0: none. Hairstyles with a style of their own keep the values saved with it."));
+	}
+
 	ImGui::SeparatorText(T(TKEY("performance"), "Performance"));
 	DrawPerformanceSettings();
 
 	ImGui::SeparatorText(T(TKEY("physics"), "Physics"));
 	DrawPhysicsSettings();
+
+	ImGui::SeparatorText(T(TKEY("cache"), "Hair Cache"));
+	DrawCacheSettings();
 
 	ImGui::SeparatorText(T(TKEY("statistics"), "Statistics"));
 	DrawStatistics();
@@ -297,7 +394,7 @@ void HairStrands::DrawPhysicsSettings()
 	if (ImGui::SliderInt(T(TKEY("physics_enable"), "Simulate Strands"), &physicsMode, kPhysicsOff, kPhysicsAdvanced, physicsNames[physicsMode], ImGuiSliderFlags_AlwaysClamp))
 		settings.PhysicsMode = static_cast<uint>(physicsMode);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("physics_enable_tooltip"), "Simulates the strands with TressFX 4.1's hair physics: they swing, stream and settle\nwith gravity, inertia, wind and collision with the head and body. Each hairstyle's\nmotion is tuned in the hairstyle editor below.\nDisabled: the strands follow the hair's bones (and SMP physics) only.\nSimple: the body is capsules on the neck, spine, shoulders and upper arms. Cheaper,\nbut hair rests on a rough body shape and passes through armour, shields and weapons.\nAdvanced: the body is what the character wears, rebuilt every frame."));
+		ImGui::Text("%s", T(TKEY("physics_enable_tooltip"), "Simulates the strands: they swing, stream and settle with gravity, inertia, wind and\ncollision with the head and body, and come back to the hairstyle's shape. Each\nhairstyle's motion is tuned in the hairstyle editor below.\nDisabled: the strands follow the hair's bones (and SMP physics) only.\nSimple: the body is capsules on the neck, spine, shoulders and upper arms. Cheaper,\nbut hair rests on a rough body shape and passes through armour, shields and weapons.\nAdvanced: the body is what the character wears, rebuilt every frame."));
 	}
 	auto _ = Util::DisableGuard(settings.PhysicsMode == kPhysicsOff);
 	ImGui::SliderFloat(T(TKEY("physics_distance"), "Physics Distance"), &settings.PhysicsDistance, 0.0f, kMaxPhysicsDistance, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -322,6 +419,71 @@ void HairStrands::DrawPhysicsSettings()
 		ImGui::EndDisabled();
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("card_collision_tooltip"), "Keeps strands off the braids, ties and buns a hairstyle keeps as cards: loose hair\nrests on them instead of sinking through, and a swinging braid pushes it aside."));
+		}
+	}
+}
+
+void HairStrands::DrawCacheSettings()
+{
+	const auto tooltip = [](const char* a_text) {
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", a_text);
+	};
+	if (ImGui::Checkbox(T(TKEY("cache_enable"), "Keep Converted Hair on Disk"), &settings.Cache)) {
+		if (settings.Cache)
+			StartPreparation();
+		else
+			StopPreparation();
+	}
+	tooltip(T(TKEY("cache_enable_tooltip"), "Hair is converted once and loaded from the cache from then on, which takes a few\nhundredths of a second instead of up to a few seconds. One conversion serves every\ncharacter with that hairstyle. Changing a hairstyle's conversion makes a new one."));
+
+	auto _ = Util::DisableGuard(!settings.Cache);
+	int prepare = static_cast<int>(settings.Prepare);
+	const char* prepareNames[] = { T(TKEY("prepare_nothing"), "Nothing"), T(TKEY("prepare_worn"), "Hair of the player and NPCs"), T(TKEY("prepare_all"), "All hairstyles and wigs") };
+	if (ImGui::Combo(T(TKEY("prepare"), "Convert Ahead of Time"), &prepare, prepareNames, 3)) {
+		settings.Prepare = static_cast<uint>(prepare);
+		if (settings.Prepare != kPrepareNothing)
+			StartPreparation();
+		else
+			StopPreparation();
+	}
+	tooltip(T(TKEY("prepare_tooltip"), "Converts hair in the background from the main menu on, so characters have their strands\nwhen you first meet them. Only hair that is new since last time is converted. The first run\ntakes some minutes: it uses half the processor in the main menu, and little of it in game.\nAll hairstyles and wigs: every hairstyle the character creator offers as well; with large\nhair mods this takes much longer and several GB."));
+
+	int limit = static_cast<int>(settings.CacheLimit);
+	if (ImGui::SliderInt(T(TKEY("cache_limit"), "Largest Size (MB)"), &limit, static_cast<int>(kMinCacheLimit), static_cast<int>(kMaxCacheLimit), "%d", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic))
+		settings.CacheLimit = static_cast<uint>(limit);
+	tooltip(T(TKEY("cache_limit_tooltip"), "Past this, the hairstyles unused the longest are dropped, when the game starts."));
+
+	WatchPreparation();
+	const auto progress = preparation ? preparation->GetProgress() : Strands::Preparation::Progress{};
+	if (progress.running) {
+		const auto text = std::format("{} / {}", progress.done, progress.total);
+		ImGui::ProgressBar(progress.total ? static_cast<float>(progress.done) / static_cast<float>(progress.total) : 0.0f, ImVec2(-1.0f, 0.0f), text.c_str());
+	}
+	if (preparation)
+		ImGui::Text(T(TKEY("prepare_counts"), "Converted: %u, already there: %u, kept as cards: %u"), progress.converted, progress.known, progress.failed);
+
+	if (const double now = ImGui::GetTime(); cacheMeasured < 0.0 || now - cacheMeasured > kCacheMeasureSeconds) {
+		cacheUsage = cache.Measure();
+		cacheMeasured = now;
+	}
+	ImGui::Text(T(TKEY("cache_usage"), "On disk: %u hairstyles, %.0f MB"), cacheUsage.entries, static_cast<double>(cacheUsage.bytes) / (1024.0 * 1024.0));
+
+	{
+		auto running = Util::DisableGuard(progress.running || !dataLoaded || settings.Prepare == kPrepareNothing);
+		if (Util::Button(T(TKEY("prepare_now"), "Convert Now")))
+			StartPreparation();
+	}
+	ImGui::SameLine();
+	if (Util::Button(progress.running ? T(TKEY("prepare_stop"), "Stop") : T(TKEY("cache_clear"), "Clear Cache"))) {
+		if (progress.running) {
+			StopPreparation();
+		} else {
+			if (!preparation)
+				preparation = std::make_unique<Strands::Preparation>(cache, Strands::StyleLibrary::GetDirectory() / "Cache");
+			preparation->Forget();
+			cache.Clear();
+			cacheMeasured = -1.0;
 		}
 	}
 }
@@ -403,48 +565,40 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 	}
 
 	if (ImGui::TreeNodeEx(T(TKEY("style_motion"), "Motion"), ImGuiTreeNodeFlags_DefaultOpen)) {
-		const auto countSlider = [&](const char* a_label, uint32_t& a_value, uint32_t a_min, uint32_t a_max) {
-			int value = static_cast<int>(a_value);
-			if (ImGui::SliderInt(a_label, &value, static_cast<int>(a_min), static_cast<int>(a_max), "%d", ImGuiSliderFlags_AlwaysClamp)) {
-				a_value = static_cast<uint32_t>(value);
-				changed = true;
-			}
+		const auto slider = [&](const char* a_label, float& a_value, float a_max, const char* a_format, const char* a_tooltip) {
+			changed |= ImGui::SliderFloat(a_label, &a_value, 0.0f, a_max, a_format, ImGuiSliderFlags_AlwaysClamp);
+			tooltip(a_tooltip);
 		};
-		ImGui::TextDisabled("%s", T(TKEY("style_motion_note"), "TressFX 4.1's simulation settings. They apply per 1/60 s step, with lengths in units."));
 		changed |= ImGui::Checkbox(T(TKEY("style_simulate"), "Simulate"), &a_style.simulate);
 		tooltip(T(TKEY("style_simulate_tooltip"), "Off, this hairstyle's strands follow its bones only. Very short hair is never simulated."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_vsp_coeff"), "VSP Coefficient"), &a_style.vspCoeff, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("style_vsp_coeff_tooltip"), "Velocity shock propagation: the share of the root's motion each step passes straight\nto the whole strand. High values carry the hair rigidly with the head; low values let\nit lag, swing out on turns, stream back at speed and rise when falling. Strands under\n10 units take less, in proportion to their length, so short hair keeps its shape."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_vsp_threshold"), "VSP Threshold"), &a_style.vspAccelThreshold, 0.0f, L::kMaxVspAccelThreshold, "%.3f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		tooltip(T(TKEY("style_vsp_threshold_tooltip"), "Acceleration of the root, in units per step squared, past which all of its motion\npasses to the strand, so hair does not stretch on snaps and hard landings. TressFX's\n1.208 (about 62 m/s^2) passes running and turning, and catches those."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_damping"), "Damping"), &a_style.damping, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		tooltip(T(TKEY("style_damping_tooltip"), "Velocity lost each step: air drag. Low values swing and bounce longer; high values\nsettle quickly and stream further behind at speed."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_local_stiffness"), "Local Constraint Stiffness"), &a_style.localConstraintStiffness, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("style_local_stiffness_tooltip"), "How firmly each segment keeps its rest angle to the one before it: the strand's curve\nand springiness. As in TressFX, values above 0.95 act as 0.95."));
-		countSlider(T(TKEY("style_local_iterations"), "Local Constraint Iterations"), a_style.localConstraintsIterations, 0, L::kMaxLocalIterations);
-		tooltip(T(TKEY("style_local_iterations_tooltip"), "Passes of the local constraint each step. More keep the curve more firmly."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_global_stiffness"), "Global Constraint Stiffness"), &a_style.globalConstraintStiffness, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("style_global_stiffness_tooltip"), "Pull back towards the styled shape each step, on the part of each strand within the\nglobal range."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_global_range"), "Global Constraint Range"), &a_style.globalConstraintsRange, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("style_global_range_tooltip"), "Fraction of each strand, from the root, that the global constraint holds; on strands\nunder 10 units, as far as on a 10-unit strand. Past it the strand moves freely, held in\nshape by the local constraint alone."));
-		countSlider(T(TKEY("style_length_iterations"), "Length Constraint Iterations"), a_style.lengthConstraintsIterations, 1, L::kMaxLengthIterations);
-		tooltip(T(TKEY("style_length_iterations_tooltip"), "Passes each step that keep segments at their length. Too few let long strands stretch\nunder gravity and fast motion."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_gravity_magnitude"), "Gravity Magnitude"), &a_style.gravityMagnitude, 0.0f, L::kMaxGravityMagnitude, "%.0f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		tooltip(T(TKEY("style_gravity_magnitude_tooltip"), "Gravity in units/s^2 for long locks (Earth's is about 687). More pulls loose hair back\nfaster after a stop, but increases sag and stretch: use enough length constraint passes.\nScalp strands up to 4 units take a quarter of this load, rising to full load at 20 units."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_tip_separation"), "Tip Separation"), &a_style.tipSeparation, 0.0f, L::kMaxTipSeparation, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("style_tip_separation_tooltip"), "How far strands fan out from the guide strand they follow towards the tip, as a\nmultiple of their offset from it. 0 keeps each strand's own shape."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_clamp_position_delta"), "Clamp Position Delta"), &a_style.clampPositionDelta, L::kMinClampPositionDelta, L::kMaxClampPositionDelta, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		tooltip(T(TKEY("style_clamp_position_delta_tooltip"), "Largest move of a strand point in a step, in units: a safety limit. TressFX uses 20."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_wind"), "Wind Response"), &a_style.windResponse, 0.0f, L::kMaxWindResponse, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("style_wind_tooltip"), "How much the weather's wind moves this hairstyle."));
+		slider(T(TKEY("style_stiffness"), "Stiffness"), a_style.stiffness, L::kMaxStiffness, "%.1f",
+			T(TKEY("style_stiffness_tooltip"), "How long a piece of hair stands out against gravity before it bends over, in units.\nLow is limp and silky; high is springy or coarse."));
+		slider(T(TKEY("style_hold"), "Hold"), a_style.hold, L::kMaxHold, "%.2f",
+			T(TKEY("style_hold_tooltip"), "How firmly hair lying on the head keeps its place, against 1. Hair tied into a bun,\na braid or a ponytail stays there whatever this is."));
+		slider(T(TKEY("style_damping"), "Damping"), a_style.damping, L::kMaxDamping, "%.1f",
+			T(TKEY("style_damping_tooltip"), "How fast swinging dies out. Low values swing and bounce longer; high values settle\nquickly."));
+		slider(T(TKEY("style_inertia"), "Inertia"), a_style.inertia, 1.0f, "%.2f",
+			T(TKEY("style_inertia_tooltip"), "Share of the head's movement the hair lags behind. 0 carries it along with the head;\n1 lets it swing out on every turn and step as real hair does."));
+		slider(T(TKEY("style_cohesion"), "Cohesion"), a_style.cohesion, 1.0f, "%.2f",
+			T(TKEY("style_cohesion_tooltip"), "How much hair styled side by side moves as one lock. 0 lets every strand swing on\nits own."));
+		slider(T(TKEY("style_gravity"), "Gravity"), a_style.gravity, L::kMaxGravity, "%.2f",
+			T(TKEY("style_gravity_tooltip"), "Against Earth's. The hairstyle rests in its own shape whatever this is; more pulls it\nback faster and lets it bounce less."));
+		slider(T(TKEY("style_friction"), "Friction"), a_style.friction, L::kMaxFriction, "%.2f",
+			T(TKEY("style_friction_tooltip"), "Against the head, the body and kept hair. High values let hair rest on a shoulder;\n0 lets it slide off."));
+		slider(T(TKEY("style_air_drag"), "Air Drag"), a_style.airDrag, L::kMaxAirDrag, "%.2f",
+			T(TKEY("style_air_drag_tooltip"), "How much the air holds hair back: streaming behind at a run, and the wind's grip."));
+		slider(T(TKEY("style_wind"), "Wind Response"), a_style.windResponse, L::kMaxWindResponse, "%.2f",
+			T(TKEY("style_wind_tooltip"), "How much the weather's wind moves this hairstyle."));
 
 		ImGui::SeparatorText(T(TKEY("style_chain_motion"), "Hanging Braids"));
-		changed |= ImGui::SliderFloat(T(TKEY("style_chain_stiffness"), "Braid Stiffness"), &a_style.chainStiffness, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("style_chain_stiffness_tooltip"), "Braids hanging free swing as chains of rigid segments. This is how firmly each step\npulls them back towards their styled shape: 0 hangs limp, 1 holds the shape rigidly."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_chain_damping"), "Braid Damping"), &a_style.chainDamping, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		tooltip(T(TKEY("style_chain_damping_tooltip"), "Velocity a braid loses each step. Low values swing longer."));
-		changed |= ImGui::SliderFloat(T(TKEY("style_chain_gravity"), "Braid Gravity"), &a_style.chainGravity, 0.0f, L::kMaxChainGravity, "%.0f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		tooltip(T(TKEY("style_chain_gravity_tooltip"), "Gravity on hanging braids, in units/s^2 (Earth's is about 687). A braid is heavier\nthan loose hair: it falls back faster as the head tilts."));
+		slider(T(TKEY("style_braid_stiffness"), "Braid Stiffness"), a_style.braidStiffness, L::kMaxStiffness, "%.1f",
+			T(TKEY("style_braid_stiffness_tooltip"), "Braids and ponytails hanging free swing as ropes. How long a piece of one stands out\nagainst gravity before it bends over, in units."));
+		slider(T(TKEY("style_braid_damping"), "Braid Damping"), a_style.braidDamping, L::kMaxDamping, "%.1f",
+			T(TKEY("style_braid_damping_tooltip"), "How fast a braid's swinging dies out."));
+		slider(T(TKEY("style_braid_inertia"), "Braid Inertia"), a_style.braidInertia, 1.0f, "%.2f",
+			T(TKEY("style_braid_inertia_tooltip"), "Share of the head's movement a braid lags behind."));
+		slider(T(TKEY("style_braid_gravity"), "Braid Gravity"), a_style.braidGravity, L::kMaxGravity, "%.2f",
+			T(TKEY("style_braid_gravity_tooltip"), "Against Earth's. More brings a braid back faster."));
 		ImGui::TreePop();
 	}
 
@@ -711,6 +865,9 @@ void HairStrands::LoadSettings(json& o_json)
 	settings.PhysicsDistance = std::clamp(settings.PhysicsDistance, 0.0f, kMaxPhysicsDistance);
 	settings.SmpGuidance = std::clamp(settings.SmpGuidance, 0.0f, 1.0f);
 	settings.WindStrength = std::clamp(settings.WindStrength, 0.0f, kMaxWindStrength);
+	settings.FlyawayScale = std::clamp(settings.FlyawayScale, 0.0f, kMaxFlyawayScale);
+	settings.Prepare = std::min(settings.Prepare, kPrepareAll);
+	settings.CacheLimit = std::clamp(settings.CacheLimit, kMinCacheLimit, kMaxCacheLimit);
 	if (renderer) {
 		renderer->ForgetInstances();
 		if (!settings.Enable)

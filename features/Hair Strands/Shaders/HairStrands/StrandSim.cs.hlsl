@@ -1,93 +1,35 @@
-// Hair Strands: simulates the guide strands, one thread per guide, as TressFX 4.1 does. Every
-// other strand follows its guide in StrandSkin.cs.hlsl, as TressFX's follow hairs follow theirs.
-// Based on https://github.com/GPUOpen-Effects/TressFX/blob/master/src/Shaders/TressFXSimulation.hlsl
+// Hair Strands: simulates the guide strands, one thread per guide and one step of StepTime per
+// dispatch. Every other strand follows up to three of them in StrandSkin.cs.hlsl.
 //
-// Copyright (c) 2019 Advanced Micro Devices, Inc. All rights reserved.
+// CardsToStrands::StrandSimulator (Motion.h, Motion.cpp) is the reference for this shader: the same
+// method with the same constants, checked against what a lock of hair does in
+// tools/hair_cards_to_strands/motion_check.cpp and against this shader in gpu_check.cpp there.
+// Keep them in step. See docs/development/hair-strands.md, Motion.
 //
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
+// A guide is an inextensible elastic rod with the mass, stiffness and drag of a lock of hair. Each
+// of a step's substeps:
+//  - moves every point by its inertia, gravity, the air, its neighbours' pull and what holds its
+//    styled shape up;
+//  - solves bending, damping and the pull of its styled place implicitly, for the whole guide at
+//    once (a pentadiagonal system, factored once a step): any stiffness is stable, and acts the
+//    same whatever the number of points;
+//  - puts every segment back to its length, solving the tensions of the whole guide at once (a
+//    tridiagonal system), whichever of its points are held;
+//  - puts points back out of the body, the cards the hair keeps and the head, with friction. A
+//    contact stops hair but never throws it.
 //
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
+// The styled shape is at rest: what gravity would pull out of it is held up by the tension along the
+// strand, by the strand's own set, which turns with it, and by the head and the hair round it.
 //
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-// THE SOFTWARE.
-//
-// A step follows the TressFX passes with the changes described below.
-//  1. IntegrationAndGlobalShapeConstraints: Verlet integration with gravity and exponential
-//     damping, the first two points pinned to their targets (the skinned rest positions), then the
-//     points within the global range of the root pulled towards their targets.
-//  2. CalculateStrandLevelData and VelocityShockPropagation: the rotation and translation that
-//     took the root segment from the last step to this one moves the rest of the strand, current
-//     and previous positions alike, by the VSP coefficient (1 when the second point's
-//     pseudo-acceleration passes the threshold, as on teleports).
-//  3. LocalShapeConstraints: carry the bend plane down from the root with twist relaxation.
-//  4. LengthConstriantsWindAndCollision: wind across each segment, distance constraints in even
-//     then odd pairs, capsule collision (which stops the point), and the position delta clamp.
-//  5. TressFX's collision with the body's signed distance field (CollideHairVerticesWithSdf):
-//     here the body's distance field, built this frame from what the actor wears
-//     (BodySdf.cs.hlsl), and the head field, the actor's own head mesh (see Skinning.hlsli). A
-//     point inside is put back on the surface. TressFX runs it after the simulation on every point
-//     but the first two, followers included; StrandSkin.cs.hlsl does the followers.
-// TressFX runs these as separate dispatches over every vertex or strand; one thread runs a whole
-// strand here, and each pass is a loop with the same result. CardsToStrands::StrandSimulator is a
-// CPU port of stages 1 to 4 and the head field, for tools that preview hair: keep it in step
-// (tools/hair_cards_to_strands/sim_check.cpp checks it against tools/hair_strands_sim_check.py).
-//
-// Where this differs from TressFX:
-//  - TressFX runs one pass per frame of whatever length, so its motion changes with frame rate.
-//    Here steps are a fixed 1/60 s from a clock shared by all hair (TressFX's own samples ran
-//    at 60 Hz). The targets move from last frame's pose to this frame's across the frame, and
-//    each step takes them at the time it ends. The strands are drawn with their offset from the
-//    target interpolated between the last two steps, so the hair moves smoothly at any frame rate
-//    while its roots stay on this frame's skinning.
-//  - Targets are the hair's own skinning (the head, blended towards SMP bones by Guidance), per
-//    point rather than TressFX's one skinning per strand; the local shape constraints and rest
-//    lengths are taken from them. With Guidance 0 that is TressFX's rigid per-strand skinning.
-//  - TressFX's constraints act per point whatever a strand's length, so a load moves points about
-//    the same distance on any strand, and a converted hairstyle mixes 1-unit scalp strands with
-//    40-unit locks. On a strand shorter than ShortStrandLength the global range reaches as far as
-//    on one that long (GlobalRange x ShortStrandLength units from the root), and VSP is scaled by
-//    its length over ShortStrandLength. VSP moves the strand by the root's motion over the step
-//    after the global pull has put the held part on its targets, so it carries that part past
-//    them; that bent a short strand's short segments into kinks. Longer strands are TressFX's.
-//  - The styled pose is already loaded under gravity. A head-relative support force balances
-//    that load upright, and cross-flow acceleration does not depend on segment length.
-//  - Resolve stretch and collisions from root to tip, using each corrected parent in turn.
-//  - Collision keeps a styled shape that already lies inside a capsule or the head from being
-//    pushed out (see Collide and HairStrandsSkin::CollideHead), and the position delta clamp
-//    leaves the two pinned points alone.
-//  - TressFX builds its distance field at each pass's pose. The body's is built once a frame, at
-//    the frame's pose, and stores how the surface moved over the frame: a step part-way through
-//    the frame takes the point ahead (with the actor's root, then the surface) to the frame's end,
-//    collides it there, and takes it back. It runs with the capsules, before the clamp, rather
-//    than after the whole pass.
-//  - The body keeps a point as far off it as the point's target lies (between BodyMinClearance and
-//    BodyMaxClearance), so a styled shape resting on the body rests as styled, and one styled into
-//    armour lies on the armour. A point pushed out moves on with the surface: it keeps the
-//    surface's move over the step and BodySlide of its own slide after contact friction, none of
-//    its motion into or off it, less the move VSP gives it with the root. Small slides stick under
-//    the contact load. Velocity is resolved at each contact, separately from positional push-out:
-//    one surface's correction cannot become a slide at another. Stopping it dead, as TressFX does, left
-//    hair on a moving body to be caught up and shoved every step, and it shook. With VSP's move on
-//    top, hair on the back of a running body was driven into it a little every step.
-//  - A point that went past the middle of a thin part (a shield, a plate) in one step reads inside
-//    it, from the far side's surface. If where it began the step reads the other way, it goes back
-//    there, on the surface's side it came from, rather than out through the part.
-//  - Not in TressFX at all: the cards the hair keeps (braids, ties, buns, CardField.hlsli) collide
-//    like the body, after it: a point is kept as far off them as its target lies (between
-//    CardMinClearance and CardMaxClearance), moves on with them (a swinging braid carries it
-//    aside) and takes the same friction response. A card is a sheet with no inside, so a
-//    point that went through one in a step goes back to where it began, on the side it came from.
+// The body and the cards the hair keeps are distance fields of this frame's pose which also hold
+// how the surface moved over the frame. A point is tested where the surface will have taken it by
+// the frame's end. Each keeps a point as far off as its styled place lies (within limits), so a
+// styled shape resting on a shoulder or a bun rests as styled.
+//  - A point that went past the middle of a thin part (a shield, a plate) in one substep reads
+//    inside it, from the far side's surface. If where it began the substep reads the other way, it
+//    goes back there, on the side it came from, rather than out through the part.
+//  - A card is a sheet with no inside: a point that went through one goes back to the side it came
+//    from in the same way.
 
 #include "HairStrands/CardField.hlsli"
 #include "HairStrands/GuideGrid.hlsli"
@@ -95,648 +37,691 @@
 StructuredBuffer<HairStrandsGrid::Cell> Grid : register(t9);
 RWStructuredBuffer<HairStrands::GuidePoint> Guides : register(u0);
 
-// GeneratorLimits::kMaxPointsPerStrand.
+// CardsToStrands::Limits::kMaxPointsPerStrand.
 #define MAX_POINTS 32
 
 namespace HairStrandsSim
 {
-	// Transfer a small share of relative motion, and resist compression of
-	// a lock against its neighbours. Rest separation comes from the same
-	// samples with their offsets removed. Dense styled curls need no inflation.
-	float3 Interaction(float3 position, float3 offset, float3 previousOffset)
+	// Mirrors the constants of Motion.cpp.
+	static const uint Substeps = 8;
+	static const uint StretchIterations = 2;
+	static const float EarthGravity = 686.0;      // units/s^2
+	static const float PinnedHold = 0.99;         // hair held at least this firmly does not leave its place
+	static const float HoldRate = 9.0;            // 1/s: the pull's frequency at a hold of a half
+	static const float HoldDamping = 1.4;         // of the pull: twice the damping ratio
+	static const float StretchCompliance = 1e-4;  // of the tensions' system, relative
+	static const float MaxSet = 0.35;             // 1/unit: the most a strand's own set bends it against gravity
+	static const float MaxAcceleration = 2000.0;  // units/s^2: the most of the head's that hair feels, approached smoothly
+	static const float MaxSpeed = 3000.0;         // units/s, relative to the root
+	static const float AlongDrag = 0.3;           // the air's drag along a strand, relative to across it
+	static const float CohesionPull = 400.0;      // 1/s^2, at full cohesion
+	static const float CohesionDrag = 25.0;       // 1/s
+	static const float WindPeriod = 200.0;        // seconds (SimClock::kWindPeriod steps)
+
+	// The rod: one guide's points, relative to where its root was at the start of the step.
+	static float3 X[MAX_POINTS];        // position
+	static float3 V[MAX_POINTS];        // velocity
+	static float3 Old[MAX_POINTS];      // position at the start of the substep
+	static float3 From[MAX_POINTS];     // the targets at the start of the step,
+	static float3 To[MAX_POINTS];       // and at its end
+	static float4 Edge[MAX_POINTS];     // the styled segment from the point to the next: its direction, its length
+	static float4 Mass[MAX_POINTS];     // mass, what the tensions see of its inverse (0 if pinned), the pull to the target (1/s^2), the damping relative to it (1/s)
+	static float4 Factor[MAX_POINTS];   // the pentadiagonal system's factors d, l1, l2, and the bending stiffness at the point
+	static float4 Support[MAX_POINTS];  // what the head holds the styled shape up with (an acceleration), and the styled tension of the segment to the next point
+	static float3 Set[MAX_POINTS];      // the moment the strand's own set holds it up with
+	static float3 Pull[MAX_POINTS];     // the neighbours', an acceleration
+	static float4 Frame[MAX_POINTS];    // the strand's turn from its styled shape where it reaches the point
+	static float3 Rhs[MAX_POINTS];
+	static float4 Along[MAX_POINTS];      // the segment's direction now, and its tension's correction
+	static float3 Jump[MAX_POINTS];       // how far the carried turn of the head put the point at the start of the step
+	static float3 BodyMoves[MAX_POINTS];  // how far the body near the point moves over the frame,
+	static float3 CardMoves[MAX_POINTS];  // and the cards the hair keeps
+	static float4 Card[MAX_POINTS];       // the way off the card near the point, and how far off it is (negative: none near)
+
+	int RodPoints()
 	{
-		const float3 p = HairStrandsGrid::Coordinates(position);
-		if (!HairStrandsGrid::Inside(p))
-			return 0;
-
-		float mass = 0, own = 0;
-		float3 delta = 0, meanOffset = 0, meanVelocity = 0;
-		[loop] for (uint corner = 0; corner < HairStrandsGrid::Corners; ++corner)
-		{
-			float3 relative;
-			float weight;
-			const uint address = HairStrandsGrid::Address(p, corner, relative, weight);
-			const HairStrandsGrid::Cell cell = Grid[address];
-			mass += cell.Mass * weight;
-			own += round(weight * HairStrandsGrid::Scale) * weight;
-			delta += (relative * cell.Mass - cell.Centre) * weight;
-			meanOffset += cell.Offset * weight;
-			meanVelocity += cell.Velocity * weight;
-		}
-		const float neighbours = mass - own;
-		if (neighbours < 1.0)
-			return 0;
-
-		const float3 separation = delta * (HairStrandsGrid::CellSize / mass);
-		// Restore the missing separation in its original direction. Pushing away
-		// from today's centroid traps locks on the wrong side after a crossing.
-		const float3 missing = meanOffset * (64.0 / mass) - offset;
-		const float3 rest = separation + missing;
-		const float3 axis = HairStrandsSkin::SafeNormalize(missing, 0);
-		const float compression = clamp(length(rest) - length(separation) - 0.04, 0.0, 0.5);
-		const float3 slip = meanVelocity * (4.0 / mass) - (offset - previousOffset);
-		// Smoothly vanish at the boundary. Bound any impulse from fast crossings.
-		const float3 border = min(p, float3(HairStrandsGrid::Size) - 1.0 - p);
-		const float fade = saturate(min(border.x, min(border.y, border.z))) * saturate(neighbours / own);
-		return fade * (0.08 * compression * axis + 0.12 * slip / max(1.0, length(slip)));
+		return min(PointsPerStrand, MAX_POINTS);
 	}
 
-	// TressFX ResolveCapsuleCollisions: the share of a colliding point's move along the capsule kept.
-	static const float CapsuleFriction = 0.4;
-	// The share of a point's slide along the body (relative to it) kept: TressFX's capsule friction.
-	static const float BodySlide = CapsuleFriction;
-	// Static friction uses the normal correction as the contact load, in units per step.
-	static const float ContactFriction = 0.25;
-	// Units. A shorter strand has the global range of one this long, and VSP by its length over it.
-	static const float ShortStrandLength = 10.0;
-	// Longer locks take the full gravity load; shorter scalp/fringe strands resist sag.
-	static const float FullGravityLength = 20.0;
-
-	// Resolve velocity separately from depenetration: another contact's correction must not
-	// become a tangential impulse. Small slides stick under the normal load; larger ones slip.
-	float3 ContactMove(float3 a_delta, float3 a_normal, float3 a_surfaceMove, float3 a_shift, float a_correction)
+	bool Pinned(uint a_i)
 	{
-		float3 slide = a_delta + a_shift - a_surfaceMove;
-		slide -= a_normal * dot(slide, a_normal);
-		const float slip = saturate(1.0 - ContactFriction * max(a_correction, 0.0) / max(length(slide), 1e-7));
-		return a_surfaceMove - a_shift + BodySlide * slip * slide;
+		return Mass[a_i].y == 0.0;
 	}
 
-	float4 NormalizeQuaternion(float4 q)
+	float3 LimitLength(float3 a_v, float a_max)
 	{
-		const float n = dot(q, q);
-		if (n < 1e-10) {
-			q.w = 1.0;
-			return q;
-		}
-		return q * rsqrt(n);
+		const float size = length(a_v);
+		return size > a_max ? a_v * (a_max / size) : a_v;
 	}
 
-	// TressFX QuatFromTwoUnitVectors: the rotation taking unit vector u to unit vector v.
-	float4 QuatFromTwoUnitVectors(float3 u, float3 v)
+	// How the bend at point a_j (the change of unit tangent there) depends on point a_i.
+	float BendRow(uint a_j, uint a_i)
 	{
-		float r = 1.0 + dot(u, v);
-		float3 n;
-		if (r < 1e-7) {
-			// u and v are opposite
-			r = 0.0;
-			n = abs(u.x) > abs(u.z) ? float3(-u.y, u.x, 0.0) : float3(0.0, -u.z, u.y);
-		} else {
-			n = cross(u, v);
-		}
-		return NormalizeQuaternion(float4(n, r));
+		if (Factor[a_j].w == 0.0)
+			return 0.0;
+		const float before = 1.0 / Edge[a_j - 1].w, after = 1.0 / Edge[a_j].w;
+		return a_i + 1 == a_j ? before : (a_i == a_j ? -(before + after) : after);
 	}
 
-	float3 MultQuaternionAndVector(float4 q, float3 v)
+	// Carries a strand's frame on from one segment to the next: the least turn that takes where the
+	// frame points the styled segment (unit) to where it points now (unit). It also gives back half
+	// of the twist it has gathered against the direct turn, so a tight curl unwinds after a large swing.
+	float4 Transport(float4 a_frame, float3 a_rest, float3 a_now)
 	{
-		const float3 uv = cross(q.xyz, v);
-		const float3 uuv = cross(q.xyz, uv);
-		return v + uv * (2.0 * q.w) + uuv * 2.0;
-	}
-
-	// Minimum additional swing from the incoming material frame. Recomputing a fresh
-	// arc from bind space at each edge loses the plane of the next bend on curls.
-	// Mirrors CardsToStrands::Transport, including degenerate edges.
-	float4 Transport(float4 frame, float3 rest, float3 current)
-	{
-		if (dot(rest, rest) < 1e-12 || dot(current, current) < 1e-12)
-			return frame;
-		const float3 predicted = normalize(HairStrandsSkin::Rotate(frame, rest));
-		const float3 tangent = normalize(current);
-		const float4 swing = HairStrandsSkin::ShortestArc(predicted, tangent);
-		const float4 carried = float4(swing.w * frame.xyz + frame.w * swing.xyz + cross(swing.xyz, frame.xyz),
-			swing.w * frame.w - dot(swing.xyz, frame.xyz));
-		// Both align the tangent. Bisect only the relative twist so a tight helix
-		// can unwind after a large swing instead of accumulating roll at its tip.
-		const float4 direct = HairStrandsSkin::ShortestArc(normalize(rest), tangent);
+		const float4 swing = HairStrandsSkin::ShortestArc(HairStrandsSkin::Rotate(a_frame, a_rest), a_now);
+		const float4 carried = float4(swing.w * a_frame.xyz + a_frame.w * swing.xyz + cross(swing.xyz, a_frame.xyz),
+			swing.w * a_frame.w - dot(swing.xyz, a_frame.xyz));
+		const float4 direct = HairStrandsSkin::ShortestArc(a_rest, a_now);
 		return normalize(carried + (dot(carried, direct) < 0.0 ? -direct : direct));
 	}
 
-	// TressFX ApplyDistanceConstraint. The first two points of a strand are immovable
-	// (inverse mass 0 in TressFX's assets), so a pair with one of them moves the other alone.
-	void ApplyDistanceConstraint(inout float3 a_pos0, inout float3 a_pos1, uint a_index0, float a_targetDistance)
+	// The air's velocity at a point styled at a_rest: the wind swelling and turning in gusts that
+	// travel through the hair with it. Every frequency is a whole number of turns in WindPeriod.
+	float3 WindAt(float3 a_rest)
 	{
-		float3 delta = a_pos1 - a_pos0;
-		const float distance = max(length(delta), 1e-7);
-		delta *= 1.0 - a_targetDistance / distance;
-		const bool movable0 = a_index0 >= 2;
-		const bool movable1 = a_index0 + 1 >= 2;
-		const float2 multiplier = movable0 ? (movable1 ? float2(0.5, 0.5) : float2(1.0, 0.0)) : (movable1 ? float2(0.0, 1.0) : float2(0.0, 0.0));
-		a_pos0 += multiplier.x * delta;
-		a_pos1 -= multiplier.y * delta;
+		const float speed = length(Wind);
+		if (speed < 1e-3)
+			return 0;
+		const float3 along = Wind / speed;
+		const float3 across = HairStrandsSkin::SafeNormalize(float3(-along.y, along.x, 0.0), float3(1, 0, 0));
+		const float turn = 6.28318530718 / WindPeriod * WindTime;
+		const float s = dot(a_rest, along), side = dot(a_rest, across), z = a_rest.z;
+		const float swell = sin(66.0 * turn) * sin(26.0 * turn + 1.0);
+		const float gust = sin(0.09 * s - 214.0 * turn + 0.05 * z) + 0.5 * sin(0.21 * s - 470.0 * turn + 0.13 * side);
+		const float sway = sin(0.11 * side + 0.07 * s - 178.0 * turn) + 0.5 * sin(0.19 * z - 394.0 * turn);
+		const float lift = sin(0.13 * s - 302.0 * turn + 2.0);
+		return along * (speed * (0.75 + 0.25 * swell + 0.25 * gust)) + across * (speed * 0.25 * sway) + float3(0, 0, speed * 0.12 * lift);
 	}
 
-	// TressFX CapsuleCollision with one radius at both ends (a_p0 == a_p1 is a sphere). A point
-	// inside is put on the surface; on the cylinder, only CapsuleFriction of its move since the
-	// last step along the axis is kept.
-	bool CapsuleCollision(float3 a_position, float3 a_oldPosition, float3 a_p0, float3 a_p1, float a_radius, out float3 o_position)
+	// What the guides styled round a point pull it with: to where they are off their places, and
+	// to how fast.
+	float3 Neighbours(float3 a_rest, float3 a_offset, float3 a_previousOffset)
 	{
-		o_position = a_position;
-		const float3 segment = a_p1 - a_p0;
-		const float3 delta0 = a_position - a_p0;
-		const float3 delta1 = a_p1 - a_position;
-		const float dist0 = dot(delta0, segment);
-		const float dist1 = dot(delta1, segment);
-		const float radiusSquared = a_radius * a_radius;
+		const float3 p = HairStrandsGrid::Coordinates(a_rest);
+		if (!HairStrandsGrid::Inside(p))
+			return 0;
+		float mass = 0, own = 0;
+		float3 meanOffset = 0, meanVelocity = 0;
+		[loop] for (uint corner = 0; corner < HairStrandsGrid::Corners; ++corner)
+		{
+			float weight;
+			const uint address = HairStrandsGrid::Address(p, corner, weight);
+			const HairStrandsGrid::Cell cell = Grid[address];
+			mass += cell.Mass * weight;
+			own += weight * weight;
+			meanOffset += cell.Offset * weight;
+			meanVelocity += cell.Velocity * weight;
+		}
+		mass /= HairStrandsGrid::Scale;
+		if (mass <= own)
+			return 0;
+		const float share = Cohesion * saturate((mass - own) / own);
+		return (meanOffset / (HairStrandsGrid::OffsetScale * mass) - a_offset) * (CohesionPull * share) +
+		       (meanVelocity / (HairStrandsGrid::VelocityScale * mass) - (a_offset - a_previousOffset)) * (CohesionDrag * share / StepTime);
+	}
 
-		// colliding with sphere 0 (or the whole sphere)
-		if (dist0 < 0.0 || dot(segment, segment) < 1e-8) {
-			if (dot(delta0, delta0) < radiusSquared) {
-				o_position = a_p0 + a_radius * HairStrandsSkin::SafeNormalize(delta0, float3(0, 0, 1));
-				return true;
+	// Point a_i's share of holding the styled shape up, a_segment being the one it hangs by, towards
+	// a_away's other end; io_below is the pull of what hangs from it. See Prepare.
+	void Hang(uint a_i, uint a_segment, float3 a_away, float a_mostSet, float3 a_up, inout float3 io_below)
+	{
+		float3 load = io_below - a_up * (Gravity * Mass[a_i].x);
+		if (a_mostSet > 0.0) {
+			load -= Set[a_i] * BendRow(a_i, a_i);
+			if (int(a_i) + 1 < RodPoints())
+				load -= Set[a_i + 1] * BendRow(a_i + 1, a_i);
+		}
+		const float tension = max(dot(a_away, load), 0.0);
+		Support[a_segment].w = tension;
+		io_below = a_away * tension;
+		load -= io_below;
+		if (a_mostSet > 0.0) {
+			const float row = BendRow(a_i - 1, a_i);
+			if (row > 0.0) {
+				Set[a_i - 1] = LimitLength((load - a_away * dot(load, a_away)) / row, a_mostSet);
+				load -= Set[a_i - 1] * row;
 			}
-			return false;
+		}
+		Support[a_i].xyz = -load / Mass[a_i].x;
+	}
+
+	// The parts that stay the same over the step. Mass[].x holds the points' holds on entry; a_up is
+	// the way that was up when the hair was styled, as the head is turned.
+	void Prepare(float3 a_up, float a_h)
+	{
+		int i;
+		const int n = RodPoints();
+		[loop] for (i = 0; i < n; ++i)
+		{
+			const float3 edge = i + 1 < n ? To[min(i + 1, n - 1)] - To[i] : float3(0, 0, -1);
+			Edge[i] = float4(HairStrandsSkin::SafeNormalize(edge, i > 0 ? Edge[max(i - 1, 0)].xyz : float3(0, 0, -1)), i + 1 < n ? max(length(edge), 1e-3) : 0.0);
+		}
+		const float bending = EarthGravity * Stiffness * Stiffness * Stiffness;
+		[loop] for (i = 0; i < n; ++i)
+		{
+			const float before = i > 0 ? Edge[max(i - 1, 0)].w : 0.0;
+			const float hold = Mass[i].x;
+			const float held = min(hold, PinnedHold);
+			const float mass = 0.5 * (before + Edge[i].w);
+			const float goal = HoldRate * HoldRate * HoldScale * held / (1.0 - held);
+			const float drag = Damping + HoldDamping * sqrt(goal);
+			Mass[i] = float4(mass, hold >= PinnedHold ? 0.0 : 1.0 / (mass * (1.0 + a_h * drag + a_h * a_h * goal)), goal, drag);
+			Factor[i] = float4(0, 0, 0, i > 0 && i + 1 < n ? bending / (0.5 * (before + Edge[i].w)) : 0.0);
+			Support[i] = 0;
+			Set[i] = 0;
 		}
 
-		// colliding with sphere 1
-		if (dist1 < 0.0) {
-			if (dot(delta1, delta1) < radiusSquared) {
-				o_position = a_p1 + a_radius * HairStrandsSkin::SafeNormalize(-delta1, float3(0, 0, 1));
-				return true;
+		// What holds the styled shape up. Its weight hangs from the fixed point before it, or between
+		// two fixed points from the lowest point up to either, and each point takes, in turn, the
+		// tension along the strand, the strand's own set (the moment that keeps a wave from being
+		// pulled straight, as much of one as hair can have), and the head and the hair round it.
+		int last = n;  // the end of the run of free points i is in
+		int lowest = 0;
+		float3 below = 0;
+		[loop] for (i = n - 1; i >= 0; --i)
+		{
+			if (Pinned(i)) {
+				below = 0;
+				last = i;
+				lowest = 0;
+				continue;
 			}
-			return false;
+			if (i + 1 == last && last < n) {
+				lowest = i;
+				int k;
+				[loop] for (k = i - 1; k >= 0; --k)
+				{
+					if (Pinned(k))
+						break;
+					if (dot(To[k] - To[lowest], a_up) < 0.0)
+						lowest = k;
+				}
+				below = 0;
+				[loop] for (k = lowest + 1; k < last; ++k)
+					Hang(k, k, -Edge[k].xyz, 0.0, a_up, below);
+				below = 0;
+			}
+			if (last == n || i <= lowest)
+				Hang(i, i - 1, Edge[i - 1].xyz, last == n ? bending * MaxSet : 0.0, a_up, below);
 		}
 
-		// colliding with the middle cylinder
-		const float3 x = (dist0 * a_p1 + dist1 * a_p0) / (dist0 + dist1);
-		const float3 delta = a_position - x;
-		if (dot(delta, delta) < radiusSquared) {
-			const float3 n = HairStrandsSkin::SafeNormalize(delta, float3(0, 0, 1));
-			const float3 vec = a_position - a_oldPosition;
-			const float3 segN = normalize(segment);
-			const float3 vecTangent = dot(vec, segN) * segN;
-			const float3 vecNormal = vec - vecTangent;
-			o_position = a_oldPosition + CapsuleFriction * vecTangent + (vecNormal + a_radius * n - delta);
-			return true;
+		// Factor the implicit system: inertia, damping, the pull and bending. L is unit lower
+		// triangular with two bands; pinned points are rows of the identity.
+		[loop] for (i = 0; i < n; ++i)
+		{
+			float a = 1.0, b = 0.0, c = 0.0;
+			if (!Pinned(i)) {
+				a = Mass[i].x * (1.0 / (a_h * a_h) + Mass[i].w / a_h + Mass[i].z);
+				[loop] for (int j = max(i - 1, 0); j <= min(i + 1, n - 1); ++j)
+				{
+					const float s = BendRow(j, i);
+					a += Factor[j].w * s * s;
+				}
+				if (i + 1 < n && !Pinned(i + 1))
+					b = Factor[i].w * BendRow(i, i) * BendRow(i, i + 1) + Factor[i + 1].w * BendRow(i + 1, i) * BendRow(i + 1, i + 1);
+				if (i + 2 < n && !Pinned(i + 2))
+					c = Factor[i + 1].w * BendRow(i + 1, i) * BendRow(i + 1, i + 2);
+			}
+			const float3 f1 = i >= 1 ? Factor[max(i - 1, 0)].xyz : (float3)0;
+			const float3 f2 = i >= 2 ? Factor[max(i - 2, 0)].xyz : (float3)0;
+			const float d = a - f1.x * f1.y * f1.y - f2.x * f2.z * f2.z;
+			Factor[i].xyz = float3(d, (b - f1.x * f1.y * f1.z) / d, c / d);
 		}
-		return false;
+	}
+
+	// One substep of a_h seconds, but for contacts: a_end is its end, as a fraction of the step.
+	void Substep(float a_h, float a_end)
+	{
+		int i;
+		const int n = RodPoints();
+		// Where inertia, gravity and the air take each point, and what is left to pull it back.
+		float4 frame = float4(0, 0, 0, 1);
+		float3 along = Edge[0].xyz;
+		[loop] for (i = 0; i < n; ++i)
+		{
+			const float3 target = lerp(From[i], To[i], a_end);
+			Old[i] = X[i];
+			const float3 next = i + 1 < n ? HairStrandsSkin::SafeNormalize(X[min(i + 1, n - 1)] - X[i], Edge[i].xyz) : along;
+			if (i > 0)
+				frame = Transport(frame, Edge[i - 1].xyz, along);
+			Frame[i] = frame;
+			Rhs[i] = 0;
+			if (Pinned(i)) {
+				X[i] = target;
+			} else {
+				float3 air = Along[i].xyz - V[i];
+				air -= along * (dot(air, along) * (1.0 - AlongDrag));
+				const float3 taut = next * Support[i].w - along * Support[i - 1].w;
+				const float3 acceleration = float3(0, 0, -Gravity) + Support[i].xyz + taut / Mass[i].x + air * AirDrag + Pull[i];
+				const float3 move = V[i] * a_h + acceleration * (a_h * a_h);
+				X[i] = Old[i] + move;
+				Rhs[i] = (((To[i] - From[i]) / float(Substeps) - move) * (Mass[i].w / a_h) + (target - X[i]) * Mass[i].z) * Mass[i].x;
+			}
+			along = next;
+		}
+		[loop] for (i = 1; i + 1 < n; ++i)
+		{
+			// The bend wanted: the styled one, turned as the strand is where it reaches the point.
+			const float3 now = (X[i + 1] - X[i]) / Edge[i].w - (X[i] - X[i - 1]) / Edge[i - 1].w;
+			const float3 error = now * Factor[i].w - HairStrandsSkin::Rotate(Frame[i], (Edge[i].xyz - Edge[i - 1].xyz) * Factor[i].w - Set[i]);
+			const float before = 1.0 / Edge[i - 1].w, after = 1.0 / Edge[i].w;
+			if (!Pinned(i - 1))
+				Rhs[i - 1] -= error * before;
+			if (!Pinned(i))
+				Rhs[i] += error * (before + after);
+			if (!Pinned(i + 1))
+				Rhs[i + 1] -= error * after;
+		}
+		[loop] for (i = 1; i < n; ++i)
+			Rhs[i] -= Rhs[i - 1] * Factor[i - 1].y + (i >= 2 ? Rhs[max(i - 2, 0)] * Factor[max(i - 2, 0)].z : (float3)0);
+		[loop] for (i = n - 1; i >= 0; --i)
+		{
+			float3 solved = Rhs[i] / Factor[i].x;
+			if (i + 1 < n)
+				solved -= Rhs[i + 1] * Factor[i].y;
+			if (i + 2 < n)
+				solved -= Rhs[i + 2] * Factor[i].z;
+			Rhs[i] = solved;
+			if (!Pinned(i))
+				X[i] += solved;
+		}
+	}
+
+	// Every segment to its length: the tensions of the whole rod at once.
+	void Tighten()
+	{
+		int i;
+		const int n = RodPoints();
+		float upper[MAX_POINTS];
+		float4 direction[MAX_POINTS];  // of the segment, and its tension
+		[loop] for (uint iteration = 0; iteration < StretchIterations; ++iteration)
+		{
+			float3 edge = X[1] - X[0];
+			float now = length(edge);
+			direction[0] = float4(now > 1e-6 ? edge / now : Edge[0].xyz, 0.0);
+			float above = 0.0, tension = 0.0;
+			[loop] for (i = 0; i + 1 < n; ++i)
+			{
+				float diagonal = (Mass[i].y + Mass[i + 1].y) * (1.0 + StretchCompliance) + 1e-9;
+				float right = now - Edge[i].w;
+				if (i > 0) {
+					const float lower = -Mass[i].y * dot(direction[i - 1].xyz, direction[i].xyz);
+					diagonal -= lower * above;
+					right -= lower * tension;
+				}
+				above = 0.0;
+				if (i + 2 < n) {
+					edge = X[i + 2] - X[i + 1];
+					now = length(edge);
+					direction[i + 1] = float4(now > 1e-6 ? edge / now : Edge[i + 1].xyz, 0.0);
+					above = -Mass[i + 1].y * dot(direction[i].xyz, direction[i + 1].xyz) / diagonal;
+				}
+				tension = right / diagonal;
+				upper[i] = above;
+				direction[i].w = tension;
+			}
+			[loop] for (i = n - 3; i >= 0; --i)
+				direction[i]
+					.w -= upper[i] * direction[i + 1].w;
+			float3 before = 0;
+			[loop] for (i = 0; i < n; ++i)
+			{
+				const float3 after = i + 1 < n ? direction[i].xyz * direction[i].w : (float3)0;
+				X[i] += (after - before) * Mass[i].y;
+				before = after;
+			}
+		}
+	}
+
+	// Where a point was put back on a surface: how far and which way, and the surface's own move over
+	// the substep.
+	struct Contact
+	{
+		float Depth;
+		float3 Normal;
+		float3 SurfaceMove;
+	};
+
+	// Where the frame starts from: a point of last frame taken along by what of the head's turn is too
+	// fast for hair to lag behind.
+	float3 Excess(float3 a_p)
+	{
+		return ExcessTo + HairStrandsSkin::Rotate(ExcessTurn, a_p - ExcessFrom);
+	}
+
+	// A surface's move over the frame from there, given all of it: a_move, ending at a_end.
+	float3 MoveAfterExcess(float3 a_end, float3 a_move)
+	{
+		return ExcessTurn.w < 1.0 ? a_end - Excess(a_end - a_move) : a_move;
+	}
+
+	// The point of last frame that Excess takes to a_p.
+	float3 BeforeExcess(float3 a_p)
+	{
+		return ExcessFrom + HairStrandsSkin::Rotate(float4(-ExcessTurn.xyz, ExcessTurn.w), a_p - ExcessTo);
 	}
 
 	float3 ClosestOnSegment(float3 a_p, float3 a_a, float3 a_b)
 	{
-		const float3 ab = a_b - a_a;
-		const float lengthSquared = dot(ab, ab);
-		const float t = lengthSquared > 1e-8 ? saturate(dot(a_p - a_a, ab) / lengthSquared) : 0.0;
-		return a_a + ab * t;
+		const float3 d = a_b - a_a;
+		const float lengthSquared = dot(d, d);
+		return lengthSquared > 1e-12 ? a_a + d * saturate(dot(a_p - a_a, d) / lengthSquared) : a_a;
 	}
 
-	// When a chain runs straight through the skull sphere, radial projection can
-	// collapse several points at its pole. Intersect the sphere with the parent's
-	// rest-length sphere, choosing the nearest point on their intersection circle.
-	float3 SphereEdge(float3 p, float3 parent, float3 centre, float radius, float rest)
+	// Out of the capsules, but no further out than the styled place lies and never nearer the axis
+	// than half a radius. a_f is how far through the frame the substep ends, a_shift where the
+	// surface is to the point (Jump).
+	void CollideCapsules(uint a_i, inout float3 io_p, float3 a_target, float a_f, float3 a_shift, inout Contact io_contact)
 	{
-		float3 axis = parent - centre;
-		const float d = length(axis);
-		if (d < 1e-6 || d > radius + rest || d < abs(radius - rest))
-			return p;
-		axis /= d;
-		const float height = (radius * radius + d * d - rest * rest) / (2.0 * d);
-		const float3 delta = p - centre;
-		const float3 tangent = delta - axis * dot(delta, axis);
-		const float3 fallback = abs(axis.z) < 0.9 ? float3(-axis.y, axis.x, 0) : float3(0, -axis.z, axis.y);
-		return centre + height * axis + sqrt(max(radius * radius - height * height, 0.0)) * HairStrandsSkin::SafeNormalize(tangent, normalize(fallback));
-	}
-
-	// TressFX ResolveCapsuleCollisions over the colliders. Each collider shrinks, for this point,
-	// to the depth its target already lies at (not below HairStrandsSkin::MinColliderDepth of its
-	// radius), so a styled shape resting on or in a collider stays as it is.
-	bool Collide(inout float3 io_position, float3 a_oldPosition, float3 a_target, float3 a_parent, float a_restLength)
-	{
-		bool collided = false;
 		[loop] for (uint c = 0; c < ColliderCount; ++c)
 		{
-			const float3 a = Colliders[c * 2].xyz;
+			const float3 moveA = Colliders[c * 2].xyz - PreviousColliders[c * 2].xyz, moveB = Colliders[c * 2 + 1].xyz - PreviousColliders[c * 2 + 1].xyz;
+			const float3 a = PreviousColliders[c * 2].xyz + moveA * a_f + a_shift, b = PreviousColliders[c * 2 + 1].xyz + moveB * a_f + a_shift;
 			const float radius = Colliders[c * 2].w;
-			const float3 b = Colliders[c * 2 + 1].xyz;
-			const float targetDistance = length(a_target - ClosestOnSegment(a_target, a, b));
-			const float allowed = max(min(radius, targetDistance), radius * HairStrandsSkin::MinColliderDepth);
-			float3 pushed;
-			if (CapsuleCollision(io_position, a_oldPosition, a, b, allowed, pushed)) {
-				if (a_restLength > 0.0 && all(a == b))
-					pushed = SphereEdge(pushed, a_parent, a, allowed, a_restLength);
-				io_position = pushed;
-				collided = true;
-			}
+			const float allowed = max(min(radius, distance(a_target, ClosestOnSegment(a_target, a, b))), radius * HairStrandsSkin::MinColliderDepth);
+			const float3 nearest = ClosestOnSegment(io_p, a, b);
+			const float3 away = io_p - nearest;
+			const float off = length(away);
+			if (off >= allowed)
+				continue;
+			io_contact.Depth = allowed - off;
+			io_contact.Normal = off > 1e-6 ? away / off : float3(0, 0, 1);
+			io_contact.SurfaceMove = lerp(moveA, moveB, distance(nearest, a) / max(distance(b, a), 1e-6)) * (StepFraction / Substeps) - Jump[a_i] / Substeps;
+			io_p += io_contact.Normal * io_contact.Depth;
 		}
-		return collided;
 	}
 
-	// The head bone's frame at a_f of the way from last frame's pose to this frame's, as the
-	// targets are taken at each step: the head field rides it.
-	HairStrandsSkin::HeadFrame StepHeadFrame(float a_f)
+	// Off the body. a_start is where the point began the substep, a_left the share of the step still
+	// to go after it.
+	void CollideBody(uint a_i, inout float3 io_p, float3 a_start, float2 a_limits, float a_f, float a_left, inout Contact io_contact)
+	{
+		const float3 ahead = BodyMoves[a_i] * (1.0 - a_f) - Jump[a_i] * a_left;
+		float distance;
+		float3 normal, move;
+		const float3 end = io_p + ahead;
+		if (!HairStrandsSkin::CollideBody(io_p, ahead, a_limits, distance, normal, move))
+			return;
+		move = MoveAfterExcess(end, move);
+		const float3 surfaceMove = (move * StepFraction - Jump[a_i]) / Substeps;
+		if (distance < 0.0) {
+			// Into a thin part from the other side: back where it began, on the side it came from.
+			const float3 start = a_start + surfaceMove;
+			float startDistance;
+			float3 startNormal, startMove;
+			if (HairStrandsSkin::SampleBody(start + ahead, startDistance, startNormal, startMove) && dot(startNormal, normal) < 0.0) {
+				io_p = start + startNormal * max(a_limits.x - startDistance, 0.0);
+				normal = startNormal;
+			}
+		}
+		io_contact.Depth = a_limits.x - distance;
+		io_contact.Normal = normal;
+		io_contact.SurfaceMove = surfaceMove;
+	}
+
+	// Off the cards the hair keeps. Card[a_i] is what the point read at the end of the last substep.
+	void CollideCards(uint a_i, inout float3 io_p, float3 a_start, float3 a_target, float a_f, float a_left, inout Contact io_contact)
+	{
+		const float3 ahead = CardMoves[a_i] * (1.0 - a_f) - Jump[a_i] * a_left;
+		const float4 started = Card[a_i];
+		Card[a_i] = float4(0, 0, 0, -1);
+		float distance;
+		float3 normal, move;
+		if (!HairStrandsCards::SampleCards(io_p + ahead, distance, normal, move))
+			return;
+		Card[a_i] = float4(normal, distance);
+		move = MoveAfterExcess(io_p + ahead, move);
+		const float3 surfaceMove = (move * StepFraction - Jump[a_i]) / Substeps;
+		const float3 start = a_start + surfaceMove;
+		const bool crossed = started.w >= 0.0 && HairStrandsCards::CrossedCard(start, started.w, started.xyz, io_p, normal);
+		if (!crossed && distance >= CardMaxClearance)
+			return;
+		const float clearance = HairStrandsCards::CardClearance(a_target);
+		if (!crossed && distance >= clearance)
+			return;
+		if (crossed) {
+			io_p = start + started.xyz * max(clearance - started.w, 0.0);
+			normal = started.xyz;
+			distance = 0.0;
+		} else
+			io_p += normal * (clearance - distance);
+		Card[a_i] = float4(normal, clearance);
+		io_contact.Depth = clearance - distance;
+		io_contact.Normal = normal;
+		io_contact.SurfaceMove = surfaceMove;
+	}
+
+	// a_pose turned by a_turn about a_from, which goes to a_to.
+	float3x4 MovePose(float3x4 a_pose, float4 a_turn, float3 a_from, float3 a_to)
+	{
+		const float3 x = HairStrandsSkin::Rotate(a_turn, float3(a_pose[0].x, a_pose[1].x, a_pose[2].x));
+		const float3 y = HairStrandsSkin::Rotate(a_turn, float3(a_pose[0].y, a_pose[1].y, a_pose[2].y));
+		const float3 z = HairStrandsSkin::Rotate(a_turn, float3(a_pose[0].z, a_pose[1].z, a_pose[2].z));
+		const float3 w = a_to + HairStrandsSkin::Rotate(a_turn, float3(a_pose[0].w, a_pose[1].w, a_pose[2].w) - a_from);
+		return float3x4(x.x, y.x, z.x, w.x, x.y, y.y, z.y, w.y, x.z, y.z, z.z, w.z);
+	}
+
+	// The head bone's pose a_f of the way from where the frame starts to this frame's, camera-relative.
+	float3x4 HeadPose(float a_f)
 	{
 		float3x4 previous = HairStrandsSkin::LoadBone(HeadBone, BoneCount * 3);
 		previous[0].w += PreviousToCurrent.x;
 		previous[1].w += PreviousToCurrent.y;
 		previous[2].w += PreviousToCurrent.z;
-		const float3x4 head = lerp(previous, HairStrandsSkin::LoadBone(HeadBone, 0), a_f);
-		HairStrandsSkin::HeadFrame frame;
-		frame.fromSkin = (float3x3)head;
-		frame.toSkin = HairStrandsSkin::Inverse(frame.fromSkin);
-		frame.origin = float3(head[0].w, head[1].w, head[2].w);
-		return frame;
+		return lerp(MovePose(previous, ExcessTurn, ExcessFrom, ExcessTo), HairStrandsSkin::LoadBone(HeadBone, 0), a_f);
 	}
 
-	// TressFX mixes its four wind vectors per strand, so neighbouring strands blow apart.
-	float3 GuideWind(uint a_guide)
+	float3 TurnAbout(float3 a_centre, float3 a_p)
 	{
-		const float a = (float)(a_guide % 20) / 20.0;
-		return a * Wind[0].xyz + (1.0 - a) * Wind[1].xyz + a * Wind[2].xyz + (1.0 - a) * Wind[3].xyz;
+		return a_centre + HairStrandsSkin::Rotate(CarriedTurn, a_p - a_centre);
+	}
+
+	// One step of one guide, and where it is drawn this frame.
+	void Simulate(uint a_guide)
+	{
+		const int n = RodPoints();
+		const uint base = a_guide * PointsPerStrand;
+
+		// The step ends f of the way through the frame.
+		const float f = saturate(FirstStep + float(Step) * StepFraction);
+		const bool first = Step == 0;
+
+		float3 target[MAX_POINTS];              // skinned rest positions this frame
+		float3 stepTarget[MAX_POINTS];          // and at the end of the step
+		float3 stepOffset[MAX_POINTS];          // position - target, at the end of the last step
+		float3 previousStepOffset[MAX_POINTS];  // and of the step before
+		int i;
+
+		bool reset = !first && Guides[base].Restarted != 0;
+		[loop] for (i = 0; i < n; ++i)
+		{
+			const HairStrands::RestPoint rest = RestPoints[base + i];
+			float3x4 current, previousFrame, targetCurrent, targetPrevious;
+			HairStrandsSkin::Skin(rest, current, previousFrame);
+			HairStrandsSkin::TargetSkin(rest, current, previousFrame, targetCurrent, targetPrevious);
+			const float4 restPosition = float4(rest.Position, 1.0);
+			target[i] = mul(i < 2 ? current : targetCurrent, restPosition);
+			stepTarget[i] = lerp(Excess(mul(i < 2 ? previousFrame : targetPrevious, restPosition) + PreviousToCurrent), target[i], f);
+			// The first two points lie on the scalp.
+			Mass[i] = float4(i < 2 ? 1.0 : HairStrandsSkin::Hold(rest), 0, 0, 0);
+
+			HairStrands::GuidePoint old = Guides[base + i];
+			if (first) {
+				old.Position = Excess(old.Position + EyeShift);
+				old.Velocity = HairStrandsSkin::Rotate(ExcessTurn, old.Velocity);
+				old.StepOffset = HairStrandsSkin::Rotate(ExcessTurn, old.StepOffset);
+				old.PreviousStepOffset = HairStrandsSkin::Rotate(ExcessTurn, old.PreviousStepOffset);
+			}
+			if (i == 0 && first)
+				reset = (Flags & HAIR_STRANDS_FLAG_RESET) != 0 || !(distance(target[0], old.Position) <= TeleportDistance);
+			X[i] = reset ? target[i] : old.Position;
+			V[i] = reset ? (float3)0 : old.Velocity;
+			stepOffset[i] = reset ? (float3)0 : old.StepOffset;
+			previousStepOffset[i] = reset ? (float3)0 : old.PreviousStepOffset;
+		}
+		float hold[MAX_POINTS];
+		[loop] for (i = 0; i < n; ++i)
+			hold[i] = Mass[i].x;
+
+		if (!reset && Step < Steps) {
+			const float h = StepTime / Substeps;
+			const bool collideHead = (Flags & HAIR_STRANDS_FLAG_HEAD_FIELD) != 0;
+			const bool collideBody = (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) != 0;
+			const bool collideCards = (Flags & HAIR_STRANDS_FLAG_CARD_FIELD) != 0;
+			const bool cohere = (Flags & HAIR_STRANDS_FLAG_GRID) != 0 && Cohesion > 0.0;
+
+			// The head's motion hair does not lag behind: a share of its turn (CarriedTurn) and of its
+			// acceleration, and more of it the harder it is: a game's head starts, stops and bobs
+			// harder than a real one. The head where it was when the last step ended: a step's length
+			// back along the frame.
+			const float3x4 headEnd = HeadPose(f);
+			float3x4 headStart = HeadPose(f - StepFraction);
+			const float3 centre = mul(headStart, float4(HeadFieldCentre, 1.0));
+			headStart = MovePose(headStart, CarriedTurn, centre, centre);
+
+			float2 bodyLimits[MAX_POINTS];  // how far off the body each point is kept, and the deepest it is believed to be
+			[loop] for (i = 0; i < n; ++i)
+			{
+				const float3 from = X[i] - stepOffset[i];
+				const float3 turned = TurnAbout(centre, X[i]);
+				From[i] = TurnAbout(centre, from);
+				To[i] = stepTarget[i];
+				Jump[i] = turned - X[i];
+				Pull[i] = cohere && i >= 2 ? Neighbours(RestPoints[base + i].Position, stepOffset[i], previousStepOffset[i]) : (float3)0;
+				BodyMoves[i] = 0;
+				CardMoves[i] = 0;
+				Card[i] = float4(0, 0, 0, -1);
+				bodyLimits[i] = 0;
+				if (collideBody) {
+					const float3 before = BeforeExcess(X[i]);
+					const float3 bodyMove = HairStrandsSkin::BodyMove(before, f - StepFraction);
+					BodyMoves[i] = MoveAfterExcess(before + bodyMove * (1.0 - (f - StepFraction)), bodyMove);
+					bodyLimits[i] = HairStrandsSkin::BodyLimits(target[i]);
+				}
+				if (collideCards) {
+					CardMoves[i] = HairStrandsCards::CardsMove(X[i], (stepTarget[i] - from) / max(StepFraction, 1e-4));
+					float distance;
+					float3 normal, move;
+					if (HairStrandsCards::SampleCards(X[i] + CardMoves[i] * (1.0 - (f - StepFraction)), distance, normal, move))
+						Card[i] = float4(normal, distance);
+				}
+				X[i] = turned;
+			}
+			const float3 before = V[0];
+			const float3 rootVelocity = (To[0] - From[0]) / StepTime;
+			const float3 change = rootVelocity - before;
+			const float3 carried = change - change * (Inertia / (1.0 + length(change) * Inertia / (MaxAcceleration * StepTime)));
+			// Everything from the root: far from the origin rounding stops slow swings.
+			const float3 origin = From[0];
+			[loop] for (i = 0; i < n; ++i)
+			{
+				From[i] -= origin;
+				To[i] -= origin;
+				X[i] -= origin;
+				if (hold[i] < PinnedHold)
+					V[i] = rootVelocity + LimitLength(HairStrandsSkin::Rotate(CarriedTurn, V[i] - before) + before + carried - rootVelocity, MaxSpeed);
+			}
+			const float3 up = HairStrandsSkin::SafeNormalize(mul((float3x3)HairStrandsSkin::LoadBone(HeadBone, 0), float3(0, 0, 1)), float3(0, 0, 1));
+			Prepare(up, h);
+			// The wind where each point is styled, the same all step.
+			[loop] for (i = 0; i < n; ++i)
+				Along[i] = float4(WindAt(RestPoints[base + i].Position), 0.0);
+
+			HairStrandsSkin::HeadFrame head = HairStrandsSkin::MakeHeadFrame(headStart);
+			[loop] for (uint substep = 0; substep < Substeps; ++substep)
+			{
+				const float end = float(substep + 1) / Substeps;
+				const float left = 1.0 - end;
+				const float at = f - left * StepFraction;  // the substep's end, through the frame
+				Substep(h, end);
+				Tighten();
+
+				const HairStrandsSkin::HeadFrame headBefore = head;
+				head = HairStrandsSkin::MakeHeadFrame(lerp(headStart, headEnd, end));
+				[loop] for (i = 0; i < n; ++i)
+				{
+					Contact contact = (Contact)0;
+					if (!Pinned(i)) {
+						float3 p = X[i] + origin;
+						const float3 styled = lerp(From[i], To[i], end) + origin;
+						CollideCapsules(i, p, styled, at, Jump[i] * left, contact);
+						if (collideBody)
+							CollideBody(i, p, Old[i] + origin, bodyLimits[i], at, left, contact);
+						if (collideCards)
+							CollideCards(i, p, Old[i] + origin, target[i], at, left, contact);
+						if (collideHead) {
+							const float3 pushed = HairStrandsSkin::CollideHead(p, HairStrandsSkin::HeadDepth(styled, head), head);
+							const float depth = distance(pushed, p);
+							if (depth > 0.0) {
+								contact.Depth = depth;
+								contact.Normal = (pushed - p) / depth;
+								contact.SurfaceMove = pushed - (headBefore.origin + mul(headBefore.fromSkin, mul(head.toSkin, pushed - head.origin)));
+								p = pushed;
+							}
+						}
+						if (contact.Depth > 0.0) {
+							X[i] = p - origin;
+							// Friction: the slide along the surface, less what the contact's load stops.
+							float3 slide = X[i] - Old[i] - contact.SurfaceMove;
+							slide -= contact.Normal * dot(slide, contact.Normal);
+							X[i] -= slide * min(Friction * contact.Depth / max(length(slide), 1e-7), 1.0);
+						}
+					}
+					const float outward = max(dot(V[i], contact.Normal), dot(contact.SurfaceMove, contact.Normal) / h);
+					V[i] = (X[i] - Old[i]) / h;
+					// A contact stops a point; being put back on the surface gives it no speed of its own.
+					if (contact.Depth > 0.0)
+						V[i] -= contact.Normal * max(dot(V[i], contact.Normal) - outward, 0.0);
+				}
+			}
+
+			bool finite = true;
+			[loop] for (i = 0; i < n; ++i)
+				finite = finite && all(isfinite(X[i])) && all(isfinite(V[i]));
+			reset = !finite;
+			[loop] for (i = 0; i < n; ++i)
+			{
+				previousStepOffset[i] = finite ? stepOffset[i] : (float3)0;
+				stepOffset[i] = finite ? X[i] - To[i] : (float3)0;
+				X[i] = finite ? stepTarget[i] + stepOffset[i] : target[i];
+				if (!finite)
+					V[i] = 0;
+			}
+		}
+
+		// Drawn: the offsets interpolated from the step before the last to the last, at the time this
+		// frame is past the last step, and added to this frame's targets.
+		float4 drawnFrame = float4(0, 0, 0, 1);
+		float3 drawnTangent = float3(0, 0, -1), restTangent = drawnTangent;
+		[loop] for (i = 0; i < n; ++i)
+		{
+			const int a = max(i - 1, 0);
+			const int b = min(i + 1, n - 1);
+			const float3 offsetA = lerp(previousStepOffset[a], stepOffset[a], DisplayAlpha);
+			const float3 offsetB = lerp(previousStepOffset[b], stepOffset[b], DisplayAlpha);
+			restTangent = HairStrandsSkin::SafeNormalize(target[b] - target[a], restTangent);
+			drawnTangent = HairStrandsSkin::SafeNormalize(target[b] + offsetB - target[a] - offsetA, drawnTangent);
+			drawnFrame = Transport(drawnFrame, restTangent, drawnTangent);
+
+			// One whole-element write per point: fxc cannot map partial UAV writes under a branch (X4532).
+			HairStrands::GuidePoint result;
+			result.Rotation = drawnFrame;
+			result.Position = X[i];
+			result.Hold = hold[i];
+			result.Velocity = V[i];
+			result.Restarted = reset ? 1.0 : 0.0;
+			result.StepOffset = stepOffset[i];
+			result.PreviousStepOffset = previousStepOffset[i];
+			result.Offset = lerp(previousStepOffset[i], stepOffset[i], DisplayAlpha);
+			result.PreviousOffset = reset ? result.Offset : (first ? Guides[base + i].Offset : Guides[base + i].PreviousOffset);
+			result.Pad0 = 0;
+			result.Pad1 = 0;
+			result.Pad2 = 0;
+			result.Pad3 = 0;
+			Guides[base + i] = result;
+		}
 	}
 }
 
 [numthreads(32, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
-	const uint guide = dispatchID.x;
-	if (guide >= GuideCount)
-		return;
-	const uint n = min(PointsPerStrand, MAX_POINTS);
-	const uint base = guide * PointsPerStrand;
-
-	float3 targetStart[MAX_POINTS];         // skinned rest positions last frame, relative to this frame's camera
-	float3 targetEnd[MAX_POINTS];           // and this frame
-	float3 position[MAX_POINTS];            // TressFX's g_HairVertexPositions
-	float3 previous[MAX_POINTS];            // g_HairVertexPositionsPrev
-	float3 stepOffset[MAX_POINTS];          // position - target, at the last step
-	float3 previousStepOffset[MAX_POINTS];  // and at the step before
-	float2 bodyLimits[MAX_POINTS];          // how far off the body each point is kept, and the deepest it is believed to be
-	uint i, step, iteration;
-
-	[loop] for (i = 0; i < n; ++i)
-	{
-		const HairStrands::RestPoint rest = RestPoints[base + i];
-		float3x4 current, previousFrame, targetCurrent, targetPrevious;
-		HairStrandsSkin::Skin(rest, current, previousFrame);
-		HairStrandsSkin::TargetSkin(rest, current, previousFrame, targetCurrent, targetPrevious);
-		const float4 restPosition = float4(rest.Position, 1.0);
-		targetEnd[i] = mul(i < 2 ? current : targetCurrent, restPosition);
-		targetStart[i] = mul(i < 2 ? previousFrame : targetPrevious, restPosition) + PreviousToCurrent;
-	}
-
-	// A root that jumped (teleport, load, animation snap) restarts the whole strand.
-	const bool grid = (Flags & HAIR_STRANDS_FLAG_GRID) != 0;
-	const bool continuation = grid && GridStep > 0;
-	const bool reset = continuation ? Guides[base].Pad1 != 0 :
-		(Flags & HAIR_STRANDS_FLAG_RESET) != 0 || !(distance(targetEnd[0], Guides[base].Position + EyeShift) <= TeleportDistance);
-
-	float3 previousPrevious1 = targetEnd[1];  // g_HairVertexPositionsPrevPrev of the second point
-	[loop] for (i = 0; i < n; ++i)
-	{
-		const HairStrands::GuidePoint old = Guides[base + i];
-		position[i] = reset ? targetEnd[i] : old.Position + EyeShift;
-		previous[i] = reset ? targetEnd[i] : old.PreviousPosition + EyeShift;
-		stepOffset[i] = reset ? (float3)0 : old.StepOffset;
-		previousStepOffset[i] = reset ? (float3)0 : old.PreviousStepOffset;
-		if (grid && !reset && i >= 2)
-			previous[i] -= HairStrandsSim::Interaction(position[i], stepOffset[i], previousStepOffset[i]);
-		if (i == 1 && !reset)
-			previousPrevious1 = old.PreviousPreviousPosition + EyeShift;
-	}
-
-	// Stair collision can translate the actor vertically in one rendered frame. Treat just
-	// that discontinuity as a change of origin, including frames with no fixed step: position
-	// histories, targets and collisions must agree, without resetting the strand's swing.
-	float3 snapMove = 0;
-	if (continuation) {
-		// The first dispatch already shifted the histories into this frame's camera.
-		snapMove.z = Guides[base].Pad0;
-		[loop] for (i = 0; i < n; ++i)
-			targetStart[i] += snapMove;
-	} else if (!reset && StepFraction > 0.0) {
-		const float frameMove = targetEnd[0].z - targetStart[0].z;
-		const float expectedMove = (position[0].z - previous[0].z) / StepFraction;
-		const float excess = frameMove - expectedMove;
-		if (excess * frameMove > 0.0 && abs(excess) * StepFraction > VspAccelThreshold) {
-			snapMove.z = sign(frameMove) * min(abs(excess), abs(frameMove));
-			[loop] for (i = 0; i < n; ++i)
-			{
-				position[i] += snapMove;
-				previous[i] += snapMove;
-				targetStart[i] += snapMove;
-			}
-			previousPrevious1 += snapMove;
-		}
-	}
-
-	const uint steps = reset ? 0 : (grid ? 1 : Steps);
-	const float h = StepTime;
-	const float decay = exp(-Damping * h * 60.0);
-	// A converted groom already hangs under gravity. Balance the component along bind up
-	// with an implicit support load. The transverse component still acts on a bowed head.
-	// Linearize recovery about the styled shape as a pendulum with its mass at mid-length.
-	const float gravityScale = lerp(0.25, 1.0, saturate((Strands[guide].Length - 4.0) / (HairStrandsSim::FullGravityLength - 4.0)));
-	const float load = Gravity * gravityScale * h * h;
-	const float support = LocalIterations > 0 ? saturate(LocalStiffness * 2.0) : 0.0;
-	// The chord shortens the lever arm on curled guides. Bound it for loops and scalp hair.
-	const float span = distance(RestPoints[base].Position, RestPoints[base + n - 1].Position);
-	const float recovery = load * support / clamp(max(0.5 * span, 0.2 * Strands[guide].Length), 4.0, 20.0);
-	// Coarse chains resist bending too much. Scale by inverse cubed sample spacing
-	// relative to the 20-point reference, capped to keep the local solve stable.
-	const float resolution = (n - 1) / 19.0;
-	const float density = resolution * resolution * resolution;
-	// Sparse long locks can hit the point budget. Their larger edge lever
-	// otherwise injects energy into tight bends even after motion stops.
-	const float spacing = saturate(1.75 * (n - 1) / max(Strands[guide].Length, 1e-5));
-	const float localStiffness = 0.5 * min(LocalStiffness, 0.95) * min(density, spacing * spacing * spacing);
-	// For denser chains the same iteration budget propagates corrections over less
-	// of the strand. Relax only the pre-field limit, up to five percent.
-	const float fieldStretch = min(1.05, 1.0 + (HairStrandsSkin::MaxStretch - 1.0) * max(density, 1.0));
-	const float lengthScale = saturate(Strands[guide].Length / HairStrandsSim::ShortStrandLength);
-	const float shelter = 0.5 * saturate((HairStrandsSim::FullGravityLength - Strands[guide].Length) / (HairStrandsSim::FullGravityLength - HairStrandsSim::ShortStrandLength));
-	const float globalCount = GlobalRange * (float)n / max(lengthScale, 1e-4);
-	const float3 wind = HairStrandsSim::GuideWind(guide);
-	const bool haveWind = any(wind != 0.0);
-	const bool collide = (Flags & HAIR_STRANDS_FLAG_COLLIDE) != 0 && ColliderCount > 0;
-	const bool collideHead = (Flags & HAIR_STRANDS_FLAG_HEAD_FIELD) != 0;
-	const bool collideBody = (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) != 0;
-	const bool collideCards = (Flags & HAIR_STRANDS_FLAG_CARD_FIELD) != 0;
-	[loop] for (i = 0; i < n; ++i)
-	{
-		bodyLimits[i] = 0;
-		if (collideBody)
-			bodyLimits[i] = HairStrandsSkin::BodyLimits(targetEnd[i]);
-	}
-
-	[loop] for (step = 0; step < steps; ++step)
-	{
-		const float f = saturate(FirstStep + (float)(step + GridStep) * StepFraction);
-
-		HairStrandsSkin::HeadFrame head = HairStrandsSim::StepHeadFrame(f);
-		head.origin += snapMove * (1.0 - f);
-		const float3 up = float3(0, 0, 1);
-		const float3 headUp = HairStrandsSkin::SafeNormalize(mul(head.fromSkin, up), up);
-		const float upright = max(headUp.z, 0.0);
-		const float3 gravity = (headUp * (support * upright) - up) * load;
-
-		// IntegrationAndGlobalShapeConstraints.
-		// Scalp hair is sheltered. Damp partly relative to the root, subtracting
-		// the translation VSP already supplies. Long exposed locks keep full drag.
-		const float3 drift = (position[0] - previous[0]) * (shelter * (1.0 - decay) * (1.0 - VspCoeff * lengthScale));
-		[loop] for (i = 0; i < n; ++i)
-		{
-			const float3 target = lerp(targetStart[i], targetEnd[i], f);
-			float3 next = target;
-			if (i >= 2) {
-				next = position[i] + decay * (position[i] - previous[i]) + gravity + (target - position[i]) * (recovery * upright);
-				next += drift;
-				if (GlobalStiffness > 0.0 && (float)i < globalCount)
-					next += GlobalStiffness * (target - next);
-			}
-			if (i == 1)
-				previousPrevious1 = previous[1];
-			previous[i] = position[i];
-			position[i] = next;
-		}
-
-		// CalculateStrandLevelData, then VelocityShockPropagation. The root's motion over the step
-		// (rotation, translation) and the share of it given to the strand stay for the body contact.
-		float4 rotation;
-		float3 translation;
-		float vsp;
-		{
-			const float3 u = HairStrandsSkin::SafeNormalize(previous[1] - previous[0], float3(0, 0, -1));
-			const float3 v = HairStrandsSkin::SafeNormalize(position[1] - position[0], u);
-			rotation = HairStrandsSim::QuatFromTwoUnitVectors(u, v);
-			translation = position[0] - HairStrandsSim::MultQuaternionAndVector(rotation, previous[0]);
-			const float accel = length(position[1] - 2.0 * previous[1] + previousPrevious1);
-			vsp = accel > VspAccelThreshold ? 1.0 : VspCoeff * lengthScale;
-			[loop] for (i = 2; i < n; ++i)
-			{
-				position[i] = lerp(position[i], HairStrandsSim::MultQuaternionAndVector(rotation, position[i]) + translation, vsp);
-				previous[i] = lerp(previous[i], HairStrandsSim::MultQuaternionAndVector(rotation, previous[i]) + translation, vsp);
-			}
-		}
-
-		// LocalShapeConstraints.
-		[loop] for (iteration = 0; iteration < LocalIterations; ++iteration)
-		{
-			float4 frame = float4(0, 0, 0, 1);
-			float3 carry = 0;
-			[loop] for (i = 1; i + 1 < n; ++i)
-			{
-				const float3 bindPos = lerp(targetStart[i], targetEnd[i], f);
-				const float3 bindPosMinusOne = lerp(targetStart[i - 1], targetEnd[i - 1], f);
-				const float3 bindPosPlusOne = lerp(targetStart[i + 1], targetEnd[i + 1], f);
-				const float3 incoming = bindPos - bindPosMinusOne;
-				const float3 outgoing = bindPosPlusOne - bindPos;
-				frame = HairStrandsSim::Transport(frame, incoming, position[i] - position[i - 1]);
-				// A sharp reversal already in the groom makes the bend plane
-				// ambiguous. Trust the animated edge there, preserving its length
-				// and leaving the transported frame intact for the following bend.
-				const float reversal = saturate(-dot(HairStrandsSkin::SafeNormalize(incoming, 0), HairStrandsSkin::SafeNormalize(outgoing, 0)));
-				const float4 identity = float4(0, 0, 0, frame.w < 0.0 ? -1.0 : 1.0);
-				const float3 desired = HairStrandsSkin::Rotate(normalize(lerp(frame, identity, reversal)), outgoing);
-				position[i + 1] += carry;
-				const float3 edge = position[i + 1] - position[i];
-				// Bound angular feedback from a nearly collapsed parent edge.
-				const float leverage = saturate(4.0 * length(incoming) / max(length(outgoing), 1e-5));
-				// Length projection can lock a reversed edge in place. Raise the
-				// correction only when it points back along the transported style
-				// by over half its rest length. Styled hairpins have zero error.
-				const float turn = -2.0 * dot(edge, desired) / max(dot(desired, desired), 1e-8) - 1.0;
-				const float fold = min(0.4, 1.6 * localStiffness * leverage) * saturate(turn);
-				const float3 del = max(localStiffness * leverage, fold) * (desired - edge);
-				if (i >= 2)
-					position[i] -= del;
-				// Translate the remaining tail together. Moving only the child
-				// shortens the next edge and can lock a second reversal in place.
-				// Only free a stuck bend. A rapidly turning edge (e.g. in a fall)
-				// must be able to swing through without dragging the whole tail.
-				const float3 oldEdge = previous[i + 1] - previous[i];
-				const float stuck = saturate(1.0 - 4.0 * length(edge - oldEdge) / max(length(outgoing), 1e-5));
-				const float3 advance = desired * (stuck * saturate(turn) * min(0.5, 2.0 * localStiffness * leverage));
-				carry += advance;
-				position[i + 1] += del + advance;
-			}
-		}
-
-		// Area and mass both scale with edge length. Project onto the normal plane of
-		// each incoming edge, walking backwards so both endpoints are still unmodified.
-		if (haveWind) {
-			[loop] for (i = n - 1; i >= 2; --i)
-			{
-				const float3 tangent = HairStrandsSkin::SafeNormalize(position[i] - position[i - 1], 0);
-				position[i] += (wind - tangent * dot(tangent, wind)) * (h * h);
-			}
-		}
-
-		// Length constraints: even pairs, then odd pairs, as TressFX's threads do them.
-		[loop] for (iteration = 0; iteration < LengthIterations; ++iteration)
-		{
-			[loop] for (i = 0; i + 1 < n; i += 2)
-			{
-				const float restLength = distance(lerp(targetStart[i], targetEnd[i], f), lerp(targetStart[i + 1], targetEnd[i + 1], f));
-				HairStrandsSim::ApplyDistanceConstraint(position[i], position[i + 1], i, restLength);
-			}
-			[loop] for (i = 1; i + 1 < n; i += 2)
-			{
-				const float restLength = distance(lerp(targetStart[i], targetEnd[i], f), lerp(targetStart[i + 1], targetEnd[i + 1], f));
-				HairStrandsSim::ApplyDistanceConstraint(position[i], position[i + 1], i, restLength);
-			}
-		}
-
-		// A sampled body or card can be thinner than a segment. Limit the entire chain
-		// before querying the field: carrying a parent's push-out into the next query
-		// can move the child to the wrong side of a shield. Leave room to slide around
-		// the surface and let the next step relax residual contact strain.
-		const bool field = collideBody || collideCards;
-		if (field) {
-			[loop] for (i = 2; i < n; ++i)
-			{
-				const float reach = fieldStretch * distance(lerp(targetStart[i - 1], targetEnd[i - 1], f), lerp(targetStart[i], targetEnd[i], f));
-				position[i] = HairStrandsSkin::LimitEdge(position[i], position[i - 1], reach, 0);
-			}
-		}
-
-		// With analytic colliders each child can use the corrected parent immediately.
-		[loop] for (i = 2; i < n; ++i)
-		{
-			const float3 target = lerp(targetStart[i], targetEnd[i], f);
-			const float restLength = distance(lerp(targetStart[i - 1], targetEnd[i - 1], f), target);
-			const float reach = HairStrandsSkin::MaxStretch * restLength;
-			const float3 predicted = field ? position[i] : HairStrandsSkin::LimitEdge(position[i], position[i - 1], reach, 0);
-			position[i] = predicted;
-			// The previous target is the old position minus the stored offset.
-			// previous[i] already includes VSP, so this is just the residual motion.
-			const float3 carried = (target - previous[i]) + stepOffset[i];
-			bool collided = false;
-			if (collide)
-				collided = HairStrandsSim::Collide(position[i], previous[i], target, position[i - 1], field ? 0.0 : restLength);
-			bool contact = false;
-			float3 contactNormal = 0;
-			float3 surfaceMove = 0;
-			float3 contactDelta = position[i] - previous[i];
-			const float contactSpeedSquared = dot(contactDelta, contactDelta);
-			if (contactSpeedSquared > ClampPositionDelta * ClampPositionDelta)
-				contactDelta *= ClampPositionDelta * ClampPositionDelta / contactSpeedSquared;
-			float3 shift = 0;  // VSP's move of the point (and its previous position) with the root this step
-			if (collideBody || collideCards)
-				shift = (HairStrandsSim::MultQuaternionAndVector(rotation, position[i]) + translation - position[i]) * vsp;
-			if (collideBody) {
-				// The field is the body at the frame's end: the point goes ahead with the surface to
-				// then, and the surface moved over the step as over the frame.
-				const float3 ahead = HairStrandsSkin::BodyAhead(position[i], f, snapMove);
-				float surfaceDistance;
-				float3 frameMove;
-				if (HairStrandsSkin::CollideBody(position[i], ahead, bodyLimits[i], surfaceDistance, contactNormal, frameMove)) {
-					surfaceMove = (frameMove - snapMove) * StepFraction;
-					contact = true;
-					// Into a thin part from the other side in one step (inside it, the field is the far
-					// side's): back where it began on the surface, on the side it came from.
-					if (surfaceDistance < 0.0) {
-						const float3 start = previous[i] - shift + surfaceMove;
-						float startDistance;
-						float3 startNormal, startMove;
-						const bool started = HairStrandsSkin::SampleBody(start + ahead, startDistance, startNormal, startMove);
-						if (started && dot(startNormal, contactNormal) < 0.0) {
-							position[i] = start + startNormal * max(bodyLimits[i].x - startDistance, 0.0);
-							contactNormal = startNormal;
-						}
-					}
-					contactDelta = HairStrandsSim::ContactMove(contactDelta, contactNormal, surfaceMove, shift, bodyLimits[i].x - surfaceDistance);
-				}
-			}
-			if (collideCards) {
-				// The field is the cards at the frame's end, as the body's: the point goes ahead with
-				// them to then. Its clearance is read only near them (the target is read again).
-				const float3 ahead = HairStrandsCards::CardsAhead(position[i], f, snapMove);
-				float cardDistance;
-				float3 cardNormal, cardMove;
-				if (HairStrandsCards::SampleCards(position[i] + ahead, cardDistance, cardNormal, cardMove)) {
-					const float clearance = HairStrandsCards::CardClearance(targetEnd[i]);
-					const float3 cardStepMove = (cardMove - snapMove) * StepFraction;
-					const float3 start = previous[i] - shift + cardStepMove;
-					float startDistance;
-					float3 startNormal, startMove;
-					const bool started = HairStrandsCards::SampleCards(start + ahead, startDistance, startNormal, startMove);
-					if (started && HairStrandsCards::CrossedCard(start + ahead, startDistance, startNormal, position[i] + ahead, cardNormal)) {
-						// Through a card in one step: back where it began, on the side it came from.
-						position[i] = start + startNormal * max(clearance - startDistance, 0.0);
-						cardNormal = startNormal;
-						cardDistance = 0.0;
-					} else if (cardDistance < clearance) {
-						position[i] += cardNormal * (clearance - cardDistance);
-					}
-					if (cardDistance < clearance) {
-						contact = true;
-						contactDelta = HairStrandsSim::ContactMove(contactDelta, cardNormal, cardStepMove, shift, clearance - cardDistance);
-					}
-				}
-			}
-			float3 positionDelta = position[i] - previous[i];
-			const float speedSquared = dot(positionDelta, positionDelta);
-			if (speedSquared > ClampPositionDelta * ClampPositionDelta) {
-				positionDelta *= ClampPositionDelta * ClampPositionDelta / speedSquared;
-				previous[i] = position[i] - positionDelta;
-			}
-			if (collided) {
-				previous[i] = position[i];
-			} else if (contact) {
-				// Each contact already resolved the step's move, without any positional push-out.
-				previous[i] = position[i] - contactDelta;
-			}
-			if (collideHead) {
-				const float3 pushed = HairStrandsSkin::CollideHead(position[i], HairStrandsSkin::HeadDepth(target, head), head);
-				if (any(pushed != position[i])) {
-					position[i] = pushed;
-					previous[i] = pushed - carried;
-				}
-			}
-			if (!field) {
-				// Keep the contact velocity: positional strain relief must not kick the next step.
-				const float3 resolved = HairStrandsSkin::LimitEdge(position[i], position[i - 1], reach, position[i] - predicted);
-				previous[i] += resolved - position[i];
-				position[i] = resolved;
-			}
-		}
-
-		[loop] for (i = 0; i < n; ++i)
-		{
-			previousStepOffset[i] = stepOffset[i];
-			stepOffset[i] = position[i] - lerp(targetStart[i], targetEnd[i], f);
-		}
-	}
-
-	[loop] for (i = 0; i < n; ++i)
-	{
-		if (any(!isfinite(position[i])) || any(!isfinite(previous[i])) || any(!isfinite(stepOffset[i])) || any(!isfinite(previousStepOffset[i]))) {
-			position[i] = targetEnd[i];
-			previous[i] = targetEnd[i];
-			stepOffset[i] = 0;
-			previousStepOffset[i] = 0;
-		}
-	}
-	if (any(!isfinite(previousPrevious1)))
-		previousPrevious1 = targetEnd[1];
-
-	// Drawn: the offsets interpolated from the step before the last to the last, at the time this
-	// frame is past the last step, and added to this frame's targets.
-	float4 drawnFrame = float4(0, 0, 0, 1);
-	[loop] for (i = 0; i < n; ++i)
-	{
-		const uint a = i > 0 ? i - 1 : 0;
-		const uint b = min(i + 1, n - 1);
-		const float3 offsetA = lerp(previousStepOffset[a], stepOffset[a], DisplayAlpha);
-		const float3 offsetB = lerp(previousStepOffset[b], stepOffset[b], DisplayAlpha);
-		const float3 restTangent = targetEnd[b] - targetEnd[a];
-		drawnFrame = HairStrandsSim::Transport(drawnFrame, restTangent, restTangent + (offsetB - offsetA));
-
-		// One whole-element write per point: fxc cannot map partial UAV writes under a branch (X4532).
-		HairStrands::GuidePoint result;
-		result.Rotation = drawnFrame;
-		result.Position = position[i];
-		result.PreviousPosition = previous[i];
-		result.PreviousPreviousPosition = i == 1 ? previousPrevious1 : previous[i];
-		result.StepOffset = stepOffset[i];
-		result.PreviousStepOffset = previousStepOffset[i];
-		result.Offset = lerp(previousStepOffset[i], stepOffset[i], DisplayAlpha);
-		result.PreviousOffset = reset ? result.Offset : (continuation ? Guides[base + i].PreviousOffset : Guides[base + i].Offset);
-		result.Pad0 = snapMove.z;
-		result.Pad1 = reset ? 1.0 : 0.0;
-		result.Pad2 = 0;
-		result.Pad3 = 0;
-		result.Pad4 = 0;
-		result.Pad5 = 0;
-		result.Pad6 = 0;
-		Guides[base + i] = result;
-	}
+	if (dispatchID.x < GuideCount)
+		HairStrandsSim::Simulate(dispatchID.x);
 }

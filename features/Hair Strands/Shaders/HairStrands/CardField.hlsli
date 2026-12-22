@@ -102,13 +102,13 @@ namespace HairStrandsCards
 		return any(o_normal != 0);
 	}
 
-	// How far the cards near camera-relative point a_p, as they are a_f of the way through the frame,
-	// move by the frame's end, less a snap already carried; nothing where the field has no value.
-	float3 CardsAhead(float3 a_p, float a_f, float3 a_snapMove = (float3)0)
+	// How far the cards near camera-relative point a_p move over the frame; a_far where the field has
+	// no value.
+	float3 CardsMove(float3 a_p, float3 a_far)
 	{
 		float distance;
 		float3 normal, move;
-		return SampleCards(a_p, distance, normal, move) ? (move - a_snapMove) * (1.0 - a_f) : (float3)0;
+		return SampleCards(a_p, distance, normal, move) ? move : a_far;
 	}
 
 	// How far off the cards a point whose target is a_target is kept: as far as its target lies (a
@@ -125,7 +125,7 @@ namespace HairStrandsCards
 
 	// Keeps camera-relative point io_p a_clearance off the cards: a point closer is put back along
 	// the direction away from them. The field is this frame's; a_ahead is the cards' move from the
-	// point's time to the frame's end (CardsAhead). Returns true on contact, with the distance read
+	// point's time to the frame's end (from CardsMove). Returns true on contact, with the distance read
 	// there, the direction and the cards' move over the frame.
 	bool CollideCards(inout float3 io_p, float3 a_ahead, float a_clearance, out float o_distance, out float3 o_normal, out float3 o_move)
 	{

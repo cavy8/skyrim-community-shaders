@@ -234,11 +234,11 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 		}
 
 		const bool flyaway = frac(info.Random * 13.37) < Flyaways;
-		const float frizz = Frizz * t * t + (flyaway ? 0.4 * t : 0.0);
+		const float frizz = Frizz * t * t + (flyaway ? 0.25 * t : 0.0);
 		const float3 noise = HairStrandsVS::Noise3(s * 1.5, info.Random * 97.0);
 		offset += frizz * float3(noise.xy, 0.5 * noise.z);
 		if (flyaway)
-			offset.x += 0.6 * t * t;
+			offset.x += 0.35 * t * t;
 	}
 	position += normal * offset.x + binormal * offset.y + tangent * offset.z;
 	previousPosition += prevN * offset.x + prevB * offset.y + prevT * offset.z;

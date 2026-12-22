@@ -3,35 +3,37 @@
 
 #include "HairStrands/Skinning.hlsli"
 
-// One temporary grid per dispatch, reused across actors. Scatter and gather with
-// the same tetrahedral weights. Signed fixed point keeps accumulation order independent
-// on SM5. Up to 4096 x 32 samples, each component at most 8192, fits in int32.
+// Hair styled side by side moves as one lock. The grid holds what the guides styled in each part of
+// the hair are doing: how far they are from their places on the head, and how fast that changes.
+// It lies over the styled shape (bind pose, round the skull), not over where the hair is now: hair
+// that swings past other hair does not stick to it, and the grid never slides through the hair.
+//
+// One temporary grid per step, reused across actors. Scatter and gather with the same tetrahedral
+// weights. Signed fixed point keeps accumulation order independent on SM5. Up to 4096 x 32
+// samples, each component at most 8192, fit in int32.
+// CardsToStrands::StrandSimulator::Frame (Motion.cpp) gathers the same way.
 namespace HairStrandsGrid
 {
 	static const uint3 Size = uint3(32, 32, 48);
 	static const uint Corners = 4;
-	static const float CellSize = 1.5;
+	static const float CellSize = 1.5;  // units
 	static const float Scale = 4096.0;
+	static const float OffsetScale = Scale / 64.0;   // of an offset in units, up to MaxOffset
+	static const float VelocityScale = Scale / 4.0;  // of a step's change of it, up to MaxVelocity
+	static const float MaxOffset = 128.0;
+	static const float MaxVelocity = 8.0;
 
 	struct Cell
 	{
 		int Mass;
-		int3 Centre;    // position relative to the cell centre, in cells
 		int3 Offset;    // displacement from the animated target
 		int3 Velocity;  // change in offset over the last fixed step
 	};
 
-	float3 Coordinates(float3 position)
+	// The grid coordinates of a point styled at a_rest (bind pose, skin space).
+	float3 Coordinates(float3 a_rest)
 	{
-		// Sample at the time of the stored guides. A frame can start part way
-		// through a step or contain several, so anchoring at the last render
-		// pose makes the grid slide through the hair even at constant speed.
-		const float4 centre = float4(HeadFieldCentre, 1.0);
-		const float3 start = mul(HairStrandsSkin::LoadBone(HeadBone, BoneCount * 3), centre) + PreviousToCurrent;
-		const float3 end = mul(HairStrandsSkin::LoadBone(HeadBone, 0), centre);
-		const float f = FirstStep + (float(GridStep) - 1.0) * StepFraction;
-		const float3 origin = lerp(start, end, f);
-		return (position - origin) / CellSize + float3(15.5, 15.5, 35.5);
+		return (a_rest - HeadFieldCentre) / CellSize + float3(15.5, 15.5, 35.5);
 	}
 
 	bool Inside(float3 p)
@@ -39,7 +41,7 @@ namespace HairStrandsGrid
 		return all(p >= 0.0) && all(p < float3(Size) - 1.0);
 	}
 
-	uint Address(float3 p, uint corner, out float3 delta, out float weight)
+	uint Address(float3 p, uint corner, out float weight)
 	{
 		// Split each cube into six tetrahedra along its main diagonal. Walk
 		// from 000 to 111 in descending fractional coordinate order. Ties
@@ -54,7 +56,6 @@ namespace HairStrandsGrid
 		const uint mask = corner == 0 ? 0u : (corner == 1 ? first : (corner == 2 ? 7u ^ last : 7u));
 		weight = corner == 0 ? 1.0 - hi : (corner == 1 ? hi - mid : (corner == 2 ? mid - lo : lo));
 		const uint3 cell = uint3(p) + ((mask.xxx >> uint3(0, 1, 2)) & 1u);
-		delta = p - float3(cell);
 		return (cell.z * Size.y + cell.y) * Size.x + cell.x;
 	}
 }

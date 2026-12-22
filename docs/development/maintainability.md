@@ -26,7 +26,7 @@ that is recorded. Read this before changing a feature that also exists upstream.
     still have started in Open Shaders, Jiayev's fork, or mainline. Pinning a baseline says
     nothing about who wrote the code.
 -   **Personal-original work is small and recorded.** Hair Strands is Personal's implementation
-    around a TressFX simulation port, so `feature-provenance.yaml` records both sources and marks
+    with a body distance field after TressFX's, so `feature-provenance.yaml` records both sources and marks
     it `personal_original: false`; the Post Processing and Upscaling fixes are marked
     `personal_original: true`. Work that Bottle has merged is recorded there as
     `personal_original: false` with `source: bottle`, keeping the original commits as evidence.

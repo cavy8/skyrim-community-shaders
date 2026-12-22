@@ -14,7 +14,7 @@ namespace HairStrands
 		float V;
 		uint Bones01;  // skin-instance bone indices, 16 bits each
 		uint Bones23;
-		uint Weights;  // four unorm8 weights
+		uint Weights;  // three unorm8 weights (the fourth bone has the rest), then the unorm8 hold
 		uint Binding;  // own arc fraction (unorm16) | fractional guide index (5.11) << 16
 	};
 
@@ -37,11 +37,13 @@ namespace HairStrands
 	{
 		float Length;
 		float Random;
-		uint Guide;  // the simulated strand this one follows (itself for a guide)
+		uint Guide;  // the simulated strand this one follows most (itself for a guide)
 		float ClumpRandom;
-		float Width;      // relative: scales RootWidth and TipWidth (1 for converted hair)
-		uint Curl;        // how curly the cards are painted along it: four unorm8 from root to tip
-		float CurlShift;  // added to the distance from the root its waves and curls are drawn from
+		float Width;       // relative: scales RootWidth and TipWidth (1 for converted hair)
+		uint Curl;         // how curly the cards are painted along it: four unorm8 from root to tip
+		float CurlShift;   // added to the distance from the root its waves and curls are drawn from
+		uint NearGuides;   // two more guides it follows, 16 bits each,
+		uint NearWeights;  // and how much (unorm16 each); the first guide has the rest
 	};
 
 	struct SkinnedPoint
@@ -59,21 +61,19 @@ namespace HairStrands
 	// for any camera.
 	struct GuidePoint
 	{
-		float4 Rotation;  // transported frame from the target to the drawn curve
-		float3 Position;  // TressFX's g_HairVertexPositions: at the last step
-		float Pad0;
-		float3 PreviousPosition;  // g_HairVertexPositionsPrev: at the step before (Verlet history)
-		float Pad1;
-		float3 PreviousPreviousPosition;  // g_HairVertexPositionsPrevPrev (read for the second point)
-		float Pad2;
+		float4 Rotation;    // transported frame from the target to the drawn curve
+		float3 Position;    // at the last step
+		float Hold;         // the rest point's: 0 swings freely, 1 stays where it is styled
+		float3 Velocity;    // units/s
+		float Restarted;    // 1 if the strand restarted at its targets this frame
 		float3 StepOffset;  // Position - target at the last step
-		float Pad3;
+		float Pad0;
 		float3 PreviousStepOffset;  // the same at the step before
-		float Pad4;
+		float Pad1;
 		float3 Offset;  // drawn this frame: the step offsets interpolated to the frame
-		float Pad5;
+		float Pad2;
 		float3 PreviousOffset;  // drawn last frame (motion vectors)
-		float Pad6;
+		float Pad3;
 	};
 }
 

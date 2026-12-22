@@ -3,20 +3,19 @@
 // from root to tip so every child sees its corrected parent. Plain skinning remains parallel
 // across points. Only strands kept by the LOD are dispatched.
 //
-// A strand point follows its guide at the same distance from the root, as TressFX's follow hairs
-// do (UpdateFollowHairVertices): it sits off the guide's drawn position by its own rest offset
-// from the guide, turned with the skinning. That is the point's own target moved by the guide's
-// drawn offset from the guide's target. TressFX's tip separation widens the rest offset towards
-// the tip. Reuse last frame's skinned result for motion, reconstructing only points without
-// history from the previous palette and guide offsets. The guide's rotation turns only the normal: turning the
-// offset from the guide with it would make the offset a lever, and a strand beside a short
-// guide, or longer than it, would swing and stretch by the offset times every bend of the guide.
+// A strand point is its own target (the styled shape, skinned) moved by the drawn offsets of up to
+// three guides from their targets, each at the same distance from the root, less where it is held
+// to the head or to kept hair more firmly than they are. Following several, neighbouring strands
+// part smoothly where one guide's hair meets the next's. Reuse last frame's skinned result for
+// motion, reconstructing only points without history from the previous palette and guide offsets.
+// The guide's rotation turns only the normal: turning the offset from the guide with it would make
+// the offset a lever, and a strand beside a short guide, or longer than it, would swing and stretch
+// by the offset times every bend of the guide.
 //
 // Only guides collide in the simulation. A strand nearer the scalp than its guide can be
 // carried into the head by the guide's offset, so each strand point is also kept out of the
-// head field (never deeper than its own target lies), as TressFX's signed distance field
-// collision treats every point of every strand, and off the body's distance field as far as its
-// own target lies (but for the two points at the root, pinned in the simulation too), and off
+// head field (never deeper than its own target lies), and off the body's distance field as far as
+// its own target lies (but for the two points at the root, pinned in the simulation too), and off
 // the cards the hair keeps in the same way. A strand point found on the other side of a card from
 // its target, near it, is put back on its target's side: it has no history to tell how it got
 // there, and a strand styled over a bun belongs over it.
@@ -53,6 +52,12 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 	if (base >= PointCount)
 		return;
 
+	const HairStrands::StrandInfo strand = Strands[simulate ? dispatchID.x : 0];
+	const uint guides[3] = { strand.Guide, strand.NearGuides & 0xFFFF, strand.NearGuides >> 16 };
+	const float2 nearWeights = float2(strand.NearWeights & 0xFFFF, strand.NearWeights >> 16) / 65535.0;
+	const float3 weights = float3(1.0 - nearWeights.x - nearWeights.y, nearWeights);
+	const float guideLengths[3] = { 1.0, max(Strands[guides[1]].Length, 1e-4), max(Strands[guides[2]].Length, 1e-4) };
+
 	float3 parent = 0, parentPrevious = 0, parentTarget = 0, parentPreviousTarget = 0;
 	[loop] for (uint i = 0; i < count; ++i)
 	{
@@ -80,33 +85,32 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			previousTarget = lerp(result.PreviousPosition, mul(targetPrevious, position), SimWeight);
 			const float3 normal = HairStrandsSkin::SafeNormalize(mul((float3x3)targetCurrent, rest.Normal), result.Normal);
 
-			const uint guide = Strands[dispatchID.x].Guide;
-			const float along = float(rest.Binding >> 16) / 2048.0;
-			const uint j = min((uint)along, PointsPerStrand - 2);
-			const float w = along - j;
-			const HairStrands::GuidePoint a = Guides[guide * PointsPerStrand + j];
-			const HairStrands::GuidePoint b = Guides[guide * PointsPerStrand + j + 1];
-
-			float3 followed = target + lerp(a.Offset, b.Offset, w);
-			float3 followedPrevious = previousTarget + lerp(a.PreviousOffset, b.PreviousOffset, w);
-			if (TipSeparation > 0.0) {
-				// TressFX's factor, TipSeparation x vertex / vertex count, on the rest offset from the
-				// guide's target at the same distance from the root.
-				float3x4 guideCurrent, guidePrevious, guideTargetCurrent, guideTargetPrevious;
-				const HairStrands::RestPoint restA = RestPoints[guide * PointsPerStrand + j];
-				const HairStrands::RestPoint restB = RestPoints[guide * PointsPerStrand + j + 1];
-				HairStrandsSkin::Skin(restA, guideCurrent, guidePrevious);
-				HairStrandsSkin::TargetSkin(restA, guideCurrent, guidePrevious, guideTargetCurrent, guideTargetPrevious);
-				float3 guideTarget = mul(guideTargetCurrent, float4(restA.Position, 1.0));
-				float3 guidePreviousTarget = mul(guideTargetPrevious, float4(restA.Position, 1.0));
-				HairStrandsSkin::Skin(restB, guideCurrent, guidePrevious);
-				HairStrandsSkin::TargetSkin(restB, guideCurrent, guidePrevious, guideTargetCurrent, guideTargetPrevious);
-				guideTarget = lerp(guideTarget, mul(guideTargetCurrent, float4(restB.Position, 1.0)), w);
-				guidePreviousTarget = lerp(guidePreviousTarget, mul(guideTargetPrevious, float4(restB.Position, 1.0)), w);
-				const float separation = TipSeparation * (float(rest.Binding & 0xffff) / 65535.0) * (PointsPerStrand - 1) / PointsPerStrand;
-				followed += separation * (target - guideTarget);
-				followedPrevious += separation * (previousTarget - guidePreviousTarget);
+			const float own = float(rest.Binding & 0xffff) / 65535.0 * strand.Length;
+			float3 moved = 0, movedPrevious = 0;
+			float loose = 0;
+			float4 rotation = 0;
+			[loop] for (uint k = 0; k < 3; ++k)
+			{
+				if (weights[k] <= 0.0)
+					continue;
+				// The first guide's place was found point by point; the others', by their length alone.
+				const float along = k == 0 ? float(rest.Binding >> 16) / 2048.0 : min(own / guideLengths[k], 1.0) * (PointsPerStrand - 1);
+				const uint j = min((uint)along, PointsPerStrand - 2);
+				const float w = along - j;
+				const HairStrands::GuidePoint a = Guides[guides[k] * PointsPerStrand + j];
+				const HairStrands::GuidePoint b = Guides[guides[k] * PointsPerStrand + j + 1];
+				moved += lerp(a.Offset, b.Offset, w) * weights[k];
+				movedPrevious += lerp(a.PreviousOffset, b.PreviousOffset, w) * weights[k];
+				loose += (1.0 - lerp(a.Hold, b.Hold, w)) * weights[k];
+				const float4 turn = normalize(lerp(a.Rotation, dot(a.Rotation, b.Rotation) < 0.0 ? -b.Rotation : b.Rotation, w));
+				rotation += (dot(turn, rotation) < 0.0 ? -turn : turn) * weights[k];
 			}
+			rotation = dot(rotation, rotation) > 1e-6 ? normalize(rotation) : float4(0, 0, 0, 1);
+
+			// Held more firmly than its guides, it moves that much less.
+			const float share = dispatchID.x < GuideCount ? 1.0 : saturate((1.0 - HairStrandsSkin::Hold(rest)) / max(loose, 0.02));
+			float3 followed = target + moved * share;
+			float3 followedPrevious = previousTarget + movedPrevious * share;
 			// Fade before contact, and use the same constraint for both motion-vector endpoints.
 			const float reach = HairStrandsSkin::MaxStretch * distance(target, parentTarget);
 			const float previousReach = HairStrandsSkin::MaxStretch * distance(previousTarget, parentPreviousTarget);
@@ -115,7 +119,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			followedPrevious = lerp(previousTarget, followedPrevious, SimWeight);
 			// Guides have already been projected. Do not drag them across a thin field
 			// a second time when drawing. Followers need their own length constraint.
-			if (dispatchID.x != guide) {
+			if (dispatchID.x >= GuideCount) {
 				followed = FollowEdge(followed, parent, target, parentTarget, reach);
 				if (!history)
 					followedPrevious = FollowEdge(followedPrevious, parentPrevious, previousTarget, parentPreviousTarget, previousReach);
@@ -138,7 +142,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				HairStrandsSkin::CollideBody(followed, (float3)0, limits, surfaceDistance, normal, move);
 				if (!history) {
 					float3 previousHere = followedPrevious + PreviousToCurrent;
-					HairStrandsSkin::CollideBody(previousHere, HairStrandsSkin::BodyAhead(previousHere, 0.0), limits, surfaceDistance, normal, move);
+					HairStrandsSkin::CollideBody(previousHere, HairStrandsSkin::BodyMove(previousHere, 0.0), limits, surfaceDistance, normal, move);
 					followedPrevious = previousHere - PreviousToCurrent;
 				}
 			}
@@ -159,11 +163,10 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				// Last frame's position against last frame's cards: this frame's, taken back by their move.
 				if (!history) {
 					float3 previousHere = followedPrevious + PreviousToCurrent;
-					HairStrandsCards::CollideCards(previousHere, HairStrandsCards::CardsAhead(previousHere, 0.0), clearance, cardDistance, cardNormal, cardMove);
+					HairStrandsCards::CollideCards(previousHere, HairStrandsCards::CardsMove(previousHere, 0), clearance, cardDistance, cardNormal, cardMove);
 					followedPrevious = previousHere - PreviousToCurrent;
 				}
 			}
-			const float4 rotation = normalize(lerp(a.Rotation, dot(a.Rotation, b.Rotation) < 0.0 ? -b.Rotation : b.Rotation, w));
 
 			result.Position = field ? followed : HairStrandsSkin::LimitEdge(followed, parent, reach, followed - predicted);
 			result.PreviousPosition = field ? followedPrevious : HairStrandsSkin::LimitEdge(followedPrevious, parentPrevious, previousReach, followedPrevious - predictedPrevious);

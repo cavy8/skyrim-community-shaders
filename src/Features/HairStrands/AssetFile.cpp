@@ -246,8 +246,17 @@ namespace Strands
 				io_bones01 = bones[0] | (bones[1] << 16);
 				io_bones23 = bones[2] | (bones[3] << 16);
 			};
-			for (auto& point : points)
+			const auto headCentre = Vec(head.at("centre"));
+			const float headRadius = head.at("radius").get<float>();
+			for (auto& point : points) {
 				remap(point.bones01, point.bones23, point.weights);
+				// The file has four bone weights and no hold: hair lying on the head keeps its place there.
+				const CardsToStrands::Vec3 out = CardsToStrands::Vec3(point.position.x, point.position.y, point.position.z) - headCentre;
+				std::array<float, 4> weights{};
+				for (int k = 0; k < 4; ++k)
+					weights[k] = static_cast<float>((point.weights >> (8 * k)) & 0xFF) / 255.0f;
+				point.weights = PackSkin(weights, CardsToStrands::LyingHold(out.Normalized().z, out.Length() - headRadius));
+			}
 			for (auto& vertex : cardVertices)
 				remap(vertex.bones01, vertex.bones23, vertex.weights);
 			if (!bonesOk)
@@ -271,9 +280,8 @@ namespace Strands
 			}
 			o_asset.guideCount = guideCount;
 			o_asset.headBone = fileHead >= 0 ? headBone : -1;
-			const auto centre = Vec(head.at("centre"));
-			o_asset.headCentre = { centre.x, centre.y, centre.z };
-			o_asset.headRadius = head.at("radius").get<float>();
+			o_asset.headCentre = { headCentre.x, headCentre.y, headCentre.z };
+			o_asset.headRadius = headRadius;
 			o_asset.averageLength = part->value("averageLength", 0.0f);
 			o_asset.seedingUsed = part->value("seeding", std::string{}) == "area" ? SeedMode::Area : SeedMode::Roots;
 			for (const auto& shape : a_shapes)

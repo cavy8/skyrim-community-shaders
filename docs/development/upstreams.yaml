@@ -35,6 +35,6 @@ upstreams:
     role: feature-source
   tressfx:
     repository: GPUOpen-Effects/TressFX
-    remote: tressfx                # not added; Hair Strands' simulation ports TressFX 4.1 at ba0bdac
+    remote: tressfx                # not added; Hair Strands' body distance field follows TressFX 4.1's at ba0bdac
     branch: master
     role: feature-source

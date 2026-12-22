@@ -127,6 +127,15 @@ namespace Strands
 		return hash;
 	}
 
+	bool IsProtectedShapeName(std::string_view a_name)
+	{
+		const std::string name = ToLower(a_name);
+		return name.starts_with("virtual") ||
+		       std::ranges::any_of(std::array{ "collision", "collider", "proxy", "hairpin", "hairband", "hairtie", "barrette", "bead", "jewel",
+									   "ornament", "earring", "tiara", "dread", "locs", "cornrow", "braid", "plait" },
+				   [&](const char* a_token) { return name.find(a_token) != std::string::npos; });
+	}
+
 	void Sanitize(StrandStyle& a_style)
 	{
 		a_style.preset = static_cast<HairPreset>(std::min(static_cast<uint32_t>(a_style.preset), static_cast<uint32_t>(HairPreset::Count) - 1));
@@ -162,22 +171,20 @@ namespace Strands
 		a_style.frizz = std::clamp(a_style.frizz, 0.0f, 1.0f);
 		a_style.flyaways = std::clamp(a_style.flyaways, 0.0f, 0.5f);
 
-		a_style.vspCoeff = std::clamp(a_style.vspCoeff, 0.0f, 1.0f);
-		a_style.vspAccelThreshold = std::clamp(a_style.vspAccelThreshold, 0.0f, StyleLimits::kMaxVspAccelThreshold);
-		a_style.localConstraintStiffness = std::clamp(a_style.localConstraintStiffness, 0.0f, 1.0f);
-		a_style.localConstraintsIterations = std::clamp(a_style.localConstraintsIterations, 0u, StyleLimits::kMaxLocalIterations);
-		a_style.globalConstraintStiffness = std::clamp(a_style.globalConstraintStiffness, 0.0f, 1.0f);
-		a_style.globalConstraintsRange = std::clamp(a_style.globalConstraintsRange, 0.0f, 1.0f);
-		a_style.lengthConstraintsIterations = std::clamp(a_style.lengthConstraintsIterations, 1u, StyleLimits::kMaxLengthIterations);
-		a_style.damping = std::clamp(a_style.damping, 0.0f, 1.0f);
-		a_style.gravityMagnitude = std::clamp(a_style.gravityMagnitude, 0.0f, StyleLimits::kMaxGravityMagnitude);
-		a_style.tipSeparation = std::clamp(a_style.tipSeparation, 0.0f, StyleLimits::kMaxTipSeparation);
-		a_style.clampPositionDelta = std::clamp(a_style.clampPositionDelta, StyleLimits::kMinClampPositionDelta, StyleLimits::kMaxClampPositionDelta);
+		a_style.gravity = std::clamp(a_style.gravity, 0.0f, StyleLimits::kMaxGravity);
+		a_style.stiffness = std::clamp(a_style.stiffness, 0.0f, StyleLimits::kMaxStiffness);
+		a_style.hold = std::clamp(a_style.hold, 0.0f, StyleLimits::kMaxHold);
+		a_style.damping = std::clamp(a_style.damping, 0.0f, StyleLimits::kMaxDamping);
+		a_style.airDrag = std::clamp(a_style.airDrag, 0.0f, StyleLimits::kMaxAirDrag);
+		a_style.cohesion = std::clamp(a_style.cohesion, 0.0f, 1.0f);
+		a_style.friction = std::clamp(a_style.friction, 0.0f, StyleLimits::kMaxFriction);
+		a_style.inertia = std::clamp(a_style.inertia, 0.0f, 1.0f);
 		a_style.windResponse = std::clamp(a_style.windResponse, 0.0f, StyleLimits::kMaxWindResponse);
 
-		a_style.chainStiffness = std::clamp(a_style.chainStiffness, 0.0f, 1.0f);
-		a_style.chainDamping = std::clamp(a_style.chainDamping, 0.0f, 1.0f);
-		a_style.chainGravity = std::clamp(a_style.chainGravity, 0.0f, StyleLimits::kMaxChainGravity);
+		a_style.braidGravity = std::clamp(a_style.braidGravity, 0.0f, StyleLimits::kMaxGravity);
+		a_style.braidStiffness = std::clamp(a_style.braidStiffness, 0.0f, StyleLimits::kMaxStiffness);
+		a_style.braidDamping = std::clamp(a_style.braidDamping, 0.0f, StyleLimits::kMaxDamping);
+		a_style.braidInertia = std::clamp(a_style.braidInertia, 0.0f, 1.0f);
 
 		// Malformed or absurd rectangles would only waste time; keep bounded, ordered lists.
 		for (auto* rects : { &a_style.excludeUV, &a_style.chainUV }) {
@@ -203,10 +210,9 @@ namespace Strands
 			style.clumpStrength = 0.35f;
 			style.volume = 0.25f;
 			style.frizz = 0.04f;
-			style.flyaways = 0.03f;
-			// Waves keep their shape a little more firmly than straight hair.
-			style.localConstraintStiffness = 0.512f;
-			style.damping = 0.118f;
+			style.flyaways = 0.015f;
+			style.stiffness = 5.5f;
+			style.damping = 3.3f;
 			break;
 		case HairPreset::Curly:
 			style.density = 14.0f;
@@ -218,15 +224,12 @@ namespace Strands
 			style.clumpSize = 0.8f;
 			style.volume = 0.4f;
 			style.frizz = 0.08f;
-			style.flyaways = 0.04f;
+			style.flyaways = 0.02f;
 			// Curls are springy: they keep their shape and bounce rather than swing.
-			style.vspCoeff = 0.5f;
-			style.localConstraintStiffness = 0.523f;
-			style.localConstraintsIterations = 4;
-			style.globalConstraintStiffness = 0.45f;
-			style.globalConstraintsRange = 0.5f;
-			style.damping = 0.126f;
-			style.gravityMagnitude = 250.0f;
+			style.stiffness = 6.5f;
+			style.damping = 4.0f;
+			style.cohesion = 0.6f;
+			style.inertia = 0.6f;
 			break;
 		case HairPreset::Coily:
 			// Afro-textured hair: tight coils that start at the root, almost no clumping
@@ -242,17 +245,16 @@ namespace Strands
 			style.volume = 0.8f;
 			style.layerJitter = 0.3f;
 			style.frizz = 0.3f;
-			style.flyaways = 0.08f;
+			style.flyaways = 0.04f;
 			style.rootWidth = 0.07f;
 			style.tipWidth = 0.03f;
 			// A coily cloud holds its shape and barely sways.
-			style.vspCoeff = 0.6f;
-			style.localConstraintStiffness = 0.523f;
-			style.localConstraintsIterations = 4;
-			style.globalConstraintStiffness = 0.6f;
-			style.globalConstraintsRange = 0.8f;
-			style.damping = 0.236f;
-			style.gravityMagnitude = 166.667f;
+			style.stiffness = 10.0f;
+			style.hold = 4.0f;
+			style.damping = 8.0f;
+			style.airDrag = 0.5f;
+			style.cohesion = 0.8f;
+			style.inertia = 0.35f;
 			style.windResponse = 0.4f;
 			break;
 		case HairPreset::Locs:
@@ -263,15 +265,15 @@ namespace Strands
 			style.clumpTwist = 0.35f;
 			style.volume = 0.1f;
 			style.frizz = 0.12f;
-			style.flyaways = 0.05f;
+			style.flyaways = 0.025f;
 			style.rootWidth = 0.07f;
 			style.tipWidth = 0.05f;
-			// Heavy ropes: they hang lower and swing wide.
-			style.vspCoeff = 0.3f;
-			style.localConstraintStiffness = 0.468f;
-			style.globalConstraintsRange = 0.4f;
-			style.gravityMagnitude = 291.667f;
-			style.windResponse = 0.6f;
+			// Heavy ropes: each swings on its own, and the wind hardly lifts them.
+			style.stiffness = 8.0f;
+			style.damping = 2.5f;
+			style.airDrag = 0.35f;
+			style.cohesion = 0.2f;
+			style.windResponse = 0.7f;
 			break;
 		case HairPreset::Auto:
 		case HairPreset::Straight:
@@ -293,13 +295,10 @@ namespace Strands
 			io_style.waveAmplitude = std::min(a_amplitude, StyleLimits::kMaxWaveAmplitude);
 			io_style.waveLength = length;
 		}
-		io_style.vspCoeff = like.vspCoeff;
-		io_style.localConstraintStiffness = like.localConstraintStiffness;
-		io_style.localConstraintsIterations = like.localConstraintsIterations;
-		io_style.globalConstraintStiffness = like.globalConstraintStiffness;
-		io_style.globalConstraintsRange = like.globalConstraintsRange;
+		io_style.stiffness = like.stiffness;
 		io_style.damping = like.damping;
-		io_style.gravityMagnitude = like.gravityMagnitude;
+		io_style.cohesion = like.cohesion;
+		io_style.inertia = like.inertia;
 	}
 
 	HairPreset GuessPreset(std::string_view a_headPart, std::string_view a_model, std::string_view a_shape)
@@ -359,23 +358,25 @@ namespace Strands
 		o_json["frizz"] = a_style.frizz;
 		o_json["flyaways"] = a_style.flyaways;
 		o_json["simulate"] = a_style.simulate;
-		o_json["vspCoeff"] = a_style.vspCoeff;
-		o_json["vspAccelThreshold"] = a_style.vspAccelThreshold;
-		o_json["localConstraintStiffness"] = a_style.localConstraintStiffness;
-		o_json["localConstraintsIterations"] = a_style.localConstraintsIterations;
-		o_json["globalConstraintStiffness"] = a_style.globalConstraintStiffness;
-		o_json["globalConstraintsRange"] = a_style.globalConstraintsRange;
-		o_json["lengthConstraintsIterations"] = a_style.lengthConstraintsIterations;
-		// Not "damping": the solver before TressFX's saved its own damping (of velocity relative to the
-		// head, 0.4 by default) under that name, which would load here as heavy air drag.
-		o_json["dampingCoeff"] = a_style.damping;
-		o_json["gravityMagnitude"] = a_style.gravityMagnitude;
-		o_json["tipSeparation"] = a_style.tipSeparation;
-		o_json["clampPositionDelta"] = a_style.clampPositionDelta;
-		o_json["windResponse"] = a_style.windResponse;
-		o_json["chainStiffness"] = a_style.chainStiffness;
-		o_json["chainDamping"] = a_style.chainDamping;
-		o_json["chainGravity"] = a_style.chainGravity;
+		// In objects of their own: earlier versions' motion settings were other quantities, some under
+		// the same names, and are ignored.
+		o_json["motion"] = {
+			{ "gravity", a_style.gravity },
+			{ "stiffness", a_style.stiffness },
+			{ "hold", a_style.hold },
+			{ "damping", a_style.damping },
+			{ "airDrag", a_style.airDrag },
+			{ "cohesion", a_style.cohesion },
+			{ "friction", a_style.friction },
+			{ "inertia", a_style.inertia },
+			{ "windResponse", a_style.windResponse }
+		};
+		o_json["braidMotion"] = {
+			{ "gravity", a_style.braidGravity },
+			{ "stiffness", a_style.braidStiffness },
+			{ "damping", a_style.braidDamping },
+			{ "inertia", a_style.braidInertia }
+		};
 		o_json["keepWoven"] = a_style.keepWoven;
 		const auto rects = [](const std::vector<UVRect>& a_rects) {
 			json array = json::array();
@@ -437,21 +438,23 @@ namespace Strands
 
 		if (auto it = a_json.find("simulate"); it != a_json.end() && it->is_boolean())
 			style.simulate = it->get<bool>();
-		ReadFloat(a_json, "vspCoeff", style.vspCoeff);
-		ReadFloat(a_json, "vspAccelThreshold", style.vspAccelThreshold);
-		ReadFloat(a_json, "localConstraintStiffness", style.localConstraintStiffness);
-		ReadCount(a_json, "localConstraintsIterations", style.localConstraintsIterations);
-		ReadFloat(a_json, "globalConstraintStiffness", style.globalConstraintStiffness);
-		ReadFloat(a_json, "globalConstraintsRange", style.globalConstraintsRange);
-		ReadCount(a_json, "lengthConstraintsIterations", style.lengthConstraintsIterations);
-		ReadFloat(a_json, "dampingCoeff", style.damping);
-		ReadFloat(a_json, "gravityMagnitude", style.gravityMagnitude);
-		ReadFloat(a_json, "tipSeparation", style.tipSeparation);
-		ReadFloat(a_json, "clampPositionDelta", style.clampPositionDelta);
-		ReadFloat(a_json, "windResponse", style.windResponse);
-		ReadFloat(a_json, "chainStiffness", style.chainStiffness);
-		ReadFloat(a_json, "chainDamping", style.chainDamping);
-		ReadFloat(a_json, "chainGravity", style.chainGravity);
+		if (auto it = a_json.find("motion"); it != a_json.end() && it->is_object()) {
+			ReadFloat(*it, "gravity", style.gravity);
+			ReadFloat(*it, "stiffness", style.stiffness);
+			ReadFloat(*it, "hold", style.hold);
+			ReadFloat(*it, "damping", style.damping);
+			ReadFloat(*it, "airDrag", style.airDrag);
+			ReadFloat(*it, "cohesion", style.cohesion);
+			ReadFloat(*it, "friction", style.friction);
+			ReadFloat(*it, "inertia", style.inertia);
+			ReadFloat(*it, "windResponse", style.windResponse);
+		}
+		if (auto it = a_json.find("braidMotion"); it != a_json.end() && it->is_object()) {
+			ReadFloat(*it, "gravity", style.braidGravity);
+			ReadFloat(*it, "stiffness", style.braidStiffness);
+			ReadFloat(*it, "damping", style.braidDamping);
+			ReadFloat(*it, "inertia", style.braidInertia);
+		}
 
 		if (auto it = a_json.find("keepWoven"); it != a_json.end() && it->is_boolean())
 			style.keepWoven = it->get<bool>();
@@ -591,6 +594,27 @@ namespace Strands
 			entries = std::move(loaded);
 		}
 		++generation;
+	}
+
+	ResolvedStyle StyleLibrary::Resolve(const HairKey& a_key, float a_flyawayScale) const
+	{
+		if (const auto entry = Find(a_key))
+			return { StyleFromJson(entry->style, GuessPreset(a_key.headPart, a_key.model, a_key.shape)), true, entry->sourceFile };
+		ResolvedStyle result{ MakePresetStyle(HairPreset::Auto), false, {} };
+		result.style.frizz *= a_flyawayScale;
+		result.style.flyaways *= a_flyawayScale;
+		// No style entry: a designer export beside the nif (hair.nif -> hair.skhair) is used as is.
+		if (!a_key.model.empty()) {
+			auto sidecar = std::filesystem::path("meshes") / a_key.model;
+			sidecar.replace_extension(".skhair");
+			std::error_code ec;
+			if (std::filesystem::is_regular_file(Util::PathHelpers::GetDataPath() / sidecar, ec)) {
+				result.style.asset = sidecar.string();
+				result.authored = true;
+				result.source = result.style.asset;
+			}
+		}
+		return result;
 	}
 
 	std::optional<StyleEntry> StyleLibrary::Find(const HairKey& a_key) const

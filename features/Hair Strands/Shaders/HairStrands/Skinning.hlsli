@@ -15,7 +15,7 @@
 #define HAIR_STRANDS_FLAG_HEAD_FIELD 8   // every strand keeps out of the head field (t4)
 #define HAIR_STRANDS_FLAG_BODY_FIELD 16  // every strand keeps off the body's distance field (t5, t6)
 #define HAIR_STRANDS_FLAG_CARD_FIELD 32  // every strand keeps off the kept cards' field (CardField.hlsli)
-#define HAIR_STRANDS_FLAG_GRID 64        // nearby guides share motion and resist compression (t9)
+#define HAIR_STRANDS_FLAG_GRID 64        // guides styled side by side pull each other along (t9)
 
 // Mirrors Strands::SkinCB (StrandRenderer.h).
 cbuffer SkinCB : register(b0)
@@ -31,40 +31,49 @@ cbuffer SkinCB : register(b0)
 	float Guidance;   // 0: targets ride the head rigidly, 1: every bone (SMP) moves them
 
 	float3 EyeShift;  // camera of the stored simulation state - this frame's camera
-	uint Steps;       // simulation steps ending in this frame (0 while paused)
+	uint Step;        // which of the frame's steps a dispatch simulates
 
 	float3 PreviousToCurrent;  // the previous frame's camera - this frame's camera
-	float FirstStep;           // fraction of the frame at which the first step ends
+	uint Steps;                // simulation steps ending in this frame (0 while paused)
 
-	float StepFraction;      // fraction of the frame one step lasts
-	float DisplayAlpha;      // time since the last step, in steps: how far to draw towards it
-	float StepTime;          // seconds per step
+	float FirstStep;     // fraction of the frame at which the first step ends
+	float StepFraction;  // fraction of the frame one step lasts
+	float DisplayAlpha;  // time since the last step, in steps: how far to draw towards it
+	float StepTime;      // seconds per step
+
+	// What the hair is made of (CardsToStrands::StrandMotion).
 	float TeleportDistance;  // a root jumping further than this in a frame restarts its strand
+	float Gravity;           // units/s^2, down
+	float Stiffness;         // units: how long a piece stands out against gravity before it bends over
+	float HoldScale;         // scales the pull of held hair to its place
 
-	// TressFX's simulation settings (TressFXSimulationSettings), in units and per step.
-	float Damping;
-	float LocalStiffness;
-	float GlobalStiffness;
-	float GlobalRange;
+	float Damping;   // 1/s, relative to the head
+	float AirDrag;   // 1/s, relative to the air
+	float Cohesion;  // 0 to 1: how much hair styled side by side moves as one
+	float Friction;  // against the head, the body and kept hair
 
-	float Gravity;  // units/s^2, down
-	float VspCoeff;
-	float VspAccelThreshold;   // units per step^2
-	float ClampPositionDelta;  // units per step
+	// How the head's turn over the frame reaches the hair (CardsToStrands::HeadTurn).
+	float4 CarriedTurn;  // the part of a step's turn that hair does not lag behind
+	float4 ExcessTurn;   // what of the frame's turn is too fast for hair to lag behind at all,
+	float3 ExcessFrom;   // about this camera-relative point of last frame,
+	float ExcessPad0;
+	float3 ExcessTo;  // which goes here
+	float ExcessPad1;
 
-	uint LocalIterations;
-	uint LengthIterations;
-	float TipSeparation;
+	float3 Wind;     // units/s
+	float WindTime;  // seconds, wrapped: the gusts' phase
+
+	float Inertia;  // 0 to 1: share of the head's accelerations hair lags behind
 	uint ColliderCount;
+	uint ChainBoneBase;  // palette bones from here on are the joints of chains (hanging braids)
+	uint HistoryPoints;  // previously drawn prefix with valid skinned positions and normals
 
 	float3 HeadFieldCentre;  // skin space: where the head field's directions start
 	float BodyMinClearance;  // units: the least a point is kept off the body (where its target lies closer)
 
-	// TressFX's four wind vectors (g_Wind .. g_Wind3), units/s^2.
-	float4 Wind[4];
-
 	// Capsules, camera-relative: (end A, radius), (end B, unused). A sphere has A = B.
 	float4 Colliders[HAIR_STRANDS_MAX_COLLIDERS * 2];
+	float4 PreviousColliders[HAIR_STRANDS_MAX_COLLIDERS * 2];  // last frame's, relative to this frame's camera, after the turn's excess
 
 	// The body's distance field (BodySdf.cs.hlsl), this frame's: camera-relative position to grid
 	// cells (cell centres at +0.5).
@@ -76,11 +85,6 @@ cbuffer SkinCB : register(b0)
 	// A camera-relative point's move with the actor's root over the frame (last frame's root pose to
 	// this frame's); 0 without last frame's.
 	float4 BodyRootMove[3];
-
-	uint ChainBoneBase;  // palette bones from here on are the joints of chains (hanging braids)
-	uint GridStep;  // fixed step within this frame when rebuilding the guide grid
-	uint HistoryPoints;  // previously drawn prefix with valid skinned positions and normals
-	uint SkinPad;
 };
 
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);
@@ -123,12 +127,24 @@ namespace HairStrandsSkin
 		return float3x4(Palette[row], Palette[row + 1], Palette[row + 2]);
 	}
 
+	float4 SkinWeights(HairStrands::RestPoint a_rest)
+	{
+		const float3 weights = float3(a_rest.Weights & 0xFF, (a_rest.Weights >> 8) & 0xFF, (a_rest.Weights >> 16) & 0xFF) / 255.0;
+		return float4(weights, saturate(1.0 - weights.x - weights.y - weights.z));
+	}
+
+	// How firmly a point keeps its styled place on the head: 0 swings freely, 1 does not move.
+	float Hold(HairStrands::RestPoint a_rest)
+	{
+		return (a_rest.Weights >> 24) / 255.0;
+	}
+
 	// Skin-to-camera-relative transforms of a point, this frame and last, as the game skins the cards.
 	void Skin(HairStrands::RestPoint a_rest, out float3x4 o_current, out float3x4 o_previous)
 	{
 		uint4 bones = uint4(a_rest.Bones01 & 0xFFFF, a_rest.Bones01 >> 16, a_rest.Bones23 & 0xFFFF, a_rest.Bones23 >> 16);
 		bones = min(bones, (BoneCount - 1).xxxx);
-		float4 weights = float4(a_rest.Weights & 0xFF, (a_rest.Weights >> 8) & 0xFF, (a_rest.Weights >> 16) & 0xFF, a_rest.Weights >> 24) / 255.0;
+		const float4 weights = SkinWeights(a_rest);
 
 		o_current = 0;
 		o_previous = 0;
@@ -142,13 +158,13 @@ namespace HairStrandsSkin
 	// The simulation's target: the styled shape carried by the head alone, moved towards the
 	// full skinning (SMP and any other bones) by Guidance. Hair skinned to the head only gets
 	// its full skinning either way. Hair growing from a hanging braid rides on its chain: by its
-	// weight on chain joints, the target is the full skinning whatever Guidance is.
+	// weight on chain joints, the target is the full skinning whatever Guidance is. So does held
+	// hair, by its hold: an end tied into a bun or a braid goes where the cards it lies on go.
 	void TargetSkin(HairStrands::RestPoint a_rest, float3x4 a_current, float3x4 a_previous, out float3x4 o_current, out float3x4 o_previous)
 	{
 		const uint4 bones = uint4(a_rest.Bones01 & 0xFFFF, a_rest.Bones01 >> 16, a_rest.Bones23 & 0xFFFF, a_rest.Bones23 >> 16);
-		const float4 weights = float4(a_rest.Weights & 0xFF, (a_rest.Weights >> 8) & 0xFF, (a_rest.Weights >> 16) & 0xFF, a_rest.Weights >> 24) / 255.0;
-		const float chain = dot(weights, bones >= ChainBoneBase.xxxx ? 1.0 : 0.0);
-		const float follow = lerp(Guidance, 1.0, saturate(chain));
+		const float chain = dot(SkinWeights(a_rest), bones >= ChainBoneBase.xxxx ? 1.0 : 0.0);
+		const float follow = lerp(Guidance, 1.0, max(saturate(chain), Hold(a_rest)));
 		o_current = lerp(LoadBone(HeadBone, 0), a_current, follow);
 		o_previous = lerp(LoadBone(HeadBone, BoneCount * 3), a_previous, follow);
 	}
@@ -230,14 +246,18 @@ namespace HairStrandsSkin
 		float3 origin;
 	};
 
+	HeadFrame MakeHeadFrame(float3x4 a_head)
+	{
+		HeadFrame frame;
+		frame.fromSkin = (float3x3)a_head;
+		frame.toSkin = Inverse(frame.fromSkin);
+		frame.origin = float3(a_head[0].w, a_head[1].w, a_head[2].w);
+		return frame;
+	}
+
 	HeadFrame LoadHeadFrame(uint a_base)
 	{
-		const float3x4 head = LoadBone(HeadBone, a_base);
-		HeadFrame frame;
-		frame.fromSkin = (float3x3)head;
-		frame.toSkin = Inverse(frame.fromSkin);
-		frame.origin = float3(head[0].w, head[1].w, head[2].w);
-		return frame;
+		return MakeHeadFrame(LoadBone(HeadBone, a_base));
 	}
 
 	// How far a camera-relative point lies inside the head (skin units, 0 outside).
@@ -293,18 +313,18 @@ namespace HairStrandsSkin
 	}
 
 	// How far the surface near camera-relative point a_p, as it is a_f of the way through the frame,
-	// moves by the frame's end, where the field is. The actor's root carries the point first (all of
-	// a run or a turn); the surface's own move over the frame is read where that puts it. At a_p
-	// itself the field may not reach: the body there is the rest of the frame's move on.
-	// a_snapMove has already carried the simulation state and must not carry it again.
-	float3 BodyAhead(float3 a_p, float a_f, float3 a_snapMove = (float3)0)
+	// moves over the whole frame. The actor's root carries the point first (all of a run or a turn);
+	// the surface's own move over the frame is read where that puts it at the frame's end, where the
+	// field is. At a_p itself the field may not reach: the body there is the rest of the frame's
+	// move on.
+	float3 BodyMove(float3 a_p, float a_f)
 	{
-		const float3 root = (mul(float3x4(BodyRootMove[0], BodyRootMove[1], BodyRootMove[2]), float4(a_p - a_snapMove, 1.0)) - a_snapMove) * (1.0 - a_f);
-		const float3 cell = BodyCell(a_p + root);
+		const float3 root = mul(float3x4(BodyRootMove[0], BodyRootMove[1], BodyRootMove[2]), float4(a_p, 1.0));
+		const float3 cell = BodyCell(a_p + root * (1.0 - a_f));
 		if (any(cell < 0.5) || any(cell > BodyGridSize - 0.5))
 			return root;
 		const float4 motion = BodyMotion.SampleLevel(BodySampler, cell * BodyTexel, 0);
-		return motion.w > MinBodyWeight ? (motion.xyz / motion.w - a_snapMove) * (1.0 - a_f) : root;
+		return motion.w > MinBodyWeight ? motion.xyz / motion.w : root;
 	}
 
 	// For a point whose target is a_target: x, how far off the body it is kept, as far as its target
@@ -322,10 +342,9 @@ namespace HairStrandsSkin
 		return float2(clamp(distance, BodyMinClearance, BodyMaxClearance), min(distance, 0.0) - BodyTrust);
 	}
 
-	// Keeps camera-relative point io_p a_limits.x off the body (BodyLimits), as TressFX's signed
-	// distance field collision: a point closer (or inside, but no deeper than a_limits.y) is put back
+	// Keeps camera-relative point io_p a_limits.x off the body (BodyLimits): a point closer (or inside, but no deeper than a_limits.y) is put back
 	// along the surface's normal. The field is this frame's; a_ahead is the surface's move from the
-	// point's time to the frame's end (BodyAhead). Returns true on contact, with the distance read
+	// point's time to the frame's end (from BodyMove). Returns true on contact, with the distance read
 	// there, the normal and the surface's move over the frame.
 	bool CollideBody(inout float3 io_p, float3 a_ahead, float2 a_limits, out float o_distance, out float3 o_normal, out float3 o_move)
 	{

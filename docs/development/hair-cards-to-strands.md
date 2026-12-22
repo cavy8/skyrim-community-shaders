@@ -491,7 +491,9 @@ is, and sampled every 0.5 units.
    off square at both ends and tucked under hair crossing it is a lobe of a braid or a bun; so is
    one that leaves the head and comes back to it (a roll or a loop), one whose end turns in under
    other hair, and one the shapes above found. Long hair running side by side with all it touches
-   is a tail or a curtain, never a lobe.
+   is a tail or a curtain, never a lobe. A long narrow bundle (at least 40 streamlines, 14 units
+   down, 2.3 wide) of short pieces of which half are tucked under the next is a plait, even if its
+   cards never show a crossing.
 2. **Together.** The labels are smoothed over the hair in contact, a streamline's own sheet most of
    all, so a braid or a cap is one thing from end to end. Woven hair needs enough of it to be
    shaped, looped or crossed: a layered cut has ends under other hair everywhere. A few locks
@@ -500,13 +502,19 @@ is, and sampled every 0.5 units.
    leaves the head at that place, or a knot stands on it. Hair running side by side off the head,
    and a crown, where it starts rather than ends, are no gathers. Off the head, below the nape or
    over a shoulder, a tie shows as a **waist**: all the hair round about passes through a place
-   much narrower than the hair above it.
+   much narrower than the hair above it. Of a pair of tails one may show its tie less well: the
+   like of a tie on the other side of the head is a tie too, and so is what draws in beside one. A
+   band round the head closes on itself and ties nothing.
 4. **Held or loose.** Hair on the head that runs into a gather or into woven hair is held up to it
    and loose past it: hair pulled back or to one side lies flat, and its tail swings. Hair that
    leaves the head anywhere else is loose. Long hair counts as held by a braid only if most of the
    long hair on that side of the head runs into braids; a thin braid among loose hair takes in
-   none of it. A lock that ends among held hair running on past it is a layer of that hair. A
-   fringe over the face stays loose.
+   none of it. A lock that ends among held hair running on past it is a layer of that hair, and so
+   is one that ends just short of a tie off the head on its way there. Hair drawn up into a tie
+   from the nape is held though its cards end in the air under the curve of the skull. Locks side
+   by side in a layer are worn alike: a run of loose ones with held hair on both sides is held
+   with it. Hair with its like on the other side of the head is worn as that is. A fringe over
+   the face stays loose.
 5. **Still by itself.** Hair clipped short that lies on the scalp over at least 90% of its sheet,
    and painted stubble, stay cards, as does hair standing straight off the head (a mohawk's crest),
    if there is enough of it to be a style. The longer top of an undercut stays loose.
@@ -514,14 +522,33 @@ is, and sampled every 0.5 units.
 `HangSolids` then makes closed bodies that hang (locs, solid braids) woven, with the bands and beads
 on them, and `AbsorbPatches` gives scraps of loose hair lying in held or woven hair to it.
 
+### Which end is the root (`OrientHair`)
+
+Painted flow says which way hair runs along a card, not always which end grows from the head. Each
+sheet's two ends are weighed by what they show, and the sheet turned round if its hair runs
+backwards:
+
+- an end at the hairline over the forehead is a root (hair combed back, or up and over), one below
+  it the tip of a fringe;
+- hair leaving the head has its tip at the end further out, or at the lower one once it hangs;
+- hair that lies on the head runs down, or back from the face;
+- on the crown, height says nothing, and hair combed over with volume is as far off the head at either end.
+
+Hair beside other hair runs the same way, its own sheet's above all, so the evidence is evened out over
+the hair in contact; ends meeting head on (at a parting, at a tie) say nothing. A sheet whose
+locks disagree turns piece by piece, by the part of the texture each shows.
+
 ### Pieces and chains
 
 Held hair is one piece, all cards. Each connected set of woven hair is a piece and is split: what
 lies on the head (within 2 units of the scalp, and above the skull, direction z from its centre
 above -0.6) stays with the head bone as cards, and what hangs swings. Braids and locs built as tubes
 hang each on their own, joined where one carries on another. The rest splits by contact, and where
-two long parts meet only near the head (`Branches`). A bun or a knot among held hair stays still
-with it. A part becomes a chain if it is at least 3 units long past its pinned joints, is not a knot
+two long parts meet only near the head (`Branches`): measured from all the hair on the head it hangs
+from, so each of two pigtails is a part of its own though the hair between them touches. A mass of
+closed locs too wide to be one braid (over its lower half, half of it more than 2.6 units from its
+middle) is split into its locs (`LongSheets`), which share the chains there are. A bun or a knot
+among held hair stays still with it. A part becomes a chain if it is at least 3 units long past its pinned joints, is not a knot
 as thick as it is long, and its end lies below its root (a bun on top does not swing). Chains go to
 the biggest parts first, 16 at most, 16 joints each; with more parts than that, the nearest are
 joined first (`BundleHanging`), and a short one swings with the chain it lies against.
@@ -530,9 +557,17 @@ joined first (`BundleHanging`), and a short one swings with the chain it lies ag
 triangle centres linked within 1.5 units, Dijkstra from the lowest, binned by distance through
 the piece in 1-unit steps, the area-weighted centre of each bin, smoothed twice, resampled at 2
 units or more. Joints lying on the head (within 1 unit and above the skull) are pinned to the
-parent bone (the dominant bone at the root). Its radius is the median distance of the piece's
-triangles from the centre line. Card vertices on a chain blend the two joints of their nearest
-segment by where they project on it.
+parent bone (the dominant bone at the root). So are the joints above them while the hair round them
+is over 1.7 times as wide as the braid's lower half: hair drawn together from the width of the head
+is not yet braid, and would turn over as a slab if it swung. The radius is the median distance of
+the piece's triangles from the centre line. Card vertices on a chain blend the two joints of their
+nearest segment by where they project on it.
+
+Hair too wide for a braid all the way down gets no chain. That is hair over 2.6 units from the
+middle over half of its lower half, or over 1.6 when two or more cards in it run most of its length: a
+braid is short lobes, tubes, or one sheet welded end to end, never several long cards. It is loose hair after all, and becomes strands, if its lower
+half hangs at least 6 units off the scalp. Nearer the head, or no more than 9 units long and over 1.6
+thick, it is a bun, and stays with the head as cards.
 
 Where a chain's cards meet cards kept on the head (the braid leaving a French braid, a cap or a
 crown, or a braid painted half Cards and half Chain), the two sides share welded vertices. Those
@@ -591,6 +626,10 @@ triangles to a ponytail or a braid's tufts (vanilla remake 05, 09, 11, 12, 16; A
 Saram, Corse; KS TombRaider), and 1,200 to 2,900 to the BG3 curls (Orin, Laezel, Minthara,
 Karlach).
 
+Loose hair that cannot grow from the head (it starts too far from it), and a closed body filling out
+a tail, would stay rigid with the head while the hair round them swings. Where most of such a
+body lies within 2.5 units of hair that grows, the strands stand for it too, and it is not drawn.
+
 ### Choosing regions by hand
 
 `Settings::triangleRegions` sets any triangle's region (`RegionChoice`: Auto, Strands, Cards,
@@ -635,76 +674,33 @@ as its first sample, `Tied` to a tie at the point (`AttachGuides`). The ties are
 chain's triangles puts its tie on that chain, and the hair swings with the braid. Attached hair
 takes no other part in binding.
 
-### Chains in motion (`ChainSimulator`)
+### Hold (`HoldHair`)
 
-The chain is simulated on the CPU, in the same module so a designer can preview it: points at
-the joints, the pinned ones carried by the parent bone. Each free joint moves with its target
-(where the parent bone alone carries it) plus a velocity of its own relative to it, Verlet-style:
-gravity (687 units/s², Skyrim's), `inertia` (0.4) of the target's acceleration taken against it,
-at most `maxInertia` (400 units/s²), and `damping` (0.12) of it lost per 1/60 s step. Damping the velocity relative to the
-head, not in the world, matters: a braid on a running actor otherwise meets a headwind of
-`damping` x speed per step, about 2000 units/s² at a run against gravity's 687, and streams up
-behind the head. Then `iterations` passes pull each segment towards its styled direction as the
-segment before it carries it (TressFX's local shape constraint: half the pull on each end, the
-pinned ones excepted); `iterations` passes keep each segment's length moving only the joint
-further from the root (follow the leader) and push joints out of capsule colliders by the braid's
-radius, but never further than its styled place lies, and never less than half of it. What the
-constraints moved becomes velocity, less `dftlDamping` (0.9) of the length correction of the
-joint below (DFTL, Müller et al. 2012), without which follow the leader adds energy and the
-chain swings by itself. A push out of a collider gives no speed away from it beyond what the
-joint already had: as velocity, every stride of a back or arm capsule moving into the braid
-kicked it off the body. `Bones` gives each joint's skin-to-world transform: the bind pose turned
-with its segment and carried to the joint as drawn, the parent bone as it is now plus the offset
-simulated at the last two steps blended by the frame's position between them, so a chain follows
-the head smoothly between steps. The pinned joints keep the parent bone's turn, so the first free
-segment bends from the head's pose to the next joint's. Until `0-11-2` the last pinned joint
-turned with the segment leaving it, swinging the cards round the root with it: swung 30 degrees,
-the seams of nine real braided meshes (Apachii 03, Viking long braid, Navi 2 braids, KS
-TombRaider, KS Dreadlocks, BG3 Orin, vanilla remake 03, 14, 16) opened by 0.5 to 4.6 units. Now
-none opens (`swing.py` in the session's harness: every chain swung rigidly round its root, the
-kept cards skinned as the game does); the blend stretches a few long card edges instead, by up
-to 1.2 units, and by 3.3 units on Apachii 03's off-line branch.
+Each strand point carries how firmly it is kept in place, 0 (loose) to 1 (pinned):
 
-`tools/hair_cards_to_strands/chain_check.cpp` checks it against a head at rest, running,
-starting and stopping, spinning, shaking, running while bobbing, turning (in 0.15 s, and in
-one frame), and running with the back rocking 3 units against the braid at a stride's rate. A
-36-unit braid sags 2 units under gravity and holds still; no motion lifts a joint more than 3
-units above its styled place or strays one more than 12 from it (0-7-1's defaults, which felt
-light in game, lifted it 11 and swung it 22 on the half turn, 7 and 14 running with a bob, and
-the rocking back stretched its segments 5%); segments keep their length within 0.3%; joints stay out of
-the head and neck; the chain comes to rest within two seconds of the head stopping; cards round
-the last pinned joint stay exactly where the head puts them (they moved up to 0.57 units before
-`0-11-2`). The `0-7-0`
-simulator, which damped world velocity and pulled only the lower end of each segment, failed
-all but rest: braids rose up to 50 units above their styled place (above the head), stretched
-segments by up to 88% on a snap turn, and were still swinging two seconds after a run stopped.
+- **On the head** by how near the scalp it lies and where: firmest over the crown, loosest at the
+  nape, falling to 1/e at 4.6 units off the scalp. The proportions are those of the bone weights
+  in hand-made physics hairstyles. Hair lying on the head only is held at most 0.97.
+- **At its end.** A strand that runs into kept hair (a tie, a bun, a braid) ends at 1: over
+  its last 3 units, or 30% of it, it goes over to the motion of what it runs into. Loops and hair drawn
+  loosely into a knot are so held at both ends, with only the middle free.
+- **Under and among held hair** it is held as far as it lies on the head.
+- Strands under 1 unit do not move; from 2 units they move as any other.
 
-### Strands in motion, for previews (`StrandSimulator`)
+A strand follows up to three guides, chosen by how alike they lie and blended so that no
+guide's hair parts from the next's along a line. Hair whose end is held never follows a guide whose end
+swings, nor the other way round.
 
-The game simulates guide strands on the GPU (`StrandSim.cs.hlsl`, see `hair-strands.md`,
-Physics). `StrandSimulator` is a CPU port of it for tools that preview what the game will do with
-a hairstyle (the Skyrim Hair Designer): the shader's integration with gravity, damping and the
-global pull, velocity shock propagation, local shape constraints, wind, length constraints, the
-stretch limit and the position clamp, on fixed 1/60 s steps across each frame with the targets
-interpolated (`SimClock` is `StrandRenderer::BeginFrame`'s clock), and the head field's collision
-(`HeadShape`: the head's surface per direction from a centre, no point pushed shallower than its
-target lies). `Follow` draws a strand as `StrandSkin.cs.hlsl` does: its own target moved by its
-guide's drawn offset at the same distance from the root, spread by the tip separation, out of the
-head. Both follower root points remain at their own targets, irrespective of guide length or
-tip separation; otherwise a longer follower samples movable guide points at its root.
-`StrandMotion` holds a style's motion fields. `SetRest` changes the guides' rest shapes
-without restarting them, for a tool that lets guides hang under the simulation while they are
-styled. Left out: the body's distance field, the
-bone capsules, the cards' field, and skinning other than the head bone (the game's Guidance 0).
+### Motion (`Motion.h`)
 
-`tools/hair_cards_to_strands/sim_check.cpp` replays the head poses and frame times the shader's
-NumPy port (`tools/hair_strands_sim_check.py --reference FILE`) recorded for 32 cases.
-These include a nonuniform ringlet, hanging, level and rising locks, scalp hair and a fringe
-on an ellipsoid head. The test compares the guide as drawn, its simulated points and a
-follower on every frame with a tolerance of 0.1 game units. The CPU preview uses the same
-packed arc binding, upright gravity support, wind projection and edge limits as the shader.
-The NumPy suite separately checks body contact, sprint recovery, per-edge strain after
-shoulder contact and downwind displacement at several control point counts.
+Both solvers are the same elastic rod, described in [Hair Strands, Motion](hair-strands.md#motion).
+`StrandSimulator` is the reference the game's shaders follow, and the preview for tools (the Skyrim
+Hair Designer); `StrandMotion` holds a style's motion fields, and `SimClock` turns frames into fixed
+steps. `ChainSimulator` is what the game itself runs for hanging braids: the joints on the head
+are carried by the parent bone, the others are the rod. `Bones` gives each joint's skin-to-world
+transform: the bind pose turned with its segment and carried to the joint as drawn. The pinned
+joints keep the parent bone's turn, so the first free segment bends from the head's pose to the
+next joint's, and the seam at the braid's root stays closed.
 
 ## Results
 
@@ -877,11 +873,10 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
 - `ctsio.py`: writes and reads meshes (`.ctsm`) and reads results (`.ctsr`); the formats are in its
   docstring.
 - `synth.py`: the synthetic hairstyles.
-- `chain_check.cpp`: checks `ChainSimulator` (see Chains in motion).
-- `sim_check.cpp`: checks `StrandSimulator` against the shader's NumPy port (see Strands in
-  motion): `python tools/hair_strands_sim_check.py --reference build/sim_reference.bin`, then
-  `g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands tools/hair_cards_to_strands/sim_check.cpp src/Features/HairStrands/CardsToStrands/CardsToStrands.cpp -o sim_check`
-  and `sim_check build/sim_reference.bin`.
+- `motion_check.cpp`, `chain_check.cpp` and `gpu_check.cpp`: the motion of strands and braids, and the
+  shaders against it; `cache_check.cpp`, `nif_check.cpp` and `prepare_check.cpp`: the hair cache. What
+  each checks is in [Hair Strands, Verifying changes](hair-strands.md#verifying-changes), and how to
+  build it at the top of its file. `offline.h` and `shim/` stand in for the plugin's headers.
 - `check.py`: builds the converter, runs every case and fails on a missed limit: loose styles
   must keep (almost) nothing as cards, the untextured ponytail must find its tie and grow its
   tail from it, an undercut's clipped sides and a mohawk's crest must stay cards and the undercut's
@@ -901,7 +896,8 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   Legacy card attraction settings cannot alter the guide path; source support and scalp
   phase alignment remain enforced. 20,000 strands grow in under 0.5 s on one
   thread. `groom_check mesh.ctsm` converts a mesh and times making its
-  guides and regrowing its hair. Build as `sim_check.cpp`, with `Groom.cpp` too.
+  guides and regrowing its hair. Build with
+  `CardsToStrands.cpp`, `Groom.cpp` and `Motion.cpp`.
 - `showthrough.py`: how much of the head shows through conversions (`.ctsr`) compared over the
   same scalp (see Results).
 - `fidelity.py`: how closely conversions keep to the cards they came from (`fidelity.py

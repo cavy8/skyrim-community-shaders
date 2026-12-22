@@ -79,7 +79,7 @@ everything goes through its hooks, which return requested states and map what is
 
 `0-2-0` (2026-09-28) adds strand physics: guide strands simulated on the GPU, which every
 other strand follows. It works on SMP and non-SMP hair alike, and SMP bone motion only
-guides it. See [Physics](#physics-strandsimcshlsl). The solver was checked against a Python
+guides it. See [Motion](#motion). The solver was checked against a Python
 port, not yet in game.
 
 The first `0-2-0` run (Vanilla Hair Remake SMP with Sassy SnW's retexture) showed two faults:
@@ -90,7 +90,7 @@ The first `0-2-0` run (Vanilla Hair Remake SMP with Sassy SnW's retexture) showe
     NumPy port at idle, a follower 2.5 units beside such a guide strayed 7× as far from its
     target as the guide and stretched 35%. A follower twice the guide's length strayed 12×
     as far. Followers now take the guide's displacement from its target. See
-    [Physics](#physics-strandsimcshlsl).
+    [Motion](#motion).
 -   Black spots at strand tips and dashes inside the hair (fixed in `0-2-2`). Strands took
     the texture colour without its alpha, and 86% of that retexture's transparent texels
     are black. Of the other textures checked, KS Hairdos' fill them with hair colour, and an
@@ -109,7 +109,7 @@ The second run (`0-2-2`) showed:
     extremes, 8 tilts) never came to rest and moved up to 2 units a frame. A 3.8-unit lock
     shook at a 5° tilt. Without that damping none did, at 30, 60, 144 and 240 fps. Velocity
     relative to the target now loses 0.2 per 1/60 s instead. See
-    [Physics](#physics-strandsimcshlsl).
+    [Motion](#motion).
 -   Dirt and Blood's overlays drew in the shape of the hidden cards (fixed in `0-2-4`). Its
     spells play effect shaders (11 `EFSH` records in its plugin). An effect shader on an
     actor sets `effectData` on each shape's shader property, and the engine draws that
@@ -139,7 +139,7 @@ The third run (`0-2-4`) had calmer hair at rest, but the smallest movement sent 
     constraint the flicking was 20× smaller. Moving both ends of each segment stopped it too,
     but then a heavy steady load had no resting shape: on a head on its side (anyone lying
     down), locks with short segments jittered by up to 0.5 units a frame. The constraints are
-    unchanged; instead the bending motion is damped (see [Physics](#physics-strandsimcshlsl)).
+    unchanged; instead the bending motion is damped (see [Motion](#motion)).
     The flicking is now 50× smaller. Only velocity is damped, so under any load hair comes to
     rest in the shape it would without the damping.
 
@@ -151,7 +151,7 @@ After the fourth run (`0-2-5`) the owner found the defaults too springy and aske
 blew a 20-unit lock 76% of its length off target, and a fringe over the forehead 102%, back
 into the head (NumPy port, 350 units/s). `damping` now takes out swings: velocity relative
 to the target, in place of the fixed `RelativeDamping` of 0.2. Air drag is a fixed 0.06. See
-[Physics](#physics-strandsimcshlsl). Styles saved before `0-2-6` hold an air drag value in
+[Motion](#motion). Styles saved before `0-2-6` hold an air drag value in
 `damping` (0.04-0.18): re-save them or their swings settle more slowly than the presets'.
 
 The same run showed hair going into the head while walking, and the front hair flying about
@@ -160,7 +160,7 @@ forehead, face and back of the head. In the NumPy port a fringe pressed back by 
 0.26-1.64 units into an ellipsoid head before the sphere stopped it, and with world drag at
 0.4 it went 2.5 units in and jittered. Only guides collided, and followers take their guide's
 displacement, so strands nearer the scalp than their guide went in further. Collision now uses
-the actor's own head mesh (see [Physics](#physics-strandsimcshlsl)), for guides and for every
+the actor's own head mesh (see [Motion](#motion)), for guides and for every
 strand point: the fringe stays out of the head at 0.00 units.
 
 KS Hairdos looked semi-transparent from some directions (fixed in `0-2-8`). Each KS hair is
@@ -191,7 +191,7 @@ enough to free it made it fly everywhere. `0-3-0` replaces the solver with a por
 guidance, weather wind, the head field, the body colliders and the follow scheme stay. The
 `0-2-5` requirements still hold: short scalp locks keep their shape through a step aside, and
 a swing dies down once the head stops, as a pendulum's does, instead of running up and down
-the strand. See [Physics](#physics-strandsimcshlsl). `0-3-0` was checked with DXC (both
+the strand. See [Motion](#motion). `0-3-0` was checked with DXC (both
 compute shaders), the constant buffer layout against DXC's reflection, a clang syntax check of
 the style code, and the NumPy port. Merged with the flow change, it builds with MSVC, and fxc
 compiles both compute shaders (with the same buffer layouts as `Strands::SkinCB` and
@@ -204,7 +204,7 @@ shape. Armour was never in the colliders, and hair went through it. Now eight co
 three spine segments, clavicles, upper arms) are fitted to the worn meshes: body, armour, the
 head mesh's neck. They are rebuilt on a worker whenever what the actor wears changes. Hair
 styled into armour (or into a body larger than the one it was made on) lies on it. Hair styled
-on the bare body stays as styled. See [Physics](#physics-strandsimcshlsl). In the NumPy port the
+on the bare body stays as styled. See [Motion](#motion). In the NumPy port the
 colliders lie within 0.35 units of the true surface. A lock styled through the shoulder lies
 over it and comes to rest. Hair stays out of the body (0.3 units deep at most, drawn) while
 breathing, walking, running and turning at 30 to 144 fps. TressFX's capsule response stops a
@@ -220,7 +220,7 @@ meshes (body, armour and clothes, and the rigid ones hanging on the body) make o
 collision mesh, built on a worker when what is worn changes. Every frame the GPU skins it and
 builds a narrow-band signed distance field round the hair's reach, as TressFX 4.1 does with its
 collision mesh, and the guides and the drawn strands collide with that. See
-[Physics](#physics-strandsimcshlsl). The NumPy port builds the field as the shaders do, from
+[Motion](#motion). The NumPy port builds the field as the shaders do, from
 three closed synthetic bodies: bare, in a cuirass 2.5 units off the body, and with a 2-unit
 shield on the back as well. Within 1.5 units outside, the field is off by −0.38 to +0.18 units
 (1st to 99th percentile). At most 8 of 3,000 points outside read inside, and 3 to 48 of 1,000
@@ -301,6 +301,19 @@ it, fills cards the scalp field leaves bare, lays strands along the locks painte
 their pointed tips, and grows waves and curls where the texture shows them. `StrandInfo` and the draw constants changed, so update the plugin and shaders together.
 See [Hair cards to strands](hair-cards-to-strands.md#hair-that-is-not-loose). Not tested in game.
 
+`0-20-0` replaces the simulation and adds the hair cache.
+
+-   [Motion](#motion) is a new solver, an inextensible elastic rod, for strands and hanging braids alike. The
+    TressFX port and its settings are gone; motion settings in saved styles are ignored.
+-   The converter tells far more hair that is tied, pinned, looped or slicked from hair that is
+    loose, roots loose hair at the right end, and gives each point a hold. See
+    [How the hair is worn](hair-cards-to-strands.md#how-the-hair-is-worn-studystyle).
+-   Conversions are kept on disk and made ahead of time. See
+    [Hair cache](#hair-cache-assetcachecpp-preparationcpp).
+-   **Flyaways and Frizz** scales the stray hairs of every automatic conversion.
+
+Update the plugin and shaders together. Not tested in game.
+
 Earlier builds are build-verified, and the generator fixes are checked on real meshes (see
 [Verifying changes](#verifying-changes)). Work through
 [Unverified assumptions](#unverified-assumptions) first.
@@ -314,7 +327,9 @@ Earlier builds are build-verified, and the generator fixes are checked on real m
 | Copy mesh (bind pose, weights, UVs) | `MeshExtract.cpp` | render | once per hair and style |
 | Copy one mip of the diffuse texture, and of the flow map if there is one, to staging textures, map them once the GPU is done | `BeginCoverageReadback`, `BeginFlowReadback`, `PollCoverageReadback` | render | once per hair and style, a frame or two before generation |
 | Decode the texture's alpha and luminance (any format, BC included, via DirectXTex) and fill its colour for strands; decode the flow map | `DecodeCoverage`, `DecodeFlow` | worker | start of the generation job |
+| Look the hair up in the cache, fitting an entry to this head; else generate it and store it | `AssetCache` | worker | before generation |
 | Generate strands (fit the scalp, bind card guides to it, grow a clump per guide), pick guide strands, fit the head collider | `StrandGenerator.cpp` → `CardsToStrands/` | worker (`std::async`, 2 at a time) | once per hair and style, shared by every actor |
+| Convert hair ahead of time into the cache | `Preparation.cpp`, `HairForms.cpp` | workers at the lowest priority | from the main menu on |
 | Upload asset (strands, colour texture) | `StrandRenderer::BeginFrame` | render | when the job finishes |
 | Read the actor's head mesh into the head field | `BuildHeadField` | render, in `SetupGeometry` | once per actor and hair asset, with physics and collision on |
 | Look at what the actor wears; copy the colliding triangles of what changed | `UpdateBodyField`, `FindBodyMeshes`, `PrepareBodyField` | render, in `SetupGeometry` | every 15 frames; a copy when the worn meshes change |
@@ -356,7 +371,7 @@ Shaders are in `features/Hair Strands/Shaders/HairStrands/`.
     Positions are camera relative (`posAdjust`). The previous draw supplies motion history
     with a fallback to last frame's palette and `previousPosAdjust` for new points.
     With physics on, the same pass makes each strand follow its
-    simulated guide (see [Physics](#physics-strandsimcshlsl)).
+    simulated guide (see [Motion](#motion)).
 -   **Game objects are only read inside the two hooks.** At that point the geometry, skin
     instance and bone nodes are guaranteed alive. Instances are keyed by `BSGeometry*` but
     never dereferenced elsewhere, and re-validated by skin instance and vertex count because
@@ -612,139 +627,82 @@ GPU and CPU timings in profiling statistics; turn physics off to stop `Simulatio
 collision field samples, Simple physics to stop `BodyField`, and disable Hair Strands to
 stop all its samples (the profiler retires their history after 60 collected frames).
 
-## Physics (`StrandSim.cs.hlsl`)
+## Motion
 
-Since `0-3-0` the guide solver is a port of TressFX 4.1's simulation
-([GPUOpen-Effects/TressFX](https://github.com/GPUOpen-Effects/TressFX) at `ba0bdac`,
-`src/Shaders/TressFXSimulation.hlsl`, MIT; AMD's notice is kept in the shader). Only guide
-strands are simulated, one thread each in groups of 32. Each thread keeps its own chain of up
-to 32 control points.
+Guide strands (at most a few thousand a hair) are simulated on the GPU in `StrandSim.cs.hlsl`;
+every other strand follows up to three of them in `StrandSkin.cs.hlsl`. Braids that hang free are
+simulated on the CPU by the same solver. The reference for all of it is C++,
+`CardsToStrands/Motion.h` and `Motion.cpp`: change that first, check it with `motion_check`, then
+bring the shaders in step and check them against it with `gpu_check` (see
+[Verifying changes](#verifying-changes)).
 
-### A simulation step
+### The model
 
-1. **Integration and global shape.** The converted hairstyle represents the equilibrium under
-   gravity. Verlet integration uses the damped velocity and subtracts the component of gravity
-   already supported along the head's bind-pose up axis. Support scales with local stiffness,
-   reaching full strength at 0.5, and vanishes with zero local passes or when upside down.
-   A head tilt leaves a transverse gravitational load. A linear spring restores displaced
-   points with acceleration proportional to gravity divided by half the root-to-tip span.
-   Take the larger of half the span and a fifth of the arc length, clamped to 4–20 units.
-   The lower bound handles closed ringlets and the upper bound keeps very long locks
-   from drifting indefinitely. This approximation avoids a per-hairstyle inverse solve.
-   The first two points are pinned to full skinning. The configured global shape constraint
-   acts on the root portion as before.
-2. **CalculateStrandLevelData, VelocityShockPropagation.** The rotation (shortest arc between
-   the root segment's old and new directions) and translation that took the root segment from
-   the last step to this one move every other point, current and previous positions alike, by
-   `vspCoeff` (less on short strands, below). That carries that share of the head's motion
-   rigidly without adding velocity. When the second point's pseudo-acceleration
-   `|p - 2 p' + p''|` passes `vspAccelThreshold` (a snap or a landing), the share is 1.
-3. **LocalShapeConstraints**, `localConstraintsIterations` times. Carry a rotation down the
-   guide from the pinned root. At each edge, apply the smallest additional swing that aligns
-   its rotated rest vector with the simulated edge. This preserves the plane of subsequent
-   curls even when an edge happens to lie along the rotation axis. Relax half the axial
-   rotation towards the direct rest-to-current arc at each edge to let a tight helix unwind
-   after a large swing. Both rotations map to the same tangent. Collapsed edges leave the
-   frame unchanged. The drawn normals use the same transport along interpolated tangents.
-   This geometric approximation has no independent angular inertia.
-   The next point moves towards the end of the rotated rest vector by
-   `0.5 x min(localConstraintStiffness, 0.95)`, and the point before moves back by as much.
-   Pinned points stay put. Scale the correction by the cube of the smallest of 1,
-   the edge count divided by 19 and 1.75 divided by the mean edge length. This reduces
-   the lever arm of sparse samples on very long curls. When an incoming edge is shorter
-   than a quarter of the next edge, taper the correction towards zero at collapse.
-   A segment folded completely backwards can satisfy the length constraint indefinitely.
-   Compare its projection against the transported rest edge. For a severe reversal the
-   correction can rise by up to 60%, capped at 0.4 for the extra response. To release
-   multiple folds, translate the child and the entire remaining tail together by up
-   to half the desired edge. This leaves the lengths farther down the lock unchanged.
-   Fade this extra translation to zero when the edge vector changes by a quarter of
-   its rest length in a step, so a swinging lock can still stream upward in a fall.
-   Where the animated style itself doubles back, the bend plane becomes ambiguous.
-   Blend the rotation for that edge towards identity by the negative cosine of the
-   rest turn, clamped to [0, 1]. Keep the transported frame for subsequent bends.
-   A hairpin already present in the hairstyle has zero error at rest.
-4. **LengthConstriantsWindAndCollision.** Wind (below), then `lengthConstraintsIterations`
-   passes of distance constraints, even pairs then odd pairs as TressFX's threads do them.
-   Then TressFX's capsule collision: a point inside is put on the surface, keeps 0.4 of its
-   move along the capsule, and stops. The body colliders (not TressFX, below) come with the
-   capsules. Last, the position delta clamp:
-   `delta x clampPositionDelta^2 / |delta|^2` past `clampPositionDelta`, TressFX's formula.
-5. **Signed distance field collision** (`CollideHairVerticesWithSdf`), which TressFX runs
-   after the simulation: here with the head field (below). A point inside is put back on the
-   surface and moves with its animated target, less the movement already supplied by VSP.
-   Stopping in world space pulled a walking fringe over the head. Short locks also damp
-   partly relative to their root (half below 10 units, fading to zero at 20).
-   TressFX does every point but the first two, followers included; the
-   followers are done in `StrandSkin.cs.hlsl`.
+A guide is an elastic rod that cannot stretch, with the mass, bending stiffness and air drag of a
+lock of hair. Everything is in units (70 a metre) and seconds, and nothing depends on how many
+points a strand has or on the frame rate:
 
-### Around the step (not TressFX)
+-   **At rest, the hairstyle is the hairstyle.** Hair is modelled as it hangs, so its styled shape
+    already is what gravity made of it. `Prepare` works out what holds each point up in that
+    shape: first the tension along the strand, then the strand's own set (the moment that keeps a
+    wave from being pulled straight, up to what hair can have: `MaxSet`), and only what is left is
+    held by the head and the hair round it. The set turns with the strand; the head's support turns
+    with the head. A lock hanging straight down needs neither and swings as freely as hair does.
+-   **Holds.** Each point has a hold from 0 to 1, made by the converter: how firmly the head, a tie
+    or a braid keeps it in place. 0 is loose; from 0.99 up it is pinned. Between them a damped
+    spring pulls it to its place, critical for its strength, so a slicked-back crown barely stirs
+    while the ends below the tie swing. A strand held at both ends (a loop, hair drawn loosely into
+    a bun) hangs between them with only its middle moving.
+-   **Inertia, and how a game moves heads.** A game's head starts, stops and turns far harder than
+    a neck can. The hair feels the share `inertia` of the head's turn and acceleration; the
+    acceleration it feels levels off smoothly towards 2,000 units/s²; and what of a frame's turn is
+    faster than 12 radians a second carries the hair along whole, with everything it touches
+    (`HeadTurn::excess`). A camera snap turns the hair with the head instead of cracking it like a whip.
+-   **Air.** Drag pulls each point towards the air's speed, 0.3 as strongly along the strand as across
+    it, so running makes long hair stream and falling lifts it. The wind (`Wind::Get()`, outdoors)
+    swells, sways and lifts in gusts that travel through the hair (`WindAt`).
 
--   **Fixed steps.** TressFX runs one pass per frame of whatever length (its sample clamps
-    frames at 0.05 s), so its motion changes with frame rate. Here `StrandRenderer::BeginFrame`
-    keeps a clock shared by all hair: 1/60 s steps (TressFX's samples ran at 60 Hz), frames
-    clamped at 0.05 s, at most 4 steps a frame, none while paused. The targets move from last
-    frame's pose to this frame's across the frame, and each step takes them at the time it
-    ends. Strands are drawn at this frame's targets plus their offset from the target,
-    interpolated between the last two steps. The dynamics show one step late (16.7 ms), the
-    roots never. In the NumPy port the sprint and turn agree within 5% at 30, 60, 144 and 240
-    fps and the fall within 9% (at 30 fps), and the sprint within 0.02 units with frame times
-    jittering by 30%.
--   **Targets, and how SMP guides.** A target is the point skinned by the head bone alone (the
-    styled shape, rigid on the head), blended towards its full skinning by the global **SMP
-    Guidance** (default 0.35). The local shape constraints and rest lengths come from these
-    targets. TressFX skins each strand rigidly by its root's bones, which is Guidance 0. Non-SMP
-    hair is skinned to the head, so both are the same; hair without a head bone always uses its
-    full skinning.
--   **Stair snaps (`0-13-2`).** Before any fixed steps, the frame's vertical root displacement
-    is compared with the previous step's vertical velocity, scaled to the frame's duration.
-    An excess in the direction of travel above `vspAccelThreshold` (in units per step) is
-    carried as a change of origin, capped at the frame's actual vertical displacement.
-    Current, previous and second-point older positions, and the frame's starting targets,
-    all move by it. Offsets and velocities survive; even a frame with no fixed step carries
-    the snap. Head collision takes the same shifted pose, and body/card surface motion
-    excludes the displacement already carried. This avoids the global shape pull turning
-    a stair into an impulse before full VSP carries it again. Ordinary motion still runs
-    the same solver with the same settings; stops and landings cannot invent a displacement.
--   **Short strands.** TressFX's constraints act per point, whatever a strand's length, so a
-    load moves points about the same distance on any strand. A converted hairstyle mixes
-    1-unit scalp strands with 40-unit locks. Without what follows, at the defaults, a 3.8-unit
-    scalp lock swung 60% of its length off target on one step aside (15 units in 0.5 s), and
-    a 1.5-unit one 114%, with its root segments folded into kinks. On a strand shorter than
-    10 units (`ShortStrandLength`), the global range reaches as far as on a 10-unit strand
-    (`globalConstraintsRange` x 10 units from the root, so a strand shorter than that is held
-    all along), and VSP is scaled by its length over 10 units (below the acceleration
-    threshold; above it VSP is 1 on any strand). VSP moves the strand by the root's motion
-    over the step after the global pull has put the held part on its targets, so it carries
-    that part past them: on a moving head, TressFX's held points run ahead of their targets
-    by about a third of each step's motion (at the default `vspCoeff`), which a short
-    strand's short segments cannot absorb. Now the 3.8-unit lock stays within 4% of its
-    length of target and the 1.5-unit lock within 10%. Strands of 10 units or more are
-    TressFX's.
--   **Wind** uses the shared outdoor wind direction and speed from `Wind::Get()`. Four
-    vectors 40 degrees off that direction form a cone. Each guide mixes them with
-    `(guide % 20) / 20`. Magnitude scales with 125 times speed, Wind Strength,
-    `windResponse` and `sin²(step × 0.01) + 0.5`. Each free point, including the tip,
-    takes the acceleration perpendicular to its incoming unit tangent. Edge length cancels
-    because both exposed area and mass scale with length.
--   **Stretch and contact.** A root-to-tip pass limits edge extension to 1.5%. With
-    capsules and head collision it projects a displaced point onto the intersection of the
-    reach sphere and the local contact plane when possible. If clearance requires a longer
-    edge it prioritizes the plane. Positional correction preserves the contact velocity.
-    With a body or kept-card field, the whole chain is limited before sampling. Propagating a
-    parent's push-out into the next field query can send a child through a thin shield.
-    The pre-contact allowance rises with sampling density above 20 points, up to 5%.
-    Field push-out can exceed that allowance until subsequent steps resolve the strain.
--   **Collision.** The body's distance field (below), built every frame from what the actor
-    wears ("Simulate Strands" at Advanced, `PhysicsMode` 2). Until an actor's collision mesh is
-    built, when none can be, or always at Simple (`PhysicsMode` 1, which reads and builds no
-    collision mesh, so no `BodyField` work), TressFX's capsule response on capsules found up the head
-    bone's own skeleton: neck (neck → head, radius 3), chest (spine 2 → neck, 5.5), back
-    (spine 1 → spine 2, 6.5), shoulders (clavicle → upper arm, 3.5) and upper arms (upper arm →
-    forearm, 3), all following the live pose. With no head field, the head is a sphere under the
-    same response. Radii scale with the head bone's world scale. Per point, each
-    capsule shrinks to the depth the point's target already lies at (never below half its
-    radius), so the styled shape itself never collides.
+### A step
+
+Steps are 1/60 s on one clock shared by all hair (`SimClock`): frames are clamped at 0.05 s, with at
+most 4 steps each and none while paused. Targets move from last frame's pose to this frame's across the
+frame. Strands are drawn at this frame's targets plus their offset from them, interpolated between
+the last two steps: the motion shows one step late, the roots never.
+
+Each step runs 8 substeps:
+
+1.  *Predict* from inertia, gravity, the air, the neighbours' pull and the support.
+2.  *Bend.* Bending, damping and the pull of the holds are solved implicitly, all points of the
+    guide at once: a pentadiagonal system, factored once a step. Any stiffness is stable and
+    acts the same at any number of points. The bend wanted is the styled one, carried along the strand by the
+    least turn from segment to segment, giving back half the twist it gathers, so curls
+    keep their winding and unwind after a large swing.
+3.  *Tighten.* The tensions that put every segment back to its length are solved together, a
+    tridiagonal system, two Newton iterations. Points held anywhere along the strand need nothing special.
+4.  *Contacts* with the head, the body and the kept cards: a point is put back on the surface, takes the
+    surface's motion into or off it, and slides along it against friction. A contact stops hair; it
+    never throws it, as the push-out itself is not turned into speed.
+
+Hair restarts from its targets when first simulated, after more than 2 frames unsimulated, when its
+asset changes, and (per strand, on the GPU) when its root moves further in a frame than 40 units
+or 4,000 units/s x frame time. Hair with `simulate` off, area-seeded (short) hair and hair past the
+physics distance is plain skinning; the motion fades out over the last quarter of the distance.
+
+**Targets, and how SMP guides.** A target is the point skinned by the head bone alone (the styled
+shape, rigid on the head), blended towards its full skinning by the global **SMP Guidance**
+(default 0.35). Non-SMP hair is skinned to the head, so both are the same; hair without a head bone
+always uses its full skinning.
+
+### What hair collides with
+
+-   **Which.** At Advanced (`PhysicsMode` 2), the body's distance field, built every frame from what
+    the actor wears. Until an actor's collision mesh is built, when none can be, or always at Simple
+    (`PhysicsMode` 1, which builds no collision mesh), capsules found up the head bone's own
+    skeleton: neck (neck to head, radius 3), chest (spine 2 to neck, 5.5), back (spine 1 to spine 2,
+    6.5), shoulders (clavicle to upper arm, 3.5) and upper arms (upper arm to forearm, 3), following the
+    live pose, their radii scaled by the head bone's. With no head field, the head is a sphere.
+    Per point, each capsule shrinks to the depth the point's target already lies at (never below half
+    its radius), so the styled shape itself never collides.
 -   **The body's distance field** (`BodySdf.cpp`, `BodySdf.cs.hlsl`, `HairStrandsSkin::CollideBody`).
     TressFX 4.1 collides hair with a signed distance field of its collision mesh, built every
     frame on the GPU: the mesh skinned, then per triangle the distance to every grid cell near
@@ -794,49 +752,23 @@ to 32 control points.
         a two-sided material), nothing is solid behind it, and its band is 0. Before `0-5-1` an
         open ray counted as 15 units of solid, and the air above the iron cuirass's
         downward-facing collar rim read 7.5 units inside it.
-    -   *Collision.* As TressFX's: a point nearer the surface than its clearance (or inside) is
-        put back along the normal. The clearance is how far its target lies, between 0.14 and
-        0.35 units, so a styled shape resting on the body rests as styled, and one styled into
-        armour lies on the armour, however deep its target lies. Limiting that by the target's
-        depth, so that hair styled deep into odd armour stays in it, was tried in `0-5-1` and
-        dropped: legitimate targets lie as deep as the field reaches. A lock styled through the
-        shoulder lies 4.4 units in and 5.8 while the head nods, and the head turned into a
-        shoulder carries hair 4 in. A flat 3-unit cap left those 0.3 to 1.6 units inside the
-        shoulder; a fade from 5 to 7.5 units, 0.41. A point more than 2.5 units deeper than its
-        target (or the surface) is left alone: the
-        field is more often wrong there (past a thin part, beyond its near side's reach) than
-        the point is that deep, and pushing it out would throw it through the part.
-    -   *Steps between frames.* The field is the body at the frame's end. A step part-way through
+    -   *Collision.* A point nearer the surface than its clearance (or inside) is put back along the
+        normal. The clearance is how far its target lies, between 0.14 and 0.35 units, so a styled
+        shape resting on the body rests as styled, and one styled into armour lies on the armour,
+        however deep its target lies. A point more than 2.5 units deeper than its target (or the
+        surface) is left alone: the field is more often wrong there (past a thin part, beyond its
+        near side's reach) than the point is that deep, and pushing it out would throw it through
+        the part.
+    -   *Steps between frames.* The field is the body at the frame's end. A substep part-way through
         the frame takes the point ahead by the surface's move over the rest of the frame,
         collides it there, and takes it back. The actor's root carries the point first (its move
         from last frame's pose to this frame's), and the surface's own move is read where that
         puts it: at a sprint the body moves 5 units in half a frame at 30 fps, and read at the
-        point itself, out of the field's reach, the surface's move was missing, and so was the
-        collision of every step but the frame's last. TressFX builds its field at each pass's
-        pose; the `0-4-0` colliders rode their bones' poses at each step for the same reason (a
-        collider a step ahead of its targets shook the hair).
-    -   *Contact.* A pushed point moves on with the surface. It takes the surface's own move
-        over the step and loses its motion into or off it. Static friction first removes up to
-        a quarter of the normal push-out distance from its tangential move; a smaller slide sticks,
-        and a larger slide keeps 0.4 of what remains (TressFX's capsule friction share). This
-        acts only on contact; stiffness, gravity, damping and wind settings are unchanged.
-        The velocity comes from before positional push-out and is resolved for each body and
-        card contact. Previously a card contact replaced the body's normal, so the body's
-        push could become tangential velocity at the card and sustain motion in an overlap.
-        VSP moves every point with the root each step (0.4 of
-        the root's move at the defaults), its previous position too, so the velocity a point is
-        left with is the surface's move less VSP's. Without that, hair on the back of a running
-        body was driven into it by VSP's share every step (2 units at 300 units/s) and crept along
-        it towards the shoulder; when the run stopped it went 3.4 units in (8.3 at 30 fps), past
-        the 2.5 units a point is trusted to be deep, and through the shoulder. With TressFX's stop,
-        hair on a moving body was shoved again every step: in the NumPy port of the `0-4-0`
-        colliders it shook about seven times as often, by up to 1.3 units against 0.3. (Shaking:
-        three or more frames running whose accelerations each reverse the last. Counted over
-        breathing, walking, running and turning at 30, 60 and 144 fps.)
-    -   *Thin parts.* A point that goes past the middle of a thin part in one step (a hair tip
+        point itself, out of the field's reach, the surface's move would be missing.
+    -   *Thin parts.* A point that goes past the middle of a thin part in one substep (a hair tip
         swinging into a 2-unit shield at 2 units a step, an arm sweeping through hair) reads the
         far side's surface, and the push would put it out through the part. So when a point reads
-        inside, the field is also read where it began the step, carried with the surface: if the
+        inside, the field is also read where it began the substep, carried with the surface: if the
         normal there faces the other way, the point goes back there, on that side. Only inside: in
         a crease (an arm against the side) the nearest surface changes sides with nothing gone
         through.
@@ -859,8 +791,8 @@ to 32 control points.
     and the neck opening stays empty (no collision). Radii are capped at 1.5× the median, so
     ears, muzzles and horns cannot throw passing hair out to their tips. A point is pushed out
     along its direction from the centre, never deeper than its target lies below the surface
-    at the target's own direction. Guides collide with it after each step, on the head's pose
-    at that step, as TressFX's signed distance field collision; every strand point is kept out
+    at the target's own direction. Guides collide with it in every substep, on the head's pose
+    at that substep; every strand point is kept out
     once more after following its guide (`StrandSkin.cs.hlsl`, previous positions against last
     frame's head). On a synthetic head with eye holes (a mirror of the build and lookup), the
     field is within +0.13 units of the true surface everywhere (median +0.04). Without a head
@@ -868,71 +800,33 @@ to 32 control points.
     median radius is not within 0.7-2× the head sphere's (the meshes do not share that
     centre), the head sphere is used as before; the reason is logged (info for the player,
     debug for others).
--   **Clamp.** Only the movable points: rewriting a pinned point's history would skew the next
-    step's VSP.
--   **Restarts.** A guide restarts from its targets when it is first simulated, after more than
-    2 frames unsimulated, when its asset changes, and (per strand, on the GPU) when its root
-    moves further in a frame than 40 units or 4,000 units/s x frame time (teleports, loads).
-    Non-finite state falls back to the target.
--   **Not simulated:** style `simulate` off, area-seeded (short) hair, or past the physics
-    distance (the motion fades out over its last quarter). Such hair is plain skinning.
 
-### Guide interaction (`GuideGrid.cs.hlsl`)
+### Cohesion (`GuideGrid.cs.hlsl`)
 
-With collision on and simple physics off, guides in the same hair share motion and resist
-compression. `GuideGrid` scatters the last fixed step's movable points into a 32 × 32 × 48
-grid around the previous head pose, with cells 1.5 game units apart. A single 1.875 MiB
-scratch buffer serves all actors. Each cell accumulates mass, position, offset from the
-animated target and change in offset using integer atomics. Scatter and gather use
-the four barycentric weights of the tetrahedron containing the point. This halves
-the maximum number of atomic adds per point from 80 to 40. The
-simulation reads the finished grid at t9. It rebuilds the grid between fixed steps on
-slow frames, preserving the previous rendered pose across all the steps.
-
-Each point samples its neighbours' mean motion and distance from their shared centre.
-Removing the offsets gives the styled separation of the same points. When compressed,
-restore some of the missing separation towards the original arrangement. This lets
-crossed locks slide back to their own side. Pressure and velocity changes are bounded
-before length constraints and surface contact. The effect fades at the grid boundary.
-
-This approximates volume and friction. It includes nearby segments of the same guide,
-allows individual fibres to cross and does not couple separate hair assets. Simple physics,
-the standalone CPU preview and assets with over 4096 guides simulate independently.
-The same fallback applies while the shader compiles or if the grid cannot be allocated.
+Hair styled side by side moves as a lock. `GuideGrid` scatters how far the last step's points are
+from their places, and how fast that changes, into a 32 x 32 x 48 grid of 1.5-unit cells; each
+point is then pulled towards what the hair styled round it does (`cohesion`). The grid lies over the
+*styled* shape, not over where the hair is now: hair that swings past other hair does not stick to
+it, and the grid does not slide through the hair. A single 1.875 MiB buffer serves all actors, and
+integer atomics on the four corners of the tetrahedron round each point keep the sum independent
+of order. It is rebuilt between the steps of slow frames. It needs collision on and physics at
+Advanced; assets with over 4,096 guides, and any hair while the shader compiles, go without.
 
 ### Chains (hanging braids)
 
-A braid hanging free is kept as cards and skinned to a chain of joints
-(`CardsToStrands::ChainCurve`, at most 16 joints, 16 chains per hair), simulated on the CPU by
-`CardsToStrands::ChainSimulator` in `StrandRenderer::SimulateChains`: on the strands' clock (the
-same fixed 1/60 s steps), each step with the parent bone (the head) where it is at the step's
-end between last frame's pose and this frame's. Joints lying on the head are pinned to it; the
-others move with the head plus a velocity of their own relative to it: falling (`chainGravity`,
-50 units/s² by default), thrown by 40% of the head's acceleration (at most 400 units/s², so a
-snap turn or a run's stride does not fling the braid) and damped (`chainDamping`, 0.12) relative
-to the head, so a walk or a run carries the braid along instead of blowing it up behind the head.
-They are pulled towards the styled shape (`chainStiffness`, 0.4 per step, on both ends of a
-segment as TressFX's local shape constraint), kept at their segment lengths from the root down
-(DFTL), and pushed out of the head sphere and the body's bone capsules by the braid's thickness
-(never further than the styled braid lies, never less than half). A push out of a collider
-stops a joint but adds no speed away from it, so an arm or the back moving into a braid does
-not kick it off. The joints
-become bones appended to the palette after the skin instance's, so the same compute and vertex
-shaders skin the braid's cards and any strands growing from its end: those strands' points are
-skinned to the chain, and `TargetSkin` takes their full skinning at any guidance, so the strand
-simulation's targets ride the braid. State is camera-relative, shifted when the camera moves,
-and restarts with the asset, after a gap of more than two frames, or when the root jumps further
-than a strand's teleport distance. Physics off or out of its distance: the braid hangs as
-styled. The body field (GPU) is not used: braids collide with capsules only. Strands collide
-with the braid where it swings to (see [Kept cards](#kept-cards-cardfieldcpp-cardfieldhlsli)),
-but strands do not push braids.
+A braid, plait or bound tail hanging free is kept as cards and skinned to a chain of joints
+(`CardsToStrands::ChainCurve`, at most 16 joints, 16 chains per hair). `ChainSimulator` runs it on
+the CPU in `StrandRenderer::SimulateChains` as the same rod, on the same clock, with its own
+settings (`braidStiffness`, `braidDamping`, `braidInertia`, `braidGravity`). Joints lying on the
+head are pinned to it. It collides with the head sphere and the bone capsules by the braid's
+thickness, never further out than the styled braid lies. The joints become bones appended to the
+palette after the skin instance's, so the same shaders skin the braid's cards and any strands growing from
+its end. Strands collide with the braid where it swings to (below); strands do not push braids.
 
 ### Kept cards (`CardField.cpp`, `CardField.hlsli`)
 
 Since `0-12-0` strands collide with the cards the hair keeps (braids, ties, buns, the hair gathered
-into them), including braids swinging on chains. TressFX has nothing to port here: no TressFX
-release (3.1.1, 4.0, 4.1) has hair-hair collision or any collision but capsules and its
-collision mesh's distance field. The guide grid above handles interaction between locks.
+into them), including braids swinging on chains. The guide grid above handles interaction between locks.
 
 -   *The field.* `BuildCardCollisionMesh` turns the kept cards into the body field's collision
     vertices and triangles once per asset, every triangle with inside band 0 (a card is a sheet).
@@ -953,11 +847,10 @@ collision mesh's distance field. The guide grid above handles interaction betwee
     linear filtering would. The result is 0 at the card and changes sign across it. A NumPy mirror
     (session scratchpad `card_sample_check.py`) reads a flat sheet exactly and a 1-unit tube
     within 0.09 units.
--   *Collision.* In the simulation after the body (so the cards' push is the last before the
-    clamp), as the body's: a point is kept as far off the cards as its target lies, between
+-   *Collision.* In the simulation after the body, with the same contact response: a point is kept as far off the cards as its target lies, between
     0.1 and 0.4 units (`CardMinClearance`, `CardMaxClearance`), moves on with them (a swinging
-    braid carries it aside), and keeps `BodySlide` of its slide along them. A card has no inside,
-    so a point that went through one in a step (it ends behind the plane of the card it started
+    braid carries it aside), and slides along them against friction. A card has no inside,
+    so a point that went through one in a substep (it ends behind the plane of the card it started
     off, near a card facing the other way) goes back to where it began, on its side. Across the
     inside of a braid's tube the far wall faces the other way too, but the point stays in front of
     the near wall's plane, so that is not taken for a crossing. Followers, which have no history,
@@ -968,88 +861,75 @@ collision mesh's distance field. The guide grid above handles interaction betwee
 
 ### Followers (`StrandSkin.cs.hlsl`)
 
-The worker computes cumulative arc lengths on each final strand and its guide. It packs the
-strand fraction as a 16-bit normalized value and the fractional guide index in 5.11 fixed point
-into the last word of each 48-byte control point. Existing files retain their layout. The worker
-rebuilds this word after loading or conversion. A guide samples itself at its exact index.
+The converter gives each strand up to three guides with weights, the nearest hair of its own kind.
+A thread walks each drawn strand from root to tip: each point is its own target moved by the
+guides' drawn offsets at the same distance from the root, less where it is held more firmly than
+they are. Following several, neighbouring strands part smoothly where one guide's hair meets the
+next's. The guides' turn changes only the normal: turning the offset from the guide with it
+would make the offset a lever. The worker packs each point's distance along its strand (unorm16) and
+its place on the first guide (5.11 fixed point) into the last word of the 48-byte control point
+(`BindStrand`).
 
-With simulation enabled a thread walks each drawn strand in root-to-tip order. A free point
-receives the guide's offset at the same rest distance, clamped at the guide tip. The guide
-rotation changes the normal. Tip separation scales the rest offset from the guide.
-The first two points stay on their own skinning. Each follower limits the length of its
-incoming edge. If radial correction amplifies both input displacements, it blends from the
-parent's displacement toward the guide's until the edge reaches the allowed length.
-The LOD fade precedes contact. Each thread can read its own final position and normal
-from the previous draw before overwriting it. The previous normal occupies three unused
-floats in each 48-byte skinned point. An asset change, gap in skinning or mismatched
-camera invalidates that history. Newly drawn strands outside the previous LOD prefix
-use the previous palette and simulated offsets. Plain skinning with simulation disabled
-still runs one thread per point.
+A segment is kept within 1.5% of its length, and each point off the head, the body and the kept
+cards once more, no deeper than its own target. Each thread reads its own final position and normal
+from the previous draw before overwriting them, for motion vectors; an asset change, a gap in
+skinning or another camera invalidates that history, and newly drawn strands use the previous
+palette and offsets. With simulation disabled, one thread runs per point.
 
 ### Settings
 
-The per-style motion settings are TressFX's `TressFXSimulationSettings`, under its names, per
-1/60 s step, with lengths in units:
+Per style, under `motion` in style files; the defaults are straight hair's.
 
-| Setting | Straight | TressFX 4.1 sample (Ratboy mohawk, metres) |
+| Setting | Default | What it is |
 | --- | --- | --- |
-| `vspCoeff` | 0.4 | 0.758 |
-| `vspAccelThreshold` | 1.208 units/step² | 1.208 |
-| `localConstraintStiffness` | 0.5 | 0.908 |
-| `localConstraintsIterations` | 3 | 3 |
-| `globalConstraintStiffness` | 0.408 | 0.408 |
-| `globalConstraintsRange` | 0.4 | 0.308 |
-| `lengthConstraintsIterations` | 16 | 3 |
-| `damping` (`dampingCoeff` in style files) | 0.107 | 0.068 |
-| `gravityMagnitude` | 250 units/s² (full load at 20 units long) | 0.09 |
-| `tipSeparation` | 0 | 0 |
-| `clampPositionDelta` | 20 units/step | 20 (set in code) |
+| `gravity` | 1 | share of Earth's |
+| `stiffness` | 5 units | how long a piece stands out against gravity before it bends over |
+| `hold` | 1 | scales how firmly hair on the head keeps its place |
+| `damping` | 3 /s | how fast motion relative to the head dies out |
+| `airDrag` | 0.8 /s | how fast hair takes on the air's speed |
+| `cohesion` | 0.5 | how much hair styled side by side moves as one |
+| `friction` | 0.5 | against the head, the body and kept hair |
+| `inertia` | 0.7 | share of the head's accelerations and turns the hair lags behind |
+| `windResponse` | 1 | scales the wind |
 
-Plus `simulate` and `windResponse`, as before. The owner-selected defaults use local stiffness
-0.5, damping 0.107, gravity 250 units/s² and braid gravity 50 units/s². Other presets scale
-their previous local stiffness by 0.5/0.908, damping by 0.107/0.068 and gravity by 250/300,
-rounded to three decimal places. Every preset uses the new braid gravity. Saved styles retain
-their explicit values. The earlier tuning and its NumPy comparisons are recorded below:
+`braidMotion` holds a hanging braid's `gravity` (1), `stiffness` (9), `damping` (3) and `inertia`
+(0.5). Styles saved before `0-20-0` hold TressFX's settings, which mean nothing to this solver: they
+take their hair type's motion.
 
--   **`vspCoeff`.** 0.758 carries three quarters of every move of the head rigidly. A 40-unit
-    lock then lifted only 4, 9 and 17 degrees 0.5, 1 and 1.5 s into a fall, as rigid as the
-    hair the owner reported. At 0.4 it streams up (11, 111 and 150 degrees) and trails when
-    running. `0-11-3` raised it to 0.5 (and each other preset by 0.1) to reduce swing, but
-    the owner reported loose hair moving in slow motion after stopping. `0-13-1` restores
-    the previous VSP values and strengthens gravity instead: carrying more head movement
-    rigidly does not strengthen the downward restoring force once the head is still.
--   **Gravity and length passes.** TressFX's sample assets are in metres, so its gravity is
-    about 1% of Earth's. The old 100 units/s² load with 10 length passes made long locks
-    return too slowly after a stop. `0-13-1` uses 300 units/s² for straight and wavy hair,
-    300 for curly, 200 for coily and 350 for locs, with 16 length passes for all presets. A 40-unit,
-    32-point straight lock rests about 3.5% long at this load; using Earth's roughly 687
-    units/s² would stretch it about 7.8% even with 16 passes. Only guides take the extra
-    passes, but their length-constraint work rises 60% from the old straight preset.
-    Scalp strands up to 4 units take a quarter of the selected gravity, linearly rising to
-    full gravity at 20 units: their short segments and global shape constraints otherwise
-    sag too far under the stronger load. This is a constraint-support adjustment, not a
-    physical mass model. Damping, wind response and braid-chain physics are unchanged.
-    Saved styles retain their explicit motion settings. To test the tuning on a custom
-    style without resetting its shape, set VSP, Gravity Magnitude and Length Constraint
-    Iterations to the preset's values in the editor and save it.
--   **`globalConstraintsRange`.** With 0.308 a 40-unit lock streamed nearly level behind a
-    300 units/s run, its tip 29 units off target. 0.4 keeps it at 22.
--   **`damping`** previously used the sample's 0.068. At 0.05 hair trails less when running (16 units for
-    that lock) but swings longer: after a step aside a 20-unit lock's swings shrink to 0.42 of
-    the one before, against about a third at 0.068, and it rises later in a fall (49 degrees
-    1 s in, against 111).
--   **`vspAccelThreshold` and `clampPositionDelta`** keep TressFX's numbers, in units. In the
-    metre-scale sample both are effectively off. In units, 1.208 per step² (about 62 m/s²)
-    passes running (about 14 m/s² at the roots) and turning, and catches snap turns (82 to 216
-    m/s²) and landings, so strands do not stretch on them. 20 units per step is 1,200 units/s.
+State per instance: `HairStrands::GuideState`, 112 bytes per guide point. Per actor with body
+collision: its collision mesh (32 bytes a vertex, 16 a triangle: about 1.5 MB at the
+65,536-triangle budget) and bone palette. Shared by every actor: the skinned collision vertices
+(48 bytes each) and the field (20 bytes a cell, at most 512K cells: 10 MB), grown to the largest
+asked for. Positions are relative to the camera of the simulation that wrote them and shifted by
+the camera's move each frame.
 
-State per instance: `HairStrands::GuideState`, 128 bytes per guide point (a 2,500-guide,
-20-point hair is 6.4 MB). Per actor with body collision: its collision mesh (32 bytes a vertex,
-16 a triangle: about 1.5 MB at the 65,536-triangle budget) and bone palette. Shared by every
-actor: the skinned collision vertices (48 bytes each) and the field (20 bytes a cell, at most
-512K cells: 10 MB), grown to the largest asked for. Positions are relative to the camera of the
-simulation that wrote them and shifted by the camera's move each frame; offsets are camera
-independent.
+## Hair cache (`AssetCache.cpp`, `Preparation.cpp`)
+
+Converting a hair takes 0.2 to 2 seconds of one core; loading a conversion takes 10 to 50 ms.
+Conversions are kept in `HairStrands/Cache` beside the style files, one compressed file each.
+
+-   **The key** is what the conversion depends on but for where the vertices are: texture
+    coordinates and triangles, the texture's alpha and shade as the converter reads them, the flow
+    map, the style's generation fields and `CardsToStrands::kConverterVersion`. **Raise that
+    constant with every change to what `Convert` gives**, or old conversions keep being used.
+-   **One entry serves many heads.** An NPC's head file (FaceGen) holds a copy of each hair part with
+    its vertices moved to fit the head. An entry keeps the vertices it was made from; a mesh that
+    differs is served by moving every strand point, card vertex and joint as the mesh round
+    it moved (`FitTo`), if nearly all vertices moved at most 4 units and none more than 8. Otherwise the mesh is
+    converted and becomes another entry on that key, up to 8.
+-   **Preparation** fills the cache in the background from the main menu on: first the hair part
+    files NPCs have, the most worn first, then the NPCs' head files for hair no part matches (heads
+    are often built with another version of a hair mod than the one installed). `HairNif.cpp` reads the files
+    without the game, giving exactly the mesh `MeshExtract` would; `HairTexture.cpp` reads the same
+    mip from the .dds as the readback takes from the GPU, so both give the same key.
+    `prepared.bin` remembers what was done. Workers run at the lowest priority: half the
+    cores (at most 6) in the main menu, at most 2 in game.
+-   **Measured** on a load order of 1,409 plugins, loose files only (`prepare_check`): 1,056 hair
+    parts and 5,716 head files took 3 to 5 minutes with 6 workers and gave 891 entries, 1.1 GB, at
+    under 500 MB of memory; the next run took 4 seconds and converted nothing. The tool reads only loose
+    files: 560 of those parts lie in archives, which the game reads too, so it takes longer there.
+-   Styles being edited are not stored until saved. Past **Largest Size**, the hair unused the longest is
+    dropped when a preparation starts or ends.
 
 ## Authoring styles
 
@@ -1096,18 +976,9 @@ with no `match` applies to all hair.
     `layerJitter` being for tied hair, see
     [Hair cards to strands](hair-cards-to-strands.md#inputs)), render (`rootWidth`,
     `tipWidth`, `waveAmplitude`, `waveLength`, `curlRadius`, `curlLength`, `curlStart`, `frizz`,
-    `flyaways`) and motion (`chainStiffness`, `chainDamping` and `chainGravity` for hanging
-    braids, and `simulate`,
-    TressFX's `vspCoeff`, `vspAccelThreshold`, `localConstraintStiffness`,
-    `localConstraintsIterations`, `globalConstraintStiffness`, `globalConstraintsRange`,
-    `lengthConstraintsIterations`, `dampingCoeff` (TressFX's `damping`), `gravityMagnitude`,
-    `tipSeparation` and `clampPositionDelta`, per 1/60 s step, and `windResponse`; see
+    `flyaways`) and motion (`simulate`, and the `motion` and `braidMotion` objects; see
     [Settings](#settings)). Tooltips in the editor explain each field. Units are Skyrim units,
-    about 1.4 cm. Motion fields apply live. The motion fields before `0-3-0` (`rootStiffness`,
-    `tipStiffness`, `bendStiffness`, `damping`, `gravity`, `inertia`) are no longer read: saved
-    styles take their hair type's TressFX settings. TressFX's damping is saved as
-    `dampingCoeff` because the old `damping` (0.4: of the velocity relative to the head, per
-    1/60 s) would read as very heavy air drag.
+    about 1.4 cm. Motion fields apply live. Motion fields written before `0-20-0` are not read.
 -   `asset` (since `0-9-0`): a `.skhair` file, relative to `Data`, that the Skyrim Hair
     Designer (skyrim-hair-designer) exported for this hair; its `docs/FORMAT.md` has the
     layout. See [Hair from the designer](#hair-from-the-designer).
@@ -1159,11 +1030,11 @@ over the file beside the NIF.
 
 | Preset | What it changes |
 | --- | --- |
-| Straight | defaults: light clumping, little frizz; TressFX settings as in [Settings](#settings) (VSP 0.4, local 0.5 x 3, global 0.408 over 0.4, length x 16, damping 0.107, gravity 250) |
-| Wavy | per-lock sine waves (period 4); keeps its shape a little more firmly (local 0.512, damping 0.118) |
-| Curly | helical curls (radius 0.35, period 1.6; each clump winds its own way round, up to a fifth tighter or wider), strong clumping, so locks spiral together as ringlets; springy (VSP 0.5, local 0.523 x 4, global 0.45 over 0.5, damping 0.126, gravity 250) |
-| Coily | tight coils from the root (radius 0.18, period 0.45), little clumping (a cloud rather than ringlets), high volume and frizz, denser and thicker strands so the scalp does not show; holds its shape (VSP 0.7, local 0.523 x 4, global 0.6 over 0.8, damping 0.236, gravity 166.667, wind 0.4) |
-| Locs | clump pull 0.95 with twist: strands collapse into twisted ropes (locs, braids, twists); heavy (VSP 0.3, local 0.468, global over 0.3, length x 16, gravity 291.667, wind 0.6) |
+| Straight | defaults: light clumping, little frizz; motion as in [Settings](#settings) |
+| Wavy | per-lock sine waves (period 4); keeps its shape a little more firmly (stiffness 5.5, damping 3.3) |
+| Curly | helical curls (radius 0.35, period 1.6; each clump winds its own way round, up to a fifth tighter or wider), strong clumping, so locks spiral together as ringlets; springy (stiffness 6.5, damping 4, cohesion 0.6, inertia 0.6) |
+| Coily | tight coils from the root (radius 0.18, period 0.45), little clumping (a cloud rather than ringlets), high volume and frizz, denser and thicker strands so the scalp does not show; holds its shape (stiffness 10, hold 4, damping 8, air drag 0.5, cohesion 0.8, inertia 0.35, wind 0.4) |
+| Locs | clump pull 0.95 with twist: strands collapse into twisted ropes (locs, braids, twists); heavy, each swinging on its own (stiffness 8, damping 2.5, air drag 0.35, cohesion 0.2, wind 0.7) |
 
 Short hair (buzz cuts, fades, fuzz) is covered by area seeding, not a preset. Long hair just
 gets more control points, up to 32. Dark hair over a light background shows gaps between
@@ -1204,64 +1075,21 @@ permutation bit.
     checks the compute shaders' syntax (`dxc -T cs_6_0 -HV 2018 -E main` with the same
     includes), and `-Fc` lists the `SkinCB` offsets to compare with `Strands::SkinCB`. It
     does not replace fxc.
--   Test the compiled grid and solver from a Visual Studio developer shell with
-    `cl /std:c++20 /EHsc tools\hair_cards_to_strands\grid_check.cpp d3d11.lib` and
-    `grid_check.exe GuideGrid.cso StrandSim.cso`. It runs both kernels on D3D11 WARP
-    and checks equilibrium, compression, velocity exchange, isolated locks, camera
-    movement and previous-frame history across two steps. Append `StrandSkin.cso`
-    and the `StrandLighting.cso` vertex shader (compile with `VSHADER`, `HAIR` and
-    `SKINNED`) to check prior ribbon positions with stream output.
--   Solver: `python tools/hair_strands_sim_check.py` (a few minutes on 4 cores) runs a NumPy
-    port of `StrandSim.cs.hlsl` and `StrandSkin.cs.hlsl` on the clock `BeginFrame` keeps, for
-    every preset. Locks of 1.5 to 40 units hang from a head that stays still, falls off a
-    cliff, sprints and stops, turns, bows, steps aside, tilts (up to a head on its side) and
-    turns into a shoulder capsule and the head sphere, at 30 to 240 fps and with jittered
-    frame times. It fails if hair at rest sags or stretches past a limit or does not come to
-    rest (the `0-2-2` solver fluttered on a tilted head). The fold checks invert one or
-    two edges of a straight lock on both solver parities, then put the same folds in
-    the rest pose and check that they survive a sprint. It builds the body's distance field as
-    `BodySdf.cpp` and `BodySdf.cs.hlsl` do (inside bands from the five thickness rays, the splat
-    and its cone, the sign, the filtering) from three synthetic bodies, each one closed skin
-    (marching tetrahedra over overlapping parts, about 1.25 units between vertices, as the
-    collision mesh): a bare body; a cuirass standing 2.5 units off the torso with no body under
-    it, as Skyrim armour replaces the body; and the cuirass with a shield on the back, 4 units off
-    it and 2 thick. A field fails if, within 1.5 units outside, it is off by more than 0.45 units
-    (1st and 99th percentiles), if more than 1% of points up to 3 units outside read inside, or if
-    more than 6% of points up to 6 units inside do not. It also fails if hair styled through the
-    shoulder does not come to rest over it, if hair styled on the back does not rest as styled,
-    or if the same hair in the cuirass (2.5 units inside it) does not come to rest on it. A fourth
-    body has an open, single-sided collar standing off the back of the neck, its own source mesh:
-    a band flaring out as it rises and a lip facing down at the top, as the iron cuirass's is
-    after the sheet rule. A short lock hanging 1.5 to 7 units above the lip must read outside
-    everywhere, rest as it does with no body (within 0.1 units) and not shake while the body
-    breathes. Under `0-5-0`'s rules it read 6.3 units inside and ended 6.0 units off its style.
-    Contact-response regressions check that simultaneous body/card push-outs create no sideways
-    velocity, small resting slides stick, larger slides still slip with less energy, and sticking
-    preserves tangential and normal surface motion without duplicating VSP.
-    Repeated 8-unit stair snaps up and down, both at rest and during an existing swing, must
-    preserve the corresponding level-ground offsets within 0.1 units at 30, 60, 144 and
-    240 fps with uneven frame times. Head and body contact must preserve those offsets too.
-    Turning or tipping the head into the shoulder must leave hair out of it and at rest. Breathing,
-    walking, running and turning at 30, 60 and 144 fps must leave drawn hair no more than 0.35
-    units deep, on the bare body and, for a 45-unit lock down to the waist, in the cuirass with
-    the shield, and it must not shake: three or more frames running whose accelerations each
-    reverse the last, by more than 0.35 units. The bodies move rigidly there, so the field is
-    built once in the body's frame and carried along, as the GPU's grid on the actor's axes is;
-    the surface's motion comes from the body's pose this frame and last, and the body's pose is
-    the root's that carries hair through the steps between frames. It also fails if motion differs
-    across frame rates, if long straight, wavy or locs hair does not stream up in a fall, or
-    if any motion does not settle. 1.5- and 3.8-unit scalp locks must stay within 10% of
-    their length of target through one step aside and a 15° turn. Once the head stops, a
-    lock's swing must die down as a pendulum's does: the tip turns back no sooner than 0.25 s
-    after it last did (the `0-2-4` wave turned it back 12 times in 1.5 s), each swing of 0.05
-    units or more is at most 0.6 of the one before, and the lock is still after 3.5 s. A fringe
-    must stay out of an ellipsoid head field walking and sprinting. Wind, extreme settings
-    (every slider at either end) and followers beside and longer than a 3.8-unit guide are
-    checked too. A follower may not stray further than its guide, nor change length by more
-    than 10% (15% in snap turns). Port solver and follow changes to it first, then tune, then
-    to `CardsToStrands::StrandSimulator`, the CPU port tools preview hair with:
-    `--reference FILE` writes trajectories that `tools/hair_cards_to_strands/sim_check.cpp`
-    replays against it (see [Hair cards to strands](hair-cards-to-strands.md#tools)).
+-   Motion, from a Visual Studio developer shell (the build line is at the top of each file in
+    `tools/hair_cards_to_strands/`; each takes under a minute and exits 1 on failure):
+    -   `motion_check.cpp` checks the C++ solver against what hair does: every preset at rest holds
+        its style still; a lock's swing has a pendulum's period and dies down; the same motion
+        gives the same hair at 30 to 144 fps, with uneven frames and at 10 or 32 points; hair held
+        at both ends moves only between them; running, stopping, stairs, sprints, snap turns and
+        head shakes stay within reach, out of the head and unstretched; hair on a shoulder stays
+        on it without shaking; cohesion keeps neighbours together.
+    -   `chain_check.cpp` does the same for hanging braids.
+    -   `gpu_check.cpp` runs `GuideGrid`, `StrandSim`, `StrandSkin` and `StrandLighting`'s vertex shader
+        on D3D11 WARP through the same frames as the C++ solver, with and without cohesion,
+        contacts and wind, and compares guides, followers and motion vectors.
+-   Cache, built the same way: `cache_check.cpp` (stored and fitted hair against converting it),
+    `nif_check.cpp` (`HairNif` against meshes exported from the game's files, and how many NPC heads
+    a cache made from hair parts serves) and `prepare_check.cpp` (a whole preparation run on files on disk).
 -   Converter: `python tools/hair_cards_to_strands/check.py` (needs numpy and scipy; a few
     seconds) builds the `CardsToStrands` module with the host compiler and converts synthetic
     hairstyles: layered long hair, a ponytail, a bob and a buzz cut, with presets, no texture,
@@ -1353,14 +1181,14 @@ Check these first in game:
     overlays). A hair not listed there keeps its cards.
 -   The previous-frame convention (relative to `previousPosAdjust`) matches the game's
     skinned motion vectors. A mismatch would show as ghosting on moving hair with TAA or DLSS.
--   Physics (`0-3-0`): the TressFX port and its defaults are from the NumPy port, not seen
-    in game. With `gravityMagnitude` 0 still hair sits exactly where it did without physics
-    (a visible offset means the follow pass is off); with default gravity, an upright groom should retain its shape. Then jump
-    off something high: long hair should stream up by the end of a long fall. Lower
-    `vspCoeff` gives more swing and lag; higher is more rigid (TressFX's sample: 0.758).
-    Raising gravity beyond a few hundred stretches strands unless `lengthConstraintsIterations`
-    rises with it. Short scalp strands should keep their shape while long hair swings: short
-    hair that flops or kinks would point at `ShortStrandLength` (10 units) in the shader.
+-   Motion (`0-20-0`) is checked against its C++ reference on a software device, never in game.
+    Standing still, hair should lie exactly as styled. Walking, long hair sways with a second or
+    so to come to rest; a camera snap turns it with the head; jumping off something high lifts it.
+    Hair that trembles at rest points at a contact (the body field against the styled shape);
+    hair that lags or leads the head by a frame points at the drawn offsets' interpolation.
+-   The cache (`0-20-0`) reads hair files through the game's own file system, loose or in a BSA; only loose files
+    were tested offline. The log says how many files a preparation went through, converted and
+    could not read. A converted hair's line should then say `from the cache` or `fitted to this head`.
 -   Check outdoor wind against the rain direction and compare the same hairstyle at multiple
     sample counts. Wind response should stay similar as the control point count changes.
 -   The strand colour texture binds at PS `t0`, which is `TexColorSampler` in every Lighting
@@ -1432,11 +1260,9 @@ Check these first in game:
     styled).
 -   Strand shadow maps and self-shadowing beyond Hair Specular's, and deep opacity maps.
     Cards cast the shadows.
--   Hair-hair collision between strands (TressFX has none to port), and strands pushing
-    braids or kept cards (`0-12-0` collides strands with them one way). A grid of strand
-    density and velocity (push out of crowded cells, even out neighbours' velocities) would
-    fit a frame behind, since one thread runs a whole strand through every step; braids
-    feeling the strands would need the grid read back to the CPU.
+-   Contacts between single strands, and strands pushing braids or kept cards. Hair moves with the
+    hair styled beside it ([Cohesion](#cohesion-guidegridcshlsl)), but locks thrown over each
+    other pass through. Braids feeling the strands would need the grid read back to the CPU.
 -   The body field reaches 2.5 units in front of a surface and up to 7.5 behind it. Hair whose
     styled place lies deeper inside armour than that, or that gets deeper than 2.5 units below
     its target in one step, is not pushed out. Just inside that reach a target is pushed all
@@ -1456,16 +1282,6 @@ Check these first in game:
 -   The rebuild waits for what is worn to hold still for 10 frames, and a body morph that leaves
     the eight hashed vertices of each mesh where they were goes unseen until the next change.
 -   Wind from anything but the weather (spells, dragons, player speed beyond air drag).
--   Loading TressFX's own `.tfx` hair files (and `.tfxbone` skinning) as an alternative to
-    converting cards. The simulation already is TressFX's. A `.tfx` file holds guide strands of
-    a fixed point count (float4 positions, `w` the inverse mass, the first two points 0), and
-    a `.tfxbone` file holds bone names and four bone weights per strand. Positions would need
-    TressFX's up axis and scale turned into Skyrim's, bones mapped by name to the skin
-    instance's, and follow strands generated (`GenerateFollowHairs`, where `tipSeparation`
-    matters).
--   The bone capsules (the fallback) still use TressFX's stop response and this frame's pose
-    for every step. Both made hair shake against the `0-4-0` body colliders before they were
-    changed.
 -   Wigs have no head part. Since `0-11-0` their key takes the model of the worn item whose
     attached node holds the geometry (from the actor's biped), so they match on model like head
     parts and load a `.skhair` beside their NIF. A wig no biped slot claims still has no model

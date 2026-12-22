@@ -110,29 +110,25 @@ namespace Strands
 		float curlLength = 1.5f;  // length of one curl turn
 		float curlStart = 0.1f;   // fraction of the strand before curls reach full radius
 		float frizz = 0.02f;
-		float flyaways = 0.02f;  // fraction of strands that stray from the style
+		float flyaways = 0.01f;  // fraction of strands that stray from the style
 
-		// Motion: TressFX 4.1's simulation settings (TressFXSimulationSettings), which the
-		// simulation reads every frame. As in TressFX they apply per step (1/60 s here), with
-		// lengths in units: TressFX's sample values for the threshold and clamp carry over.
+		// Motion: CardsToStrands::StrandMotion, which the simulation reads every frame.
 		bool simulate = true;
-		float vspCoeff = 0.4f;                  // share of the root segment's motion each step passes rigidly to the strand
-		float vspAccelThreshold = 1.208f;       // root pseudo-acceleration (units per step^2) past which that share is 1
-		float localConstraintStiffness = 0.5f;  // how firmly each segment keeps its rest angle to the one before it
-		uint32_t localConstraintsIterations = 3;
-		float globalConstraintStiffness = 0.408f;  // pull towards the styled shape per step, within the global range
-		float globalConstraintsRange = 0.4f;       // fraction of the strand, from the root, the global constraint holds
-		uint32_t lengthConstraintsIterations = 16;
-		float damping = 0.107f;            // velocity lost per step (air drag)
-		float gravityMagnitude = 250.0f;   // units/s^2 for long locks; short scalp strands take a reduced load
-		float tipSeparation = 0.0f;        // how far strands spread from their guide towards the tip
-		float clampPositionDelta = 20.0f;  // largest move of a point in a step, in units
-		float windResponse = 1.0f;         // how much the weather's wind moves the hair
+		float gravity = 1.0f;       // share of Earth's
+		float stiffness = 5.0f;     // units: how long a piece stands out against gravity before it bends over
+		float hold = 1.0f;          // how firmly hair on the head keeps its place
+		float damping = 3.0f;       // 1/s: how fast motion relative to the head dies out
+		float airDrag = 0.8f;       // 1/s: how fast it takes on the air's speed
+		float cohesion = 0.5f;      // 0 to 1: how much hair styled side by side moves as one
+		float friction = 0.5f;      // against the head, the body and kept hair
+		float inertia = 0.7f;       // 0 to 1: share of the head's accelerations and turns it lags behind
+		float windResponse = 1.0f;  // how much the weather's wind moves the hair
 
-		// Motion of braids hanging on chains (CardsToStrands::ChainSettings), per 1/60 s step.
-		float chainStiffness = 0.4f;  // pull back towards the styled shape: 0 limp, 1 rigid
-		float chainDamping = 0.12f;   // velocity lost
-		float chainGravity = 50.0f;   // units/s^2
+		// Motion of braids hanging on chains (CardsToStrands::ChainSettings), in the same units.
+		float braidGravity = 1.0f;
+		float braidStiffness = 9.0f;
+		float braidDamping = 3.0f;
+		float braidInertia = 0.5f;
 
 		bool operator==(const StrandStyle&) const = default;
 
@@ -165,16 +161,14 @@ namespace Strands
 		inline constexpr float kMinPeriod = 0.2f;
 		inline constexpr float kMaxPeriod = 20.0f;
 		inline constexpr float kMaxCurlRadius = 1.5f;
-		inline constexpr float kMaxVspAccelThreshold = 100.0f;
-		inline constexpr uint32_t kMaxLocalIterations = 8;
-		inline constexpr uint32_t kMaxLengthIterations = 16;
-		inline constexpr float kMaxGravityMagnitude = 1400.0f;
-		inline constexpr float kMaxTipSeparation = 2.0f;
-		inline constexpr float kMinClampPositionDelta = 0.5f;
-		inline constexpr float kMaxClampPositionDelta = 200.0f;
+		inline constexpr float kMaxGravity = 2.0f;
+		inline constexpr float kMaxStiffness = 40.0f;
+		inline constexpr float kMaxHold = 10.0f;
+		inline constexpr float kMaxDamping = 20.0f;
+		inline constexpr float kMaxAirDrag = 5.0f;
+		inline constexpr float kMaxFriction = 2.0f;
 		inline constexpr float kMaxWindResponse = 3.0f;
 		inline constexpr size_t kMaxExcludeRects = 32;
-		inline constexpr float kMaxChainGravity = 1400.0f;
 	}
 
 	/** @brief Clamps every field to StyleLimits so a malformed style file cannot break generation. */
@@ -193,6 +187,12 @@ namespace Strands
 	HairPreset GuessPreset(std::string_view a_headPart, std::string_view a_model, std::string_view a_shape);
 
 	std::string_view PresetName(HairPreset a_preset);
+
+	/**
+	 * @brief True for the name of a shape that is modelled as what it is and never becomes strands: a
+	 * collision mesh, a clip or an ornament, solid braids and locs.
+	 */
+	bool IsProtectedShapeName(std::string_view a_name);
 
 	/** @brief Writes every field of a style (the in-game editor saves fully resolved styles). */
 	void StyleToJson(const StrandStyle& a_style, json& o_json);
@@ -230,6 +230,14 @@ namespace Strands
 		int Specificity(const HairKey& a_key) const;
 	};
 
+	/** @brief The style a hair resolves to, and where it comes from. */
+	struct ResolvedStyle
+	{
+		StrandStyle style;
+		bool authored = false;  // from a style entry or an asset file, not automatic
+		std::string source;     // the style or asset file
+	};
+
 	/**
 	 * Loads authored styles from Data/SKSE/Plugins/CommunityShaders/HairStrands/*.json and
 	 * answers which style applies to a hair shape. Files load in name order and UserStyles.json
@@ -257,6 +265,13 @@ namespace Strands
 
 		/** @brief The authored style entry for a hair shape, or nothing if none matches. */
 		std::optional<StyleEntry> Find(const HairKey& a_key) const;
+
+		/**
+		 * @brief The style of a hair shape: its authored entry's, else the asset file beside its nif, else the
+		 * automatic one.
+		 * @param a_flyawayScale Scales the frizz and flyaways of an automatic style.
+		 */
+		ResolvedStyle Resolve(const HairKey& a_key, float a_flyawayScale) const;
 
 		/**
 		 * @brief Saves a resolved style for exactly this hair (head part, model and shape) to

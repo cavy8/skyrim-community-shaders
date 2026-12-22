@@ -28,7 +28,8 @@ namespace Strands
 	 * @brief Loads a hair the Skyrim Hair Designer exported (.skhair) for one shape.
 	 *
 	 * The file holds the designer's conversion part by part, a part being the shapes it converted
-	 * together; its records are RestPoint, StrandInfo and CardVertex, so only bones are mapped:
+	 * together; its records are RestPoint, StrandInfo and CardVertex but for what the simulation
+	 * reads (a point's hold is worked out here). Bones are mapped:
 	 * each bone name to the skin instance's bone of that name (the head bone, with a warning, when
 	 * there is none), chain joints after the skin instance's bones, as GenerateStrands numbers
 	 * them. Format: the designer's docs/FORMAT.md. Pure CPU; safe to run on a worker thread.

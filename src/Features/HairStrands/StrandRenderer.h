@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "AssetCache.h"
 #include "BodySdf.h"
 #include "CardField.h"
 #include "StrandGenerator.h"
@@ -78,21 +79,19 @@ namespace Strands
 	{
 		float4 rotation;
 		float3 position;
-		float pad0;
-		float3 previousPosition;
-		float pad1;
-		float3 previousPreviousPosition;
-		float pad2;
+		float hold;
+		float3 velocity;
+		float restarted;
 		float3 stepOffset;
-		float pad3;
+		float pad0;
 		float3 previousStepOffset;
-		float pad4;
+		float pad1;
 		float3 offset;
-		float pad5;
+		float pad2;
 		float3 previousOffset;
-		float pad6;
+		float pad3;
 	};
-	static_assert(sizeof(GuidePoint) == 128);
+	static_assert(sizeof(GuidePoint) == 112);
 
 	inline constexpr uint32_t kMaxColliders = 8;
 
@@ -121,37 +120,48 @@ namespace Strands
 		float guidance;
 
 		float3 eyeShift;
-		uint32_t steps;
+		uint32_t step;
 
 		float3 previousToCurrent;
-		float firstStep;
+		uint32_t steps;
 
+		float firstStep;
 		float stepFraction;
 		float displayAlpha;
 		float stepTime;
+
+		// CardsToStrands::StrandMotion.
 		float teleportDistance;
+		float gravity;  // units/s^2
+		float stiffness;
+		float holdScale;
 
-		// TressFX's simulation settings, in units and per step.
 		float damping;
-		float localStiffness;
-		float globalStiffness;
-		float globalRange;
+		float airDrag;
+		float cohesion;
+		float friction;
 
-		float gravity;
-		float vspCoeff;
-		float vspAccelThreshold;
-		float clampPositionDelta;
+		// CardsToStrands::HeadTurn, camera-relative.
+		float4 carriedTurn;
+		float4 excessTurn;
+		float3 excessFrom;
+		float excessPad0;
+		float3 excessTo;
+		float excessPad1;
 
-		uint32_t localIterations;
-		uint32_t lengthIterations;
-		float tipSeparation;
+		float3 wind;  // units/s
+		float windTime;
+
+		float inertia;
 		uint32_t colliderCount;
+		uint32_t chainBoneBase;  // palette bones from here on are chain joints (hanging braids)
+		uint32_t historyPoints;
 
 		float3 headFieldCentre;  // skin space
 		float bodyMinClearance;  // units
 
-		float4 wind[4];
 		float4 colliders[kMaxColliders * 2];
+		float4 previousColliders[kMaxColliders * 2];  // last frame's, taken along by the turn's excess
 		// The body's distance field (BodySdf.h), this frame's.
 		float4 bodyToGrid[3];  // camera-relative position to grid cells
 		float3 bodyGridSize;
@@ -159,19 +169,16 @@ namespace Strands
 		float3 bodyTexel;
 		float bodyTrust;         // units
 		float4 bodyRootMove[3];  // a camera-relative point's move with the actor's root over the frame
-
-		uint32_t chainBoneBase;  // palette bones from here on are chain joints (hanging braids)
-		uint32_t gridStep;
-		uint32_t historyPoints;
-		uint32_t pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SkinCB);
-	static_assert(sizeof(SkinCB) == 208 + kMaxColliders * 32 + 144);
+	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 128);
 
 	/** @brief Global options the renderer reads every frame (owned by the HairStrands feature). */
 	struct RenderSettings
 	{
 		bool autoConvert = true;
+		bool useCache = true;       // look conversions up in the asset cache, and add new ones
+		float flyawayScale = 1.0f;  // scales the frizz and flyaways of hair without a style of its own
 		bool playerOnly = false;
 		uint32_t maxActors = 6;
 		float densityScale = 1.0f;
@@ -250,7 +257,7 @@ namespace Strands
 	class StrandRenderer
 	{
 	public:
-		explicit StrandRenderer(StyleLibrary& a_library);
+		StrandRenderer(StyleLibrary& a_library, const AssetCache& a_cache);
 		~StrandRenderer();
 
 		/** @brief Once per frame before the world renders: job completion, eviction, budget. */
@@ -344,7 +351,7 @@ namespace Strands
 		 * @param io_palette This frame's skin-to-world rows (absolute translations), a_bones bones.
 		 * @return The palette's bone count with the chains.
 		 */
-		uint32_t SimulateChains(Instance& a_instance, RE::NiSkinInstance* a_skin, std::vector<float4>& io_palette, uint32_t a_bones, const float3& a_eye);
+		uint32_t SimulateChains(Instance& a_instance, std::vector<float4>& io_palette, uint32_t a_bones, const float3& a_eye);
 		/** @brief Draws the cards a hair keeps, with the pass's state; a_depthOnly: their alpha-tested depth only. */
 		void DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly);
 		/** @brief The shader once compiled (null until then); requests the compile on first call. a_failure is logged if it fails. */
@@ -369,7 +376,7 @@ namespace Strands
 		 * @param o_body    Whether (and how far round the head) to build the body field.
 		 * @return false if the hair is not simulated this frame (plain skinning).
 		 */
-		bool PrepareSimulation(Instance& a_instance, RE::NiSkinInstance* a_skin, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb, BodyRequest& o_body);
+		bool PrepareSimulation(Instance& a_instance, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb, BodyRequest& o_body);
 		/**
 		 * @brief Builds a_instance's head field from its actor's head mesh (the Face head part),
 		 * once per asset. Leaves it empty, and the head sphere in use, if the actor has no
@@ -385,10 +392,11 @@ namespace Strands
 		/** @brief BodySdf.cs.hlsl's kernels once compiled (null members until then). */
 		BodySdfPrograms GetBodyPrograms();
 		/**
-		 * @brief The head sphere (without a head field) and, when the hair hangs from a humanoid head and
-		 * a_bodyCapsules is set (its actor has no collision mesh), neck, torso and arm capsules.
+		 * @brief Takes this frame's capsules for a_instance's hair, world space, keeping last frame's:
+		 * the head sphere first (without a head field), then, when the hair hangs from a humanoid
+		 * head, neck, torso and arm capsules.
 		 */
-		uint32_t GatherColliders(const Instance& a_instance, const BodySkeleton& a_skeleton, const std::vector<float4>& a_palette, uint32_t a_frameBone, const float3& a_eye, bool a_bodyCapsules, float4* o_colliders) const;
+		void GatherColliders(Instance& a_instance, RE::NiSkinInstance* a_skin, const std::vector<float4>& a_palette, uint32_t a_bones) const;
 		/** @brief Draws the strands with the bound pass state; a_depthOnly draws depth alone, and only if the pass writes depth. */
 		void Draw(Instance& a_instance, ShaderVariant& a_variant, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly);
 		ID3D11RasterizerState* GetNoCullState(ID3D11RasterizerState* a_current);
@@ -399,6 +407,7 @@ namespace Strands
 		void RestoreHiddenViewport();
 
 		StyleLibrary& library;
+		const AssetCache& cache;
 		RenderSettings settings;
 		uint32_t frame = 0;
 		uint32_t libraryGeneration = 0;
@@ -429,16 +438,10 @@ namespace Strands
 		std::unique_ptr<BodyCollision> bodyCollision;
 		std::unique_ptr<CardField> cardField;
 
-		// Simulation clock, advanced once per frame: fixed steps shared by all hair (none while
-		// paused), where in the frame they end, and how far the frame is past the last one.
-		float frameDeltaTime = 0.0f;
-		float simAccumulator = 0.0f;  // time since the last step
-		uint32_t frameSteps = 0;
-		float firstStepFraction = 0.0f;
-		float stepFraction = 0.0f;
-		float displayAlpha = 0.0f;
-		uint64_t simulationStep = 0;          // steps so far, TressFX's frame count for the wind's swell
-		std::array<float4, 4> windCorners{};  // the weather's wind as TressFX's four vectors, before a style's response
+		// Simulation clock, advanced once per frame: fixed steps shared by all hair, none while paused.
+		CardsToStrands::SimClock simClock;
+		CardsToStrands::SimFrame simFrame;
+		float3 wind;  // the weather's, units/s, before a style's response
 		uint32_t nextAssetSerial = 0;
 
 		std::unique_ptr<ConstantBuffer> drawCB;

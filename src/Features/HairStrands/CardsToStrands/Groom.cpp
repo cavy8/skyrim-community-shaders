@@ -28,6 +28,7 @@ namespace CardsToStrands
 		constexpr float kRegionFade = 0.25f;                          // hair thins out over the last share of maxGuideDistance
 		constexpr float kTurnNear = 0.5f;                             // a guide carried to a root turns with the surface fully up to this far along it...
 		constexpr float kTurnFar = 2.5f;                              // ...and not at all from here on
+		constexpr float kJoinSlope = 2.5f;                            // a root ahead of its guide is on it this many times its lead further on
 		constexpr float kUVJitter = 0.03f;                            // strands sample the texture up to this far either side of their guide's line
 		constexpr float kRootClearance = 1.0f;                        // the clearance grows to its full over this length from the root
 		constexpr float kVolumeHeight = 3.0f;                         // the cards' hair counts cards up to this far off the surface
@@ -312,7 +313,13 @@ namespace CardsToStrands
 			return a_shape.centre + io_direction * SurfaceRadius(a_shape, io_direction);
 		}
 
-		/** Keeps a strand out of a surface, its root where it is: the Skyrim Hair Designer's KeepOutside. */
+		/**
+		 * Keeps a strand out of a surface, its root where it is: the Skyrim Hair Designer's KeepOutside.
+		 * With a_keepSource the strand has a shape to keep (hair laid by a card, which may lie inside the
+		 * fitted shell near its new root and hang freely below it): its points inside are lifted straight
+		 * out and the others stay. Turning segments, as is right for hair drawn freehand, would swing a
+		 * point past the next one, and the strand would run back on itself.
+		 */
 		void KeepOutside(Vec3* io_points, uint32_t a_count, const HeadShape& a_shape, float a_clearance, bool a_keepSource = false)
 		{
 			const auto inside = [&](const Vec3& a_p, float a_c, Vec3& o_out) {
@@ -335,6 +342,10 @@ namespace CardsToStrands
 				Vec3 out;
 				if (!inside(io_points[j], clearance, out))
 					continue;
+				if (a_keepSource) {
+					io_points[j] = out;
+					continue;
+				}
 				// Turn the segment about the point before it, outwards, just far enough that its end
 				// lies outside; unless no turn reaches outside (the point before lies against the
 				// surface too), when the point is simply pushed out.
@@ -353,14 +364,8 @@ namespace CardsToStrands
 					target = turned(hi);
 				}
 				const Vec3 delta = target - io_points[j];
-				if (a_keepSource) {
-					// A rebound card may lie inside the fitted shell near its new root, then hang
-					// freely below it. Correct contact locally; moving its whole tail loses that layer.
-					io_points[j] = target;
-				} else {
-					for (uint32_t k = j; k < a_count; ++k)
-						io_points[k] += delta;
-				}
+				for (uint32_t k = j; k < a_count; ++k)
+					io_points[k] += delta;
 			}
 		}
 
@@ -1080,19 +1085,27 @@ namespace CardsToStrands
 			} else if (a_reserved != Strand::kNone) {
 				spread *= kLayerGap / std::max(kLayerGap, spread.Length());
 			}
+			// Its depth in the lock turns with the guide from point to point: from the root's direction
+			// straight to a point's, hair rising off its root to hang back down has no one way to turn.
+			Vec3 carried = wide ? depth : spread, before = firstWay;
+			// A root ahead of its guide's start (a guide off the surface there has no point beside it to
+			// start from) joins it far enough on that the hair never runs back to do so.
+			const float joined = cardMade ? std::max(kTurnFar, kTurnNear + kJoinSlope * (a_root - anchor).Dot(firstWay)) : kTurnFar;
 			for (uint32_t k = 0; k < points; ++k) {
 				const float along = ownLength * static_cast<float>(k) / static_cast<float>(points - 1);
 				const Vec3 o = cardMade ? g.root + EvenAt(g.offsets.data(), points, g.length, start + along) - anchor : g.offsets[k];
-				const float settle = SmoothBetween(kTurnNear, kTurnFar, along);
+				const float settle = SmoothBetween(kTurnNear, joined, along);
 				// Translating a card-made guide's entire length by the root offset widens the curtain
 				// and carries the front locks across the face.
-				const Vec3 way = NormalizedOr(EvenAt(g.offsets.data(), points, g.length, start + along + 0.1f) - EvenAt(g.offsets.data(), points, g.length, start + along - 0.1f), firstWay);
+				const Vec3 way = NormalizedOr(EvenAt(g.offsets.data(), points, g.length, start + along + 0.1f) - EvenAt(g.offsets.data(), points, g.length, start + along - 0.1f), before);
+				carried = Turn(before, way).Apply(carried);
+				before = way;
 				Vec3 rootOffset;
 				if (wide) {
 					const Guide::Width at = widthAt(start + along);
-					rootOffset = (anchor - a_root + at.across * (place * (place < 0.0f ? at.left : at.right)) + Turn(firstWay, way).Apply(depth)) * settle;
+					rootOffset = (anchor - a_root + at.across * (place * (place < 0.0f ? at.left : at.right)) + carried) * settle;
 				} else if (cardMade) {
-					rootOffset = (anchor - a_root + Turn(firstWay, way).Apply(spread)) * settle;
+					rootOffset = (anchor - a_root + carried) * settle;
 				}
 				o_curve[k] = Vec3::Lerp(turn.Apply(o), o, settle) + rootOffset;
 			}
@@ -1338,14 +1351,14 @@ namespace CardsToStrands
 				const Vec3 binormal = tangent.Cross(normal);
 				const float t = static_cast<float>(k) / static_cast<float>(n - 1);
 				const float s = ownLength * t;
-				const float frizz = frizzAmount * t * t + (flyaway ? 0.4f * t : 0.0f);
+				const float frizz = frizzAmount * t * t + (flyaway ? 0.25f * t : 0.0f);
 				Vec3 offset;
 				if (frizz > 0.0f) {
 					const Vec3 noise = Noise3(s * 1.5f, random.frizz);
 					offset += (normal * noise.x + binormal * noise.y + tangent * (0.5f * noise.z)) * frizz;
 				}
 				if (flyaway)
-					offset += normal * (0.6f * t * t);
+					offset += normal * (0.35f * t * t);
 				moved[k] = own[k] + offset;
 			}
 			std::copy_n(moved.begin(), n, own.begin());
