@@ -23,18 +23,21 @@ namespace CardsToStrands
 		constexpr float kGuidePull = 0.5f;                            // a strand's shape: this share its own guide's, the rest the field's...
 		constexpr float kGuidePullSpread = 0.3f;                      // ...give or take this much, strand by strand
 		constexpr float kLockDepth = 0.7f;                            // card-made hair rooted this far along the flow from its guide's root lies this share of it under the guide's hair (before it: over), up to kLayerGap
-		constexpr float kAlikeShape = 0.3f;      // guides parting by less than this share of their common length blend
-		constexpr float kRegionFade = 0.25f;     // hair thins out over the last share of maxGuideDistance
-		constexpr float kTurnNear = 0.5f;        // a guide carried to a root turns with the surface fully up to this far along it...
-		constexpr float kTurnFar = 2.5f;         // ...and not at all from here on
-		constexpr float kUVJitter = 0.03f;       // strands sample the texture up to this far either side of their guide's line
-		constexpr float kRootClearance = 1.0f;   // the clearance grows to its full over this length from the root
-		constexpr float kVolumeHeight = 3.0f;    // the cards' hair counts cards up to this far off the surface
-		constexpr float kCardCell = 0.5f;        // CardHair's grid
-		constexpr uint32_t kCoarseCells = 64;    // a side of a cube face, for finding the cells near a guide
-		constexpr float kMaxOblique = 2.0f;      // a cell's area counts the surface's slant up to this
-		constexpr uint32_t kMaxPerSide = 16383;  // cells a side: what a cell key holds
-		constexpr float kNormalStep = 0.03f;     // radians, for the surface's normal
+		constexpr float kRootShare = 0.5f;                            // x guideSpacing: a card-made guide's lock is taken to be at least this wide each way at its roots
+		constexpr float kAlikeShape = 0.3f;                           // guides parting by less than this share of their common length blend
+		constexpr float kRegionFade = 0.25f;                          // hair thins out over the last share of maxGuideDistance
+		constexpr float kTurnNear = 0.5f;                             // a guide carried to a root turns with the surface fully up to this far along it...
+		constexpr float kTurnFar = 2.5f;                              // ...and not at all from here on
+		constexpr float kUVJitter = 0.03f;                            // strands sample the texture up to this far either side of their guide's line
+		constexpr float kRootClearance = 1.0f;                        // the clearance grows to its full over this length from the root
+		constexpr float kVolumeHeight = 3.0f;                         // the cards' hair counts cards up to this far off the surface
+		constexpr float kHeldHeight = 2.5f;                           // held hair this close to the scalp covers it
+		constexpr float kHeldMargin = 0.15f;                          // a root this much nearer to loose hair than to held may grow
+		constexpr float kCardCell = 0.5f;                             // CardHair's grid
+		constexpr uint32_t kCoarseCells = 64;                         // a side of a cube face, for finding the cells near a guide
+		constexpr float kMaxOblique = 2.0f;                           // a cell's area counts the surface's slant up to this
+		constexpr uint32_t kMaxPerSide = 16383;                       // cells a side: what a cell key holds
+		constexpr float kNormalStep = 0.03f;                          // radians, for the surface's normal
 		constexpr uint32_t kRootStream = 0x6A09E667u;
 		constexpr uint32_t kClumpStream = 0xBB67AE85u;
 		constexpr uint32_t kSubClumpStream = 0x3C6EF372u;
@@ -69,6 +72,15 @@ namespace CardsToStrands
 		}
 
 		float Hash01(uint32_t a_x) { return (Mix(a_x) >> 8) * (1.0f / 16777216.0f); }
+
+		/** A uniform number in [0, 1) for a root, from where it lies. */
+		float RootRandom(const Vec3& a_root)
+		{
+			uint32_t key = 0x510E527Fu;
+			for (int c = 0; c < 3; ++c)
+				key = Mix(key ^ static_cast<uint32_t>(static_cast<int32_t>(std::lround(a_root[c] * 1000.0f))));
+			return Hash01(key);
+		}
 
 		/** Uniform numbers in [0, 1) for one thing (a cell, a guide) from its own key (as CardsToStrands.cpp's KeyedRandom). */
 		class KeyedRandom
@@ -199,6 +211,21 @@ namespace CardsToStrands
 			out.normal = NormalizedOr(Vec3::Lerp(a.normal, b.normal, f), out.normal);
 			out.uv = a.uv + (b.uv - a.uv) * f;
 			return out;
+		}
+
+		Guide::Width Between(const Guide::Width& a_a, const Guide::Width& a_b, float a_f)
+		{
+			// Across the same way at both.
+			const bool turned = a_a.across.Dot(a_b.across) < 0.0f;
+			const Vec3 across = turned ? -a_b.across : a_b.across;
+			return { NormalizedOr(Vec3::Lerp(a_a.across, across, a_f), a_a.across), std::lerp(a_a.left, turned ? a_b.right : a_b.left, a_f), std::lerp(a_a.right, turned ? a_b.left : a_b.right, a_f) };
+		}
+
+		Guide::Width WidthAt(const std::vector<Guide::Width>& a_widths, const std::vector<float>& a_arc, float a_s)
+		{
+			float f = 0.0f;
+			const uint32_t i = Locate(a_arc, a_s, f);
+			return Between(a_widths[i], a_widths[std::min<size_t>(i + 1, a_widths.size() - 1)], f);
 		}
 
 		/** A point at arclength a_s along evenly spaced points (a_length long in all), clamped to its ends. */
@@ -651,7 +678,7 @@ namespace CardsToStrands
 
 	}
 
-	std::shared_ptr<const CardHair> MakeCardHair(std::vector<Vec3> a_points, const HeadShape& a_surface)
+	std::shared_ptr<const CardHair> MakeCardHair(std::vector<Vec3> a_points, const HeadShape& a_surface, const std::vector<Vec3>& a_held)
 	{
 		auto hair = std::make_shared<CardHair>();
 		hair->centre = a_surface.centre;
@@ -686,6 +713,13 @@ namespace CardsToStrands
 			}
 		hair->volume = std::move(spread);
 		hair->scalpGrid.Build(hair->scalpPoints, kCardCell);
+		for (const Vec3& p : a_held) {
+			Vec3 direction = NormalizedOr(p - a_surface.centre, Vec3(0.0f, 0.0f, 1.0f));
+			if ((p - a_surface.centre).Length() - SurfaceRadius(a_surface, direction) < kHeldHeight)
+				hair->heldPoints.push_back(ScalpRoot(a_surface, direction));
+		}
+		if (!hair->heldPoints.empty())
+			hair->heldGrid.Build(hair->heldPoints, kCardCell);
 		hair->points = std::move(a_points);
 		CellGrid& grid = hair->grid;
 		grid.Build(hair->points, kCardCell);
@@ -764,6 +798,11 @@ namespace CardsToStrands
 				out.offsets[k] = out.features[k].position - path[0];
 			}
 			out.offsets[0] = {};
+			if (const auto& widths = groom.guides[g].widths; widths.size() == in.size()) {
+				out.widths.resize(points);
+				for (uint32_t k = 0; k < points; ++k)
+					out.widths[k] = WidthAt(widths, arc, out.length * static_cast<float>(k) / static_cast<float>(points - 1));
+			}
 			out.valid = true;
 			roots[g] = out.root;
 		}
@@ -841,7 +880,14 @@ namespace CardsToStrands
 		groom.cards->scalpGrid.Query(a_root, reach, [&](uint32_t i) {
 			distance = std::min(distance, (groom.cards->scalpPoints[i] - a_root).Length());
 		});
-		return 1.0f - SmoothBetween(0.3f, reach, distance);
+		// Held hair covers its scalp: a lock lying over it springs from among it, not from a patch of
+		// roots on top.
+		bool covered = false;
+		if (!groom.cards->heldPoints.empty())
+			groom.cards->heldGrid.Query(a_root, reach, [&](uint32_t i) {
+				covered = covered || (groom.cards->heldPoints[i] - a_root).Length() < std::min(distance + kHeldMargin, reach);
+			});
+		return covered ? 0.0f : 1.0f - SmoothBetween(0.3f, reach, distance);
 	}
 
 	// Rebinding separate locks onto the scalp can give hundreds of guides the
@@ -1014,8 +1060,26 @@ namespace CardsToStrands
 			const Vec3 outward = NormalizedOr(across.Cross(firstWay), g.normal);
 			const float flow = start > 0.0f ? start : std::min((a_root - g.root).Dot(firstWay), 0.0f);
 			Vec3 spread = across * (a_root - anchor).Dot(across) - outward * std::clamp(kLockDepth * flow, -kLayerGap, kLayerGap);
-			if (a_reserved != Strand::kNone)
+			// Where the root lies across the lock, -1 to 1: it keeps that place as the lock widens
+			// and narrows with the card.
+			const auto widthAt = [&](float a_s) {
+				const float x = std::clamp(a_s / std::max(g.length, 1e-6f), 0.0f, 1.0f) * static_cast<float>(points - 1);
+				const uint32_t k = std::min(static_cast<uint32_t>(x), points - 2);
+				return Between(g.widths[k], g.widths[k + 1], x - static_cast<float>(k));
+			};
+			const bool wide = cardMade && !g.widths.empty();
+			float place = 0.0f;
+			Vec3 depth;
+			if (wide) {
+				const Guide::Width at = widthAt(start);
+				const float side = (a_root - anchor).Dot(at.across);
+				const float reach = std::max(side < 0.0f ? at.left : at.right, kRootShare * groom.settings.guideSpacing);
+				// Roots borrowed from round about for a lock wider than its roots lie anywhere in it.
+				place = a_reserved != Strand::kNone && std::abs(side) > reach ? 2.0f * RootRandom(a_root) - 1.0f : std::clamp(side / reach, -1.0f, 1.0f);
+				depth = spread - across * spread.Dot(across);
+			} else if (a_reserved != Strand::kNone) {
 				spread *= kLayerGap / std::max(kLayerGap, spread.Length());
+			}
 			for (uint32_t k = 0; k < points; ++k) {
 				const float along = ownLength * static_cast<float>(k) / static_cast<float>(points - 1);
 				const Vec3 o = cardMade ? g.root + EvenAt(g.offsets.data(), points, g.length, start + along) - anchor : g.offsets[k];
@@ -1023,7 +1087,13 @@ namespace CardsToStrands
 				// Translating a card-made guide's entire length by the root offset widens the curtain
 				// and carries the front locks across the face.
 				const Vec3 way = NormalizedOr(EvenAt(g.offsets.data(), points, g.length, start + along + 0.1f) - EvenAt(g.offsets.data(), points, g.length, start + along - 0.1f), firstWay);
-				const Vec3 rootOffset = cardMade ? (anchor - a_root + Turn(firstWay, way).Apply(spread)) * settle : Vec3();
+				Vec3 rootOffset;
+				if (wide) {
+					const Guide::Width at = widthAt(start + along);
+					rootOffset = (anchor - a_root + at.across * (place * (place < 0.0f ? at.left : at.right)) + Turn(firstWay, way).Apply(depth)) * settle;
+				} else if (cardMade) {
+					rootOffset = (anchor - a_root + Turn(firstWay, way).Apply(spread)) * settle;
+				}
 				o_curve[k] = Vec3::Lerp(turn.Apply(o), o, settle) + rootOffset;
 			}
 			o_start = start;
@@ -1369,8 +1439,9 @@ namespace CardsToStrands
 		{
 			Vec3 root, normal;
 			float length = 0.0f;
-			std::vector<StrandPoint> points;  // m, evenly spaced, the first on the surface
-			std::vector<Vec3> offsets;        // those points from the root
+			std::vector<StrandPoint> points;   // m, evenly spaced, the first on the surface
+			std::vector<Vec3> offsets;         // those points from the root
+			std::vector<Guide::Width> widths;  // the lock's at those points, if the card guide has them
 			int32_t cardGuide = -1;
 		};
 		std::vector<Sample> samples;
@@ -1418,6 +1489,11 @@ namespace CardsToStrands
 					sample.points[k] = p;
 				}
 				sample.points[0].position = sample.root;
+				if (card.widths.size() == card.points.size()) {
+					sample.widths.resize(m);
+					for (uint32_t k = 0; k < m; ++k)
+						sample.widths[k] = WidthAt(card.widths, arc, start + sample.length * static_cast<float>(k) / static_cast<float>(m - 1));
+				}
 				sample.offsets.resize(m);
 				for (uint32_t k = 0; k < m; ++k)
 					sample.offsets[k] = sample.points[k].position - sample.root;
@@ -1600,6 +1676,7 @@ namespace CardsToStrands
 			Guide guide;
 			guide.cardGuide = s.cardGuide;
 			guide.points = s.points;
+			guide.widths = s.widths;
 			for (uint32_t pass = 0; pass < kSmoothing; ++pass) {
 				for (uint32_t k = 0; k < m; ++k)
 					smoothed[k] = guide.points[k].position;

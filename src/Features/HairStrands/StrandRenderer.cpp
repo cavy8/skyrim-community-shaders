@@ -22,6 +22,7 @@ namespace Strands
 		constexpr uint32_t kAssetEvictFrames = 1800;    // unused this long: free the asset
 		constexpr uint32_t kMinDrawnStrands = 64;
 		constexpr float kLodHysteresis = 1.05f;
+		constexpr float kPaintedCurlCoherence = 0.95f;     // painted locks curl as one, their strands a little apart
 		constexpr float kHiddenViewportOrigin = 30000.0f;  // past any render target, even scaled by dynamic resolution
 		constexpr float kHiddenViewportSize = 1024.0f;     // big enough to read the dynamic resolution scale back from
 
@@ -319,7 +320,7 @@ namespace Strands
 			if (name.starts_with("virtual"))
 				return true;
 			for (const auto token : { "collision", "collider", "proxy", "hairpin", "hairband", "hairtie", "barrette", "bead", "jewel",
-			         "ornament", "earring", "tiara", "dread", "locs", "cornrow", "braid", "plait" })
+					 "ornament", "earring", "tiara", "dread", "locs", "cornrow", "braid", "plait" })
 				if (name.find(token) != std::string::npos)
 					return true;
 			return false;
@@ -678,6 +679,7 @@ namespace Strands
 		uint32_t pointsPerStrand = 0;
 		float averageLength = 0.0f;
 		SeedMode seedingUsed = SeedMode::Roots;
+		CardsToStrands::PaintedCurl paintedCurl;
 		uint32_t guideCount = 0;
 		int32_t headBone = -1;
 		float3 headCentre;
@@ -731,6 +733,7 @@ namespace Strands
 		std::string source;
 		StrandStyle style;
 		uint32_t styleGeneration = UINT32_MAX;
+		uint32_t paintedCurlFrom = 0;  // the serial of the asset whose painted curl the automatic style took
 
 		std::shared_ptr<Asset> asset;      // drawn
 		std::shared_ptr<Asset> nextAsset;  // generating for a changed style
@@ -1015,6 +1018,7 @@ namespace Strands
 			asset->pointsPerStrand = data->pointsPerStrand;
 			asset->averageLength = data->averageLength;
 			asset->seedingUsed = data->seedingUsed;
+			asset->paintedCurl = data->paintedCurl;
 			asset->guideCount = data->guideCount;
 			asset->headBone = data->headBone;
 			asset->headCentre = data->headCentre;
@@ -1072,6 +1076,8 @@ namespace Strands
 						data->flowMapShare > 0.0f ? std::format(", flow map on {:.0f}% of the hair", data->flowMapShare * 100.0f) : std::string(),
 						conversion.cardGuides, conversion.redundantGuides, conversion.rootedGuides, conversion.continuedGuides, conversion.mergedGuides, conversion.bridgedGuides, conversion.droppedGuides,
 						conversion.gatheredGuides, conversion.tiedGuides);
+					if (const auto& curl = asset->paintedCurl)
+						logger::info("[HairStrands] {}: painted with {} {:.2f} units long swinging {:.2f} to either side", asset->key, curl.coiled ? "curls" : "waves", curl.length, curl.amplitude);
 					if (asset->cardIndexCount > 0)
 						logger::info("[HairStrands] {}: {} of {} triangles kept as cards ({} braids, ties or buns), {} of them on {} chains ({} joints)", asset->key, conversion.cardTriangles + conversion.chainTriangles,
 							conversion.totalTriangles, conversion.wovenPieces, conversion.chainTriangles, asset->chains.size(), asset->chainBoneCount);
@@ -1350,6 +1356,7 @@ namespace Strands
 		const auto guess = GuessPreset(a_instance.key.headPart, a_instance.key.model, a_instance.key.shape);
 		a_instance.authored = false;
 		a_instance.edited = false;
+		a_instance.paintedCurlFrom = 0;
 
 		if (auto entry = library.Find(a_instance.key)) {
 			a_instance.style = StyleFromJson(entry->style, guess);
@@ -2411,7 +2418,10 @@ namespace Strands
 		cb.curlStart = style.curlStart;
 		cb.frizz = style.frizz;
 		cb.flyaways = style.flyaways;
-		cb.curlCoherence = style.clumpStrength;
+		// Hair of no chosen type curls where, and in the locks, its cards are painted.
+		const bool asPainted = style.preset == HairPreset::Auto && asset.paintedCurl;
+		cb.curlCoherence = asPainted ? kPaintedCurlCoherence : style.clumpStrength;
+		cb.curlAsPainted = asPainted;
 		drawCB->Update(cb);
 
 		// A hair kept wholly as cards: only its cards.
@@ -2679,6 +2689,12 @@ namespace Strands
 		}
 		if (!instance->asset || instance->asset->state != Asset::State::Ready)
 			return;
+		// Hair without a style of its own waves and curls as its cards are painted.
+		if (!instance->authored && !instance->edited && instance->paintedCurlFrom != instance->asset->serial) {
+			instance->paintedCurlFrom = instance->asset->serial;
+			if (const auto& curl = instance->asset->paintedCurl)
+				ApplyPaintedCurl(instance->style, curl.amplitude, curl.length, curl.coiled);
+		}
 		// A fading actor keeps its cards: strands have no alpha to fade with.
 		if (a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f)
 			return;

@@ -39,7 +39,9 @@ namespace HairStrands
 		float Random;
 		uint Guide;  // the simulated strand this one follows (itself for a guide)
 		float ClumpRandom;
-		float Width;  // relative: scales RootWidth and TipWidth (1 for converted hair)
+		float Width;      // relative: scales RootWidth and TipWidth (1 for converted hair)
+		uint Curl;        // how curly the cards are painted along it: four unorm8 from root to tip
+		float CurlShift;  // added to the distance from the root its waves and curls are drawn from
 	};
 
 	struct SkinnedPoint

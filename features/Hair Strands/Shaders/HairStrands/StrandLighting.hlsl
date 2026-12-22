@@ -77,7 +77,8 @@ cbuffer StrandDraw : register(b7)
 
 	float PreviousWidthScale;
 	float PreviousMinWidthPerDistance;
-	float2 DrawPad;
+	uint CurlAsPainted;  // 1: waves and curls only where the cards are painted with them (StrandInfo::Curl)
+	float DrawPad;
 };
 
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);
@@ -197,24 +198,40 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	{
 		const float phase = HairStrandsVS::TwoPi * lerp(info.Random, info.ClumpRandom, CurlCoherence);
 		const float curlRamp = smoothstep(0.0, max(CurlStart, 1e-3), t);
-		const float curlAngle = HairStrandsVS::TwoPi * s / CurlLength + phase;
+		// Each clump winds its own way round, a little tighter or wider than the next.
+		const float hand = frac(info.ClumpRandom * 41.7) < 0.5 ? 1.0 : -1.0;
+		const float size = lerp(0.8, 1.2, frac(info.ClumpRandom * 7.31));
+		const float curlFrequency = hand * HairStrandsVS::TwoPi / (CurlLength * size);
+		const float curlRadius = CurlRadius * size;
+		const float curlAngle = curlFrequency * (s + info.CurlShift) + phase;
 		const float2 radial = float2(cos(curlAngle), sin(curlAngle));
-		offset.xy += CurlRadius * curlRamp * radial;
+		offset.xy += curlRadius * curlRamp * radial;
 		// Local derivative with respect to arc length, including both root ramps.
 		// High frequency frizz only perturbs position to keep highlights stable.
 		const float curlSpan = max(CurlStart, 1e-3);
 		const float u = saturate(t / curlSpan);
 		const float curlRate = 6.0 * u * (1.0 - u) / (curlSpan * max(info.Length, 1e-4));
-		slope += CurlRadius * (curlRate * radial + (curlRamp * HairStrandsVS::TwoPi / CurlLength) * float2(-radial.y, radial.x));
+		slope += curlRadius * (curlRate * radial + (curlRamp * curlFrequency) * float2(-radial.y, radial.x));
 
 		const float wavePlane = info.ClumpRandom * 3.14159265;
 		const float2 waveDir = float2(sin(wavePlane), cos(wavePlane));
-		const float waveAngle = HairStrandsVS::TwoPi * s / WaveLength + info.ClumpRandom * 6.0;
+		const float waveAngle = HairStrandsVS::TwoPi * (s + info.CurlShift) / WaveLength + info.ClumpRandom * 6.0;
 		const float waveRamp = smoothstep(0.0, 0.2, t);
 		const float v = saturate(5.0 * t);
 		const float waveRate = 30.0 * v * (1.0 - v) / max(info.Length, 1e-4);
 		offset.xy += WaveAmplitude * waveRamp * sin(waveAngle) * waveDir;
 		slope += WaveAmplitude * (waveRate * sin(waveAngle) + waveRamp * (HairStrandsVS::TwoPi / WaveLength) * cos(waveAngle)) * waveDir;
+
+		// How strongly the cards show them here; it changes too slowly to add to the slope.
+		[branch] if (CurlAsPainted)
+		{
+			const float4 painted = float4(info.Curl & 0xFF, (info.Curl >> 8) & 0xFF, (info.Curl >> 16) & 0xFF, info.Curl >> 24) / 255.0;
+			const float key = 3.0 * saturate(t);
+			const float strength = key < 1.0 ? lerp(painted.x, painted.y, key) : key < 2.0 ? lerp(painted.y, painted.z, key - 1.0) :
+			                                                                                 lerp(painted.z, painted.w, key - 2.0);
+			offset *= strength;
+			slope *= strength;
+		}
 
 		const bool flyaway = frac(info.Random * 13.37) < Flyaways;
 		const float frizz = Frizz * t * t + (flyaway ? 0.4 * t : 0.0);

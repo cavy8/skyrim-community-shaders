@@ -230,7 +230,7 @@ namespace
 		if (!out)
 			throw std::runtime_error(std::string("cannot write ") + a_path);
 		Put(out, 0x52535443u);  // "CTSR"
-		Put(out, 3u);
+		Put(out, 4u);
 		Put(out, a_result.pointsPerStrand);
 		Put(out, a_result.StrandCount());
 		Put(out, a_result.guideCount);
@@ -327,6 +327,13 @@ namespace
 			Put(out, s.cell);
 		for (const auto& s : a_result.strands)
 			Put(out, s.groomGuide);
+		Put(out, a_result.paintedCurl.amplitude);
+		Put(out, a_result.paintedCurl.length);
+		Put(out, static_cast<uint32_t>(a_result.paintedCurl.coiled));
+		for (const auto& s : a_result.strands) {
+			Put(out, s.curl);
+			Put(out, s.curlShift);
+		}
 	}
 }
 

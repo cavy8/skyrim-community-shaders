@@ -141,7 +141,9 @@ namespace
 			float tip = .05f;
 			float wave = .2f, waveLength = 4.f, radius = .3f, period = 1.6f;
 			float start = .15f, frizz = .2f, flyaways = .4f, coherence = .9f;
-			float previousWidth = 1.f, previousFloor = .001f, pad[2]{};
+			float previousWidth = 1.f, previousFloor = .001f;
+			UINT curlAsPainted = 1;
+			float pad = 0;
 		} draw;
 		static_assert(sizeof(Draw) == 96);
 		Constants settings;
@@ -157,8 +159,17 @@ namespace
 		for (auto& p : points)
 			p.normal = { 0, 1, 0 };
 		float bones[6][4] = { { 1 }, { 0, 1 }, { 0, 0, 1 }, { 1 }, { 0, 1 }, { 0, 0, 1 } };
-		const float info[5] = { 6.2f, .2f, 0, .7f, 1 };
-		Buffer rest(3, sizeof(Rest), read, points), palette(6, 16, read), strands(1, 20, read, info);
+		// Mirrors HairStrands::StrandInfo: painted straight at the root and curly at the tip.
+		const struct
+		{
+			float length = 6.2f, random = .2f;
+			UINT guide = 0;
+			float clumpRandom = .7f, width = 1.f;
+			UINT curl = 0xFFC08000;
+			float curlShift = 1.3f;
+		} info;
+		static_assert(sizeof(info) == 28);
+		Buffer rest(3, sizeof(Rest), read, points), palette(6, 16, read), strands(1, sizeof(info), read, &info);
 		Buffer skinned(3, 48, read | D3D11_BIND_UNORDERED_ACCESS);
 		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), drawCB(1, sizeof(Draw), D3D11_BIND_CONSTANT_BUFFER);
 		Buffer output(vertices, stride, D3D11_BIND_STREAM_OUTPUT), staging(vertices, stride, 0);

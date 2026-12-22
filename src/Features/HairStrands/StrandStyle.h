@@ -69,14 +69,14 @@ namespace Strands
 		// Generation: changing any of these rebuilds the strand asset.
 		SeedMode seeding = SeedMode::Auto;
 		FlowAxis flowAxis = FlowAxis::Auto;
-		float density = 20.0f;           // tied hair (a ponytail's tail): strands per unit of card width (Area: per square unit x 4)
-		float segmentLength = 1.0f;      // control-point spacing
-		float lengthScale = 1.0f;        // fraction of the traced length kept
-		float volume = 0.15f;            // lift off the card surface towards the tip
-		float layerJitter = 0.12f;       // random root offset along the normal, for depth
-		float clumpStrength = 0.25f;     // pull towards the clump centre towards the tip
-		float clumpSize = 1.5f;          // units between clump centres; also the card width each line traced along the cards stands for
-		float clumpTwist = 0.0f;         // turns per unit around the clump centre (locs, twists)
+		float density = 20.0f;        // tied hair (a ponytail's tail): strands per unit of card width (Area: per square unit x 4)
+		float segmentLength = 1.0f;   // control-point spacing
+		float lengthScale = 1.0f;     // fraction of the traced length kept
+		float volume = 0.15f;         // lift off the card surface towards the tip
+		float layerJitter = 0.12f;    // random root offset along the normal, for depth
+		float clumpStrength = 0.25f;  // pull towards the clump centre towards the tip
+		float clumpSize = 1.5f;       // units between clump centres; also the card width each line traced along the cards stands for
+		float clumpTwist = 0.0f;      // turns per unit around the clump centre (locs, twists)
 		// Hair rooted on the scalp grows from guides made from the cards, as one field
 		// (CardsToStrands::GroomSettings).
 		float scalpDensity = 30.0f;      // strands per square unit of scalp, matching GroomSettings
@@ -182,6 +182,12 @@ namespace Strands
 
 	/** @brief Returns the defaults of a preset (Auto returns Straight's). */
 	StrandStyle MakePresetStyle(HairPreset a_preset);
+
+	/**
+	 * @brief Gives a style the waves or curls its cards are painted with (CardsToStrands::PaintedCurl),
+	 * and the motion of hair that wavy or curly. Leaves every generation field as it is.
+	 */
+	void ApplyPaintedCurl(StrandStyle& io_style, float a_amplitude, float a_length, bool a_coiled);
 
 	/** @brief Guesses a preset from the hair's editor ID, model path and shape name. */
 	HairPreset GuessPreset(std::string_view a_headPart, std::string_view a_model, std::string_view a_shape);

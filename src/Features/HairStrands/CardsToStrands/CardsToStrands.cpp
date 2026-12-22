@@ -131,6 +131,10 @@ namespace CardsToStrands
 		constexpr float kMaxScalpRadius = 14.0f;
 
 		// Binding card guides to the scalp (BindToScalp).
+		constexpr float kFlipHeight = 2.0f;       // a guide ending this close above the scalp...
+		constexpr float kFlipRise = 0.6f;         // ...having risen this share of its length from farther out is upside down
+		constexpr float kStandHeight = 1.5f;      // so is one from this far off the scalp...
+		constexpr float kStandUpright = 0.75f;    // ...straight down onto it: the cosine to the scalp's normal
 		constexpr float kAttachHeight = 1.25f;    // a card guide starting this close above the scalp grows from it
 		constexpr float kMergeRadius = 4.0f;      // how far from hair already rooted a card guide may start and still continue it
 		constexpr float kMergeAlignment = 0.3f;   // and how closely the two must run alike (cosine)
@@ -150,20 +154,35 @@ namespace CardsToStrands
 		constexpr float kMinCoverageShare = 0.35f;  // a sparsely painted card guide keeps at least this share of its strands
 		constexpr float kFullCoverage = 0.6f;       // mean alpha along a card guide that counts as fully painted
 		constexpr float kMaxUVOffset = 0.25f;
-		constexpr float kMaxShareReach = 2.0f;     // x spacing: a clump reaches this far across its card each way at most, to its share of it
+		// Making up for cards the hair grown from guides leaves bare (FillCards).
+		constexpr float kFillStep = 0.5f;      // strands are looked for this often along them
+		constexpr float kFillEvery = 1.0f;     // and the cards measured this often along their guides
+		constexpr float kFillWindow = 0.8f;    // this wide a piece of the card at a time
+		constexpr float kFillDepth = 0.5f;     // hair this far over the card covers it...
+		constexpr float kFillUnder = 0.15f;    // ...and this far under it: any deeper it may lie in the skin
+		constexpr float kFillDensity = 30.0f;  // strands per unit of card width that cover it
+		constexpr float kFillBare = 0.25f;     // a card guide with less than this share missing is left alone
+		constexpr size_t kFillRows = 3;        // judged by its barest places, this many
+		constexpr float kMinRoundness = 0.6f;  // a sleeve rounder than this is a loc or a braid (ProtectGeometry)
+		// Which way undecided cards run (ChooseFlow).
+		constexpr float kFlowBeside = 1.5f;        // cards this near lie beside each other
+		constexpr float kFlowBesideShare = 0.3f;   // a card follows its neighbours once this share of it has some
+		constexpr float kFlowBesideWeight = 2.0f;  // against its own shape and the texels it shares
+		constexpr uint32_t kFlowPasses = 5;
+		constexpr float kMaxShareReach = 2.0f;         // x spacing: a clump reaches this far across its card each way at most, to its share of it
 		constexpr float kShareWidthPercentile = 0.8f;  // a clump's strand count is set by its width this far up its widths along the card
-		constexpr uint32_t kShareSmoothing = 3;    // 1-2-1 passes over a clump's widths along its guide
-		constexpr uint32_t kShareStride = 2;       // a clump's width is measured at every this many samples of its guide
-		constexpr float kMaxFillReach = 3.0f;      // units: Settings::fill 1 lets a clump reach this far past its card's edge
-		constexpr float kFillAlignment = 0.7f;     // a gap fills only between hair running this alike (cosine)
-		constexpr float kFillLayerSlope = 0.5f;    // and lying beside it, not above or below (rise over distance)
-		constexpr float kScalpRootShare = 0.5f;   // strands rooted where their card guide starts; the rest along the stretch it lies on the scalp
-		constexpr float kMaxRootAlong = 0.6f;     // and no further along it than this share of its length, so none is a stub
-		constexpr float kRedundantRadius = 0.5f;  // x spacing: a card guide running this close to a longer one...
-		constexpr float kRedundantShare = 0.8f;   // ...over this share of its length repeats it
-		constexpr float kFragmentLength = 0.35f;  // a card guide shorter than this share of its sheet's long hair...
-		constexpr float kFragmentRadius = 1.0f;   // ...running within this x spacing of a longer one...
-		constexpr float kFragmentShare = 0.5f;    // ...over this share of its length is a fragment of it
+		constexpr uint32_t kShareSmoothing = 3;        // 1-2-1 passes over a clump's widths along its guide
+		constexpr uint32_t kShareStride = 2;           // a clump's width is measured at every this many samples of its guide
+		constexpr float kMaxFillReach = 3.0f;          // units: Settings::fill 1 lets a clump reach this far past its card's edge
+		constexpr float kFillAlignment = 0.7f;         // a gap fills only between hair running this alike (cosine)
+		constexpr float kFillLayerSlope = 0.5f;        // and lying beside it, not above or below (rise over distance)
+		constexpr float kScalpRootShare = 0.5f;        // strands rooted where their card guide starts; the rest along the stretch it lies on the scalp
+		constexpr float kMaxRootAlong = 0.6f;          // and no further along it than this share of its length, so none is a stub
+		constexpr float kRedundantRadius = 0.5f;       // x spacing: a card guide running this close to a longer one...
+		constexpr float kRedundantShare = 0.8f;        // ...over this share of its length repeats it
+		constexpr float kFragmentLength = 0.35f;       // a card guide shorter than this share of its sheet's long hair...
+		constexpr float kFragmentRadius = 1.0f;        // ...running within this x spacing of a longer one...
+		constexpr float kFragmentShare = 0.5f;         // ...over this share of its length is a fragment of it
 
 		// Hair that is not loose (FindWoven, BindToScalp, LabelTriangles). Spreads are twice the
 		// standard deviation along a piece's principal axes.
@@ -175,6 +194,9 @@ namespace CardsToStrands
 		constexpr float kTubeElongation = 1.5f;     // ...this much longer than thick...
 		constexpr float kTubeAlignment = 0.6f;      // ...and its hair runs along it (a curl's spiral runs round it)
 		constexpr float kTubeClosed = 0.75f;        // a tube surrounds its axis: of its cross-sections' directions, this share holds hair
+		constexpr float kOrnamentStreaks = 0.2f;    // a sheet whose painted streaks agree less than this may be no hair...
+		constexpr float kOrnamentExtent = 10.0f;    // ...if it is smaller than this (units)...
+		constexpr float kOrnamentHeight = 2.0f;     // ...or lies this close to the head all along
 		constexpr float kPlaitStreaks = 0.4f;       // a texture whose painted streaks agree less than this shows a plait...
 		constexpr float kPlaitTubeMaxWidth = 4.5f;  // ...and a tube textured so may be this thick
 		constexpr float kSliceLength = 1.5f;        // cross-sections, this thick
@@ -197,18 +219,121 @@ namespace CardsToStrands
 		constexpr float kSeamBlend = 2.0f;       // a chain's cards blend into the head's skin over this distance from cards kept on the head...
 		constexpr float kOffAxisRadii = 4.0f;    // ...and from this many of its radii off its line (at least kMinOffAxis) outwards
 		constexpr float kMinOffAxis = 4.0f;
-		constexpr float kSealLength = 1.0f;      // where strands grow out of kept cards, this much of their own cards is drawn too...
-		constexpr float kSealedHair = 5.0f;      // ...for hair at least this long...
-		constexpr float kMaxSealShare = 0.35f;   // ...on a sheet it would not cover more of than this
-		constexpr float kGatherReach = 1.5f;     // hair ending this close to a braid on the head, or a chain's root, is gathered into it
-		constexpr float kTuftStart = 0.7f;       // hair starting past this share of a chain's length grows from it
-		constexpr float kTieRadius = 2.5f;       // tails starting this close together share a tie
-		constexpr float kTieReach = 2.5f;        // rooted hair ending this close to where tails start runs into their tie
-		constexpr uint32_t kMinTieFeeders = 4;   // card guides gathered into a tie, at least...
-		constexpr uint32_t kMinTieTails = 6;     // a tie holds a tail of this many card guides at least (a few carrying on below others are a layer)
-		constexpr float kMinTieSpread = 4.0f;    // ...coming from roots this far apart...
-		constexpr float kTieConvergence = 2.0f;  // ...converging from roots this many times further apart than their tips...
-		constexpr float kMaxTieHeight = 3.0f;    // ...at a tie this close to the scalp
+		constexpr float kSealLength = 1.0f;     // where strands grow out of kept cards, this much of their own cards is drawn too...
+		constexpr float kSealedHair = 5.0f;     // ...for hair at least this long...
+		constexpr float kMaxSealShare = 0.35f;  // ...on a sheet it would not cover more of than this
+		constexpr float kGatherReach = 1.5f;    // hair ending this close to a braid on the head, or a chain's root, is gathered into it
+		constexpr float kTuftStart = 0.7f;      // hair starting past this share of a chain's length grows from it
+		constexpr float kMaxTieHeight = 3.0f;   // a ring this close to the scalp is a tie or a band
+
+		// How hair is worn (StudyStyle), judged from streamlines over every sheet.
+		constexpr float kStudyStep = 0.5f;   // the streamlines are sampled this far apart
+		constexpr float kStudyReach = 1.5f;  // hair this close is worn alike...
+		constexpr float kStudyPull = 0.15f;  // ...as strongly as this, against its own evidence
+		constexpr uint32_t kStudyPasses = 40;
+		constexpr float kPastTip = 0.6f;     // hair ends in the open if none lies this far past its tip
+		constexpr float kLoopTurn = 2.6f;    // a roll or a loop turns this far one way (radians)
+		constexpr float kTailHeight = 3.0f;  // hair ending this far off the head swings
+		// Woven hair.
+		constexpr float kWovenAbove = 0.0f;     // a streamline scoring more than this is woven...
+		constexpr uint32_t kMinWovenLines = 4;  // ...with this many others...
+		constexpr float kMinWovenSure = 0.3f;   // ...of which this share is shaped, looped or crossed by other hair
+		constexpr float kStrayShare = 0.06f;    // hair crossing on the head, but less than this share of all of it, is no plait
+		constexpr float kBraidGap = 2.5f;       // woven hair hanging this close to a braid carries it on
+		constexpr float kAlongside = 3.0f;      // hair beside a braid this far back from its end lies along it, not into it
+		constexpr float kPlaitedLength = 8.0f;  // hair this long may be plaited or loose:
+		constexpr float kPlaitBelow = 5.0f;     // a plait hangs on this far below the hair that runs into it...
+		constexpr float kPlaitedShare = 0.4f;   // ...which is this share of the long hair on its side of the head
+		constexpr float kPlaitHair = 4.0f;      // held hair this near a hanging braid, and this far from the head, is part of it
+		constexpr float kPlaitHairHeight = 5.0f;
+		// Gathers: where hair lying on the head runs together from all round.
+		constexpr float kGatherRadius = 2.0f;
+		constexpr size_t kMaxGathers = 24;
+		constexpr float kMinGatheredRun = 2.0f;  // hair lying on the head for less than this arrives nowhere
+		constexpr float kTailLength = 3.0f;      // hair running on this far off the head leaves it...
+		constexpr float kLeaveRadius = 3.5f;     // ...from a gather this close...
+		constexpr float kFanRadius = 5.0f;       // ...or this close, away from the head: a tail fans out from its tie
+		// Waists: where hanging hair is drawn in by a tie, off the head.
+		constexpr float kWaistRadius = 2.0f;
+		constexpr uint32_t kMinWaist = 10;      // streamlines through one, to look at it...
+		constexpr uint32_t kMinWaistHair = 15;  // ...and to be one
+		constexpr float kWaistSpan = 6.0f;      // the hair is compared with itself this far up and down...
+		constexpr float kWaistRatio = 3.3f;     // ...where it is this many times wider...
+		constexpr float kWaistShare = 0.55f;    // ...and this share of the hair about the waist runs through it...
+		constexpr float kWaistScore = 2.1f;     // ...the two multiplied reaching this
+		constexpr float kMaxWaistHeight = 12.0f;
+		constexpr float kPlaitReach = 10.0f;  // a plait hanging this close below ties it too
+		// Layers.
+		constexpr float kLayerReach = 1.2f;   // a lock's tip this near held hair running on is a layer of it
+		constexpr float kPulledShare = 4.0f;  // a sheet with this many times more held hair than loose is pulled into its tie
+		// Hair that is still by itself: clipped short, painted on, or set standing.
+		constexpr float kClippedHeight = 1.2f;   // hair this close to the scalp...
+		constexpr float kClippedShare = 0.9f;    // ...over this share of its sheet...
+		constexpr float kClippedLength = 4.5f;   // ...and this short on average is clipped...
+		constexpr float kClippedNape = 3.5f;     // ...as is short hair no further off than this among it
+		constexpr float kClippedSheet = 0.05f;   // a sheet with this share of all the hair may be clipped by itself
+		constexpr float kSetHair = 0.1f;         // hair clipped or standing is at least this share of a style that has any
+		constexpr float kStubbleStreaks = 0.2f;  // painted streaks agreeing less than this show no hair running any way
+		constexpr float kStandStraight = 0.8f;   // hair standing off the head is this straight: its chord over its length
+		constexpr float kStandShare = 0.4f;      // this much of a sheet's hair standing, all of it is a crest
+
+		// Solids, scraps and pieces of woven hair (KeepOrnaments, HangSolids, AbsorbPatches, BundleHanging).
+		constexpr float kMinHairArea = 300.0f;  // surface of a mesh: less is a ribbon, a clip or a feather, not a hairstyle
+		constexpr float kMinSolidHair = 4.0f;   // a closed body smaller than this is a clip or a bead
+		constexpr float kLocRadius = 0.8f;      // one no thicker than this is a loc, not a braid that takes in hair on its way
+		constexpr float kSolidReach = 1.5f;     // a solid mostly this near hanging woven hair hangs on it
+		constexpr float kLobeReach = 1.2f;      // tubes meeting this closely follow one another down a braid
+		constexpr float kPatchArea = 6.0f;      // loose hair no bigger than this is a scrap
+		constexpr float kPatchSize = 5.0f;
+		constexpr float kBranchLength = 5.0f;  // two parts of a braid this long, joined near the head, swing by themselves
+		constexpr float kKnotRatio = 3.0f;     // a piece shorter than this many of its radii is a knot, and does not swing
+		constexpr float kKnotExtent = 9.0f;    // hanging hair no bigger than this may be a bun or a knot
+		constexpr float kScrapReach = 2.0f;    // a hanging piece mostly this near one much bigger...
+		constexpr double kScrapShare = 0.2;    // ...so that it has less than this share of its area, is part of it
+		constexpr double kSameBraid = 2.0;     // tubes whose ends are this close together (summed) are the strands of one braid
+
+		// Strands laid along the locks painted on the cards (FollowPaint).
+		constexpr float kPaintRow = 0.4f;        // the paint is read this often along a card guide...
+		constexpr float kPaintColumn = 0.25f;    // ...and across the card...
+		constexpr float kPaintPast = 3.0f;       // ...this far past the guide's share of it
+		constexpr float kPaintBeyond = 8.0f;     // a lock may run on this far past where its guide ends
+		constexpr float kPaintSmooth = 1.5f;     // turns shorter than this either way are curls (MeasureCurl), not the way a lock runs
+		constexpr int32_t kPaintBeside = 2;      // columns to either side it is smoothed over
+		constexpr float kPaintSteepest = 1.2f;   // sideways per unit along
+		constexpr float kPaintSpring = 0.2f;     // a strand is drawn back to its own place on the card by this share a unit, where that is painted...
+		constexpr float kPaintLoose = 0.05f;     // ...and by this where it is not
+		constexpr float kPaintSettle = 2.5f;     // and leaves it over this length from its root
+		constexpr float kPaintReach = 0.75f;     // a strand running off the paint turns to paint up to this close, each by its own share of it...
+		constexpr float kPaintTurn = 0.6f;       // ...by this much a unit...
+		constexpr float kPaintGap = 0.4f;        // ...and ends where it finds none for this long
+		constexpr float kPaintEnds = 0.6f;       // ...once it is this share of its length along
+		constexpr float kPaintTipDepth = 0.12f;  // of the depth a lock has at its root, left at its tip
+		constexpr float kPaintDeep = 0.35f;      // it keeps it all over this share of its length
+		constexpr float kPaintOverlap = 0.45f;   // strands spread this far into the lock beside theirs, so no gap shows between
+		constexpr float kPaintLift = 1.5f;       // a strand further off its card than this is not laid along it
+
+		// Waves and curls painted on the cards (MeasureCurl).
+		constexpr float kCurlStep = 0.1f;              // the painted direction is read this often along a card guide
+		constexpr int kCurlTrend = 30;                 // steps to either side whose mean direction is the lock's own, not its curl
+		constexpr int kCurlLags = 80;                  // the longest wave looked for, in steps
+		constexpr uint32_t kCurlMinSteps = 25;         // a guide shorter than this shows no wave
+		constexpr float kCurlMinSwing = 0.3f;          // sine of the angle painted hair swings through (rms) to be wavy...
+		constexpr float kCurlMinShare = 0.2f;          // ...over this share of the hair
+		constexpr float kCurlMinHair = 50.0f;          // summed length of card guides to tell by
+		constexpr float kCurlMinLength = 1.1f;         // a shorter period is the weave of a painted braid
+		constexpr float kCurlFade = 0.12f;             // paint swinging no more than this is straight
+		constexpr float kCurlRegularity = 0.18f;       // paint is this unlike itself half a wave on, against its swing...
+		constexpr float kCurlLongRegularity = 0.085f;  // ...and this much more per unit its waves are longer than 2.2
+		constexpr float kCurlApart = 0.5f;             // paint this far across a card...
+		constexpr float kCrimpShared = 0.58f;          // ...swinging this much alike is a crimp, else coils...
+		constexpr float kCrimpRegularity = 0.5f;       // ...helped by this share of how regularly it repeats...
+		constexpr float kCoilSwing = 0.6f;             // ...unless it swings further than any crimp
+		constexpr float kCoilMaxLength = 3.5f;         // longer than this, each going its own way, are locks laid over one another
+		constexpr uint32_t kCurlMap = 64;              // cells across the texture
+		constexpr float kCoilSpacing = 3.0f;           // coiled locks lie this many curl radii apart...
+		constexpr float kWaveReach = 2.0f;             // crimped strands this close, halfway down, wave in step...
+		constexpr float kWaveSpread = 0.12f;           // ...but for this share of the difference two clumps' waves may have
+		constexpr float kCoilPull = 0.5f;              // ...their strands drawn this far together
 
 		struct Triangle
 		{
@@ -225,8 +350,10 @@ namespace CardsToStrands
 			int32_t sameAs = -1;   // an earlier triangle on the same welded vertices (dropped as its copy)
 			float streaks = 1.0f;  // how clearly the painted strands its UV island samples run one way (PaintedAxes coherence)
 			bool fromFlowMap = false;
-			bool preserve = false;  // solid or unmappable island, retains its original skin
-			bool valid = false;  // converted: flow, tracing, strands
+			bool preserve = false;    // solid or unmappable island, retains its original skin
+			bool strandTube = false;  // preserved, but hair: a braid or a loc built as a tube
+			bool ornament = false;    // preserved, and no hair at all (KeepOrnaments)
+			bool valid = false;       // converted: flow, tracing, strands
 		};
 
 		/** A braid, twist, tie or bun: woven hair that stays cards, swinging on a chain when it hangs free. */
@@ -238,8 +365,10 @@ namespace CardsToStrands
 			std::vector<uint32_t> chosenAway;
 			Region region = Region::Cards;  // Cards or Chain
 			int32_t chain = -1;
-			int32_t line = -1;    // its centre line in lines when it hangs as a braid, chain or not (all of it chosen away)
-			bool forced = false;  // chosen by hand
+			int32_t line = -1;      // its centre line in lines when it hangs as a braid, chain or not (all of it chosen away)
+			bool forced = false;    // chosen by hand
+			bool bundle = false;    // locks hanging side by side, sharing a chain
+			bool gathered = false;  // lies flat on the head, drawn to where it is tied or woven
 		};
 
 		struct TraceSample
@@ -349,29 +478,83 @@ namespace CardsToStrands
 			explicit PointGrid(float a_cell) :
 				cell(a_cell) {}
 
-			void Insert(const Vec3& a_p, const T& a_value) { cells[Key(a_p)].push_back(a_value); }
+			void Insert(const Vec3& a_p, const T& a_value)
+			{
+				if (2 * (entries.size() + 1) > slots.size())
+					Grow();
+				const uint64_t key = CellKey(Coord(a_p.x), Coord(a_p.y), Coord(a_p.z));
+				uint32_t& slot = slots[Find(key)];
+				if (slot == kEmpty) {
+					slot = static_cast<uint32_t>(entries.size());
+					entries.push_back({ key, {} });
+				}
+				entries[slot].values.push_back(a_value);
+			}
 
 			/** @brief Calls a_f(value) for every entry in the cells within a_radius of a_p. */
 			template <class F>
 			void Query(const Vec3& a_p, float a_radius, F&& a_f) const
 			{
-				const int32_t r = static_cast<int32_t>(std::ceil(a_radius / cell));
-				const int32_t cx = Coord(a_p.x), cy = Coord(a_p.y), cz = Coord(a_p.z);
-				for (int32_t dz = -r; dz <= r; ++dz)
-					for (int32_t dy = -r; dy <= r; ++dy)
-						for (int32_t dx = -r; dx <= r; ++dx)
-							if (const auto it = cells.find(CellKey(cx + dx, cy + dy, cz + dz)); it != cells.end())
-								for (const T& value : it->second)
+				if (entries.empty())
+					return;
+				const int32_t x1 = Coord(a_p.x + a_radius), y1 = Coord(a_p.y + a_radius), z1 = Coord(a_p.z + a_radius);
+				for (int32_t z = Coord(a_p.z - a_radius); z <= z1; ++z)
+					for (int32_t y = Coord(a_p.y - a_radius); y <= y1; ++y)
+						for (int32_t x = Coord(a_p.x - a_radius); x <= x1; ++x)
+							if (const uint32_t slot = slots[Find(CellKey(x, y, z))]; slot != kEmpty)
+								for (const T& value : entries[slot].values)
 									a_f(value);
+			}
+
+			/** @brief True if a_test(value) holds for any entry in the cells within a_radius of a_p. */
+			template <class F>
+			bool Any(const Vec3& a_p, float a_radius, F&& a_test) const
+			{
+				if (entries.empty())
+					return false;
+				const int32_t x1 = Coord(a_p.x + a_radius), y1 = Coord(a_p.y + a_radius), z1 = Coord(a_p.z + a_radius);
+				for (int32_t z = Coord(a_p.z - a_radius); z <= z1; ++z)
+					for (int32_t y = Coord(a_p.y - a_radius); y <= y1; ++y)
+						for (int32_t x = Coord(a_p.x - a_radius); x <= x1; ++x)
+							if (const uint32_t slot = slots[Find(CellKey(x, y, z))]; slot != kEmpty)
+								if (std::ranges::any_of(entries[slot].values, a_test))
+									return true;
+				return false;
 			}
 
 		private:
 			int32_t Coord(float a_v) const { return static_cast<int32_t>(std::floor(a_v / cell)); }
-			uint64_t Key(const Vec3& a_p) const { return CellKey(Coord(a_p.x), Coord(a_p.y), Coord(a_p.z)); }
+			/** @brief The slot holding a_key, or the empty one it would take. */
+			size_t Find(uint64_t a_key) const
+			{
+				size_t slot = static_cast<size_t>((a_key * 0x9E3779B97F4A7C15ull) >> 32) & (slots.size() - 1);
+				while (slots[slot] != kEmpty && entries[slots[slot]].key != a_key)
+					slot = (slot + 1) & (slots.size() - 1);
+				return slot;
+			}
+			void Grow()
+			{
+				slots.assign(std::max<size_t>(2 * slots.size(), 64), kEmpty);
+				for (uint32_t i = 0; i < entries.size(); ++i)
+					slots[Find(entries[i].key)] = i;
+			}
 
+			struct Cell
+			{
+				uint64_t key;
+				std::vector<T> values;
+			};
+			static constexpr uint32_t kEmpty = UINT32_MAX;
 			float cell;
-			std::unordered_map<uint64_t, std::vector<T>> cells;
+			std::vector<Cell> entries;
+			std::vector<uint32_t> slots;  // open addressing into entries, a power of two and at most half full
 		};
+
+		/** @brief True if a point of a_grid lies within a_radius of a_p. */
+		bool Near(const PointGrid<Vec3>& a_grid, const Vec3& a_p, float a_radius)
+		{
+			return a_grid.Any(a_p, a_radius, [&](const Vec3& a_q) { return (a_q - a_p).LengthSquared() <= a_radius * a_radius; });
+		}
 
 		/** Eigenvalues (largest first) and unit eigenvectors of a symmetric 3x3 matrix, by Jacobi rotations. */
 		void SymmetricEigen(std::array<std::array<double, 3>, 3> a_m, std::array<double, 3>& o_values, std::array<Vec3, 3>& o_vectors)
@@ -479,7 +662,10 @@ namespace CardsToStrands
 		class PaintedAxes
 		{
 		public:
-			explicit PaintedAxes(const CoverageImage& a_mask)
+			static constexpr uint32_t kLock = 85;     // smoothing radii to a texture: the way whole locks run...
+			static constexpr uint32_t kStrand = 256;  // ...and the way the strands do, round each curl
+
+			PaintedAxes(const CoverageImage& a_mask, uint32_t a_detail)
 			{
 				if (a_mask.width < 8 || a_mask.height < 8 || a_mask.shade.size() != static_cast<size_t>(a_mask.width) * a_mask.height)
 					return;
@@ -501,7 +687,7 @@ namespace CardsToStrands
 					}
 				}
 				for (auto* channel : { &xx, &xy, &yy })
-					Smooth(*channel);
+					Smooth(*channel, static_cast<int32_t>(std::max(1u, std::max(width, height) / a_detail)));
 			}
 
 			bool Empty() const { return xx.empty(); }
@@ -535,9 +721,8 @@ namespace CardsToStrands
 
 		private:
 			/** Box filter over (2r+1)^2 texels, wrapping like the hair's sampler. */
-			void Smooth(std::vector<float>& io_values) const
+			void Smooth(std::vector<float>& io_values, int32_t a_radius) const
 			{
-				const auto radius = static_cast<int32_t>(std::max(1u, std::max(width, height) / 85));
 				std::vector<float> line;
 				const auto pass = [&](uint32_t a_count, uint32_t a_lines, size_t a_step, size_t a_lineStep) {
 					const auto n = static_cast<int32_t>(a_count);
@@ -546,11 +731,11 @@ namespace CardsToStrands
 					for (uint32_t l = 0; l < a_lines; ++l) {
 						float* values = io_values.data() + l * a_lineStep;
 						float sum = 0.0f;
-						for (int32_t k = -radius; k <= radius; ++k)
+						for (int32_t k = -a_radius; k <= a_radius; ++k)
 							sum += values[wrap(k)];
 						for (uint32_t i = 0; i < a_count; ++i) {
 							line[i] = sum;
-							sum += values[wrap(static_cast<int32_t>(i) + radius + 1)] - values[wrap(static_cast<int32_t>(i) - radius)];
+							sum += values[wrap(static_cast<int32_t>(i) + a_radius + 1)] - values[wrap(static_cast<int32_t>(i) - a_radius)];
 						}
 						for (uint32_t i = 0; i < a_count; ++i)
 							values[i * a_step] = line[i];
@@ -594,6 +779,8 @@ namespace CardsToStrands
 			 * the share of the card area the flow map set.
 			 */
 			float ChooseFlow();
+			/** @brief How round a closed sleeve of triangles is across: 1 for a tube, near 0 for a flat ribbon. */
+			float Roundness(const std::vector<uint32_t>& a_tris) const;
 			void BuildVertexFields();
 
 			template <class F>
@@ -612,15 +799,21 @@ namespace CardsToStrands
 
 			// Card guides.
 			void SeedRoots();
-			void SeedFill();
+			/**
+			 * @brief Traces card guides through the triangles SeedRoots missed.
+			 * a_fans also keeps the way up to a point hair fans out from, where the way down from it misses
+			 * a triangle: hair must grow there, but to StudyStyle hair running up to a crown would look tied.
+			 */
+			void SeedFill(bool a_fans);
 			void SeedArea(const Scalp& a_scalp);
 			/**
 			 * Traces a card guide from a point and keeps it if long enough. With a coverage mask
 			 * the guide is cut to the painted part of its streamline; a_findCoverage lets that part
 			 * start downstream of the seed (roots on a transparent card edge), otherwise the seed
-			 * itself must be painted.
+			 * itself must be painted. a_through traces upstream too and keeps the whole path through
+			 * the point, not only the part below it: for hair that no guide from a root reaches.
 			 */
-			bool TryAddGuide(uint32_t a_tri, const Vec3& a_pos, float a_maxLength, bool a_countVisits, bool a_findCoverage);
+			bool TryAddGuide(uint32_t a_tri, const Vec3& a_pos, float a_maxLength, bool a_countVisits, bool a_findCoverage, bool a_through = false);
 			float Coverage(uint32_t a_tri, const Vec3& a_pos) const;
 			/**
 			 * @brief How far the painted card reaches from a_pos (on a_tri) along a_dir, over the surface, up to a_max.
@@ -628,6 +821,12 @@ namespace CardsToStrands
 			 * fold, a triangle not converted, or a_max): where hair beside it may fill the gap.
 			 */
 			float CardExtent(uint32_t a_tri, Vec3 a_pos, const Vec3& a_dir, float a_max, bool* o_open = nullptr) const;
+			/**
+			 * @brief Walks straight over the surface from a_pos (on a_tri) along a_dir, up to a_max, and returns how far it came.
+			 * Calls a_onStep(tri, position) every a_step until it returns false; o_open: whether it stopped there or at an open edge.
+			 */
+			template <class F>
+			float WalkSurface(uint32_t a_tri, Vec3 a_pos, const Vec3& a_dir, float a_max, float a_step, F&& a_onStep, bool* o_open = nullptr) const;
 			bool Covered(uint32_t a_tri, const Vec3& a_pos) const { return !useCoverage || Coverage(a_tri, a_pos) >= settings.coverageThreshold; }
 			bool HasCoverage(uint32_t a_tri) const;
 
@@ -640,6 +839,8 @@ namespace CardsToStrands
 
 			// The scalp, and binding card guides to it.
 			void FitScalp(Scalp& o_scalp) const;
+			/** @brief Keeps small sheets whose paint is no hair (flowers, clips, beads) as they are: they grow no strands. */
+			void KeepOrnaments(const Scalp& a_scalp);
 			void BindToScalp(const Scalp& a_scalp, Stats& o_stats);
 			/**
 			 * Before binding: card guides ending at woven hair on the head (or at a chain's root) are
@@ -651,7 +852,7 @@ namespace CardsToStrands
 			 * at, close to the scalp. That hair is gathered into the tie and stays cards; the tail
 			 * grows strands from the tie.
 			 */
-			void FindTies(const Scalp& a_scalp, std::vector<uint32_t>& io_floating);
+			void FindTies(const Scalp& a_scalp);
 			/**
 			 * Card guides with an end within reach of an attach point (Settings::attachPoints) grow
 			 * from it, by that end: Tied, their path reversed if need be and starting at the point.
@@ -673,6 +874,33 @@ namespace CardsToStrands
 			 * conversion (no flow tracing, no strands).
 			 */
 			void FindWoven(const Scalp& a_scalp);
+			/**
+			 * @brief How each triangle's hair is worn (worn): loose, held on the head, or woven; and where it is gathered (gathers).
+			 * Traces streamlines over every sheet and labels each by its shape, how it ends and what crosses it, then
+			 * smooths the labels over the hair that touches, so a braid or a cap is one thing from end to end.
+			 * a_wovenTri marks the triangles FindWoven has already recognised by their shape.
+			 */
+			void StudyStyle(const Scalp& a_scalp, const std::vector<uint8_t>& a_wovenTri);
+			/** @brief Splits triangles into sets in contact with one another. */
+			std::vector<std::vector<uint32_t>> Connected(const std::vector<uint32_t>& a_tris) const;
+			/**
+			 * @brief Distance from the scalp through a piece, for each of its triangles (FLT_MAX where nothing joins it to the start).
+			 * o_links gets each triangle's neighbours along the piece, as indices into a_tris.
+			 */
+			std::vector<float> DistanceAlong(const std::vector<uint32_t>& a_tris, std::vector<std::vector<uint32_t>>& o_links, uint32_t& o_root) const;
+			/**
+			 * @brief The parts of a hanging piece that swing by themselves: two braids meeting at the nape, locks side by side.
+			 * What joins them near the head is added to io_onHead.
+			 */
+			std::vector<std::vector<uint32_t>> Branches(std::vector<uint32_t> a_tris, std::vector<uint32_t>& io_onHead) const;
+			/** @brief Closed bodies hanging free (locs, solid braids), and what hangs on woven hair (bands, beads), are woven. */
+			void HangSolids();
+			/** @brief Gives scraps of loose hair lying in held or woven hair to it, and held hair hanging on a braid to the braid. */
+			void AbsorbPatches();
+			/** @brief Joins the hanging pieces nearest one another until each can have a chain. */
+			void BundleHanging(std::vector<WovenPiece>& io_pieces) const;
+			/** @brief How far the paint fades out past the end of a streamline, 0 (cut off square) to 1; a_sign: along its flow, or against it. */
+			float PaintFade(const PathSample& a_end, float a_sign) const;
 			/** @brief A hanging piece's centre line as a chain; false if it is too short to swing. */
 			bool BuildChain(const WovenPiece& a_piece, const Scalp& a_scalp, ChainCurve& o_chain) const;
 			/** @brief Arclength from a chain's root to its point nearest a_p; o_length is the chain's length, o_pinned its pinned part's. */
@@ -695,13 +923,69 @@ namespace CardsToStrands
 			Vec3 LiftNormal(uint32_t a_tri, const Vec3& a_pos) const;
 			/** @brief The point count every strand gets: enough for all but the longest. 0 if no card guide grows hair. */
 			uint32_t PointCount() const;
+			/** @brief Whether a path sample lies on its triangle (not joined to the scalp, or carried on past the cards). */
+			bool OnCard(const PathSample& a_sample) const;
+			/** @brief The frames along every guide that grows hair, and how far its share of the card reaches either side of it. */
+			void MeasureCards(bool a_area);
+			/** @brief A card guide's own number, from where it starts on the cards: its random numbers do not depend on the other guides. */
+			uint32_t GuideKey(uint32_t a_guide) const;
 			/** @brief Strands grown round card guides as clumps: tied hair (a tail, a tuft), and with area seeding every strand. */
 			void BuildStrands(const Scalp& a_scalp, Result& o_result);
+			/** @brief Strands round card guides, a_counts of them per guide, spread over its share of the card. */
+			void GrowClumps(const Scalp& a_scalp, const std::vector<uint32_t>& a_counts, Result& o_result);
+			/** @brief Strands round the card guides whose cards the hair grown so far leaves bare. */
+			void FillCards(const Scalp& a_scalp, Result& o_result);
 			/** @brief Hair rooted on the scalp: guides made from its card guides (MakeGuides), the hair grown from them as one field (Grower). */
 			void GrowFromGuides(const Scalp& a_scalp, Result& o_result);
 			/** @brief Points over the painted triangles converted to strands, about kCardHairStep apart (CardHair). */
-			std::vector<Vec3> CardHairPoints() const;
+			std::vector<Vec3> CardHairPoints(Region a_region = Region::Strands) const;
 			void Shuffle(Result& o_result);
+			/** @brief The hair painted either side of a card guide, on rows along it and on past its end. */
+			struct PaintMap
+			{
+				struct Cell
+				{
+					Vec3 position;
+					Vec2 uv;
+					float slope = 0.0f;   // sideways (towards +across) per unit along, as painted...
+					float weight = 0.0f;  // ...and how clearly
+					float alpha = 0.0f;
+				};
+				struct Row
+				{
+					Vec3 position, tangent, across;
+					bool onCard = false;
+					int32_t left = 0, right = 0;  // columns to either side
+					size_t first = 0;             // its leftmost cell
+				};
+				std::vector<Row> rows;
+				std::vector<Cell> cells;
+				float guideEnd = 0.0f;  // where the card guide ends, in rows
+				bool made = false;
+
+				/** @brief The paint at a place across a row; its edge's past the edge. */
+				Cell At(uint32_t a_row, float a_across) const;
+			};
+			void MakePaintMap(const PaintedAxes& a_painted, uint32_t a_guide, PaintMap& o_map) const;
+			/**
+			 * @brief Lays the strands from a_first on along the locks painted on their cards: they gather, part and curve
+			 * as the paint does, and end where it ends, so a lock tapers to its painted tip.
+			 */
+			void FollowPaint(uint32_t a_first, Result& o_result);
+			/**
+			 * @brief Reads the waves and curls painted on the cards: how far and how often the painted
+			 * strands swing to either side of the card guides, and how much of it each strand shows.
+			 */
+			void MeasureCurl(Result& o_result) const;
+			/**
+			 * @brief Gathers coiled strands into the locks they curl in: neighbours drawn together away
+			 * from their roots, and sharing one clump, whose curl is theirs.
+			 */
+			void GatherCoils(Result& o_result) const;
+			/** @brief Sets crimped strands in step with those beside them, so that waves run across the hair as painted. */
+			void AlignWaves(Result& o_result) const;
+			/** @brief The Strand::curlShift that sets a strand in step with another, where its middle lies beside it. */
+			static float CurlShift(const Result& a_result, uint32_t a_strand, uint32_t a_other);
 			/** @brief Picks the simulated guide strands (a prefix of the shuffled list) and the guide each strand follows. */
 			void AssignGuides(Result& o_result) const;
 			/** @brief Fits the head collider: a sphere round the skull centre, just inside the strands. */
@@ -731,6 +1015,24 @@ namespace CardsToStrands
 			mutable std::vector<uint32_t> traceStamp;  // last trace that entered each triangle
 			mutable uint32_t traceId = 0;
 
+			enum class Worn : uint8_t
+			{
+				Loose,
+				Gathered,
+				Woven
+			};
+			struct Gather
+			{
+				Vec3 centre;
+				float radius = 0.0f, weight = 0.0f, spread = 0.0f;
+				uint32_t fringe = 0;  // arriving from over the face
+				uint32_t arriving = 0, byTip = 0, leaving = 0, knot = 0, tails = 0, wide = 0;
+				float tailSpread = 0.0f, tailRise = 0.0f;
+				bool waist = false;  // off the head: hair narrows to it
+			};
+			std::vector<Worn> worn;
+			std::vector<Gather> gathers;
+
 			std::vector<CardGuide> guides;
 			uint32_t guideBudget = Limits::kMaxCardGuides;
 
@@ -745,6 +1047,13 @@ namespace CardsToStrands
 			std::vector<ChainCurve> lines;  // hanging pieces' centre lines: every chain's, and those of pieces chosen away
 			std::vector<Tie> ties;
 			uint32_t chainBoneBase = 0;
+			struct Frame
+			{
+				Vec3 tangent, lift, across;
+			};
+			std::vector<std::vector<Frame>> frames;         // per card guide, per path sample (MeasureCards)
+			std::vector<PaintMap> paintMaps;                // per card guide, made when first needed (FollowPaint)
+			std::vector<std::vector<float>> extents;        // per card guide, two per path sample: its share of the card towards -across and +across
 			std::vector<std::vector<PathSample>> ownPaths;  // each card guide's own path, before binding extends it
 			std::vector<Region> regionOf;                   // per triangle (LabelTriangles)
 			std::vector<int32_t> chainOf;
@@ -948,7 +1257,7 @@ namespace CardsToStrands
 			std::unordered_map<uint32_t, uint32_t> islandIds;
 			std::vector<Island> islands;
 			std::vector<uint32_t> islandOf(tris.size(), 0);
-			const PaintedAxes painted(mesh.coverage);
+			const PaintedAxes painted(mesh.coverage, PaintedAxes::kLock);
 			for (uint32_t t = 0; t < tris.size(); ++t) {
 				const auto& tri = tris[t];
 				if (!tri.valid)
@@ -1120,13 +1429,66 @@ namespace CardsToStrands
 				piece.cellVote += tris[t].area * islandSign[i] * islands[i].axis.Dot(cell);
 				piece.cellWeight += tris[t].area * cell.Length();
 			}
-			for (auto& piece : pieces) {
-				if (piece.sign != 0.0f || piece.area <= 0.0f)
+			// Hair also runs the way the hair beside it does. A card lying flat on the head (tucked
+			// behind an ear, combed over the temple) takes after the decided cards it lies along;
+			// those next to them follow in the next pass, and whatever touches none comes last.
+			struct Beside
+			{
+				Vec3 position, direction;
+				float area;
+			};
+			PointGrid<Beside> decided(kFlowBeside);
+			std::vector<std::vector<uint32_t>> open(pieces.size());  // the triangles of the pieces still to decide
+			const auto direction = [&](uint32_t a_t) { return SurfaceDirection(tris[a_t], islands[islandOf[a_t]].axis * islandSign[islandOf[a_t]]); };
+			const auto centreOf = [&](uint32_t a_t) { return (Position(tris[a_t].v[0]) + Position(tris[a_t].v[1]) + Position(tris[a_t].v[2])) / 3.0f; };
+			for (uint32_t t = 0; t < tris.size(); ++t) {
+				if (!tris[t].valid)
 					continue;
-				// Own shape: the mean preference, under kConfidentVote here. Texels: -1 to 1.
-				const float vote = piece.ownVote / piece.area + (piece.cellWeight > 0.0f ? piece.cellVote / piece.cellWeight : 0.0f);
-				piece.sign = vote < 0.0f ? -1.0f : 1.0f;
+				const uint32_t p = pieceOf[islandOf[t]];
+				if (pieces[p].sign == 0.0f)
+					open[p].push_back(t);
+				else
+					decided.Insert(centreOf(t), { centreOf(t), direction(t) * pieces[p].sign, tris[t].area });
 			}
+			for (uint32_t pass = 0; pass < kFlowPasses; ++pass) {
+				const bool last = pass + 1 == kFlowPasses;
+				std::vector<uint32_t> now;
+				for (uint32_t p = 0; p < pieces.size(); ++p) {
+					auto& piece = pieces[p];
+					if (piece.sign != 0.0f || open[p].empty())
+						continue;
+					float besideVote = 0.0f, besideArea = 0.0f;
+					for (uint32_t t : open[p]) {
+						const Vec3 at = centreOf(t), dir = direction(t);
+						float agree = 0.0f, weight = 0.0f;
+						decided.Query(at, kFlowBeside, [&](const Beside& a_other) {
+							if ((a_other.position - at).LengthSquared() > kFlowBeside * kFlowBeside)
+								return;
+							const float along = a_other.direction.Dot(dir);
+							agree += a_other.area * along * std::abs(along);
+							weight += a_other.area;
+						});
+						if (weight > 0.0f) {
+							besideVote += tris[t].area * agree / weight;
+							besideArea += tris[t].area;
+						}
+					}
+					if (!last && besideArea < kFlowBesideShare * piece.area)
+						continue;
+					// Own shape: the mean preference, under kConfidentVote here. Texels and hair beside it: -1 to 1.
+					const float vote = piece.ownVote / piece.area + (piece.cellWeight > 0.0f ? piece.cellVote / piece.cellWeight : 0.0f) + (besideArea > 0.0f ? kFlowBesideWeight * besideVote / besideArea : 0.0f);
+					piece.cellVote = vote;  // applied after the pass, so its order does not matter
+					now.push_back(p);
+				}
+				for (uint32_t p : now) {
+					pieces[p].sign = pieces[p].cellVote < 0.0f ? -1.0f : 1.0f;
+					for (uint32_t t : open[p])
+						decided.Insert(centreOf(t), { centreOf(t), direction(t) * pieces[p].sign, tris[t].area });
+				}
+			}
+			for (auto& piece : pieces)
+				if (piece.sign == 0.0f)
+					piece.sign = 1.0f;
 			for (uint32_t i = 0; i < islands.size(); ++i) {
 				if (islandSign[i] * pieces[pieceOf[i]].sign < 0.0f)
 					islands[i].axis = -islands[i].axis;
@@ -1145,6 +1507,51 @@ namespace CardsToStrands
 			return totalArea > 0.0f ? mapArea / totalArea : 0.0f;
 		}
 
+		float Generator::Roundness(const std::vector<uint32_t>& a_tris) const
+		{
+			// Its volume from its faces (open ends left out: a third of a straight tube's), and its
+			// length: from the point furthest from any one point of it, to the furthest from that.
+			Vec3 centre;
+			float area = 0.0f, volume = 0.0f;
+			std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, float>>> edges;
+			for (uint32_t t : a_tris) {
+				centre += (Position(tris[t].v[0]) + Position(tris[t].v[1]) + Position(tris[t].v[2])) * (tris[t].area / 3.0f);
+				area += tris[t].area;
+				for (int i = 0; i < 3; ++i) {
+					const uint32_t a = tris[t].v[i], b = tris[t].v[(i + 1) % 3];
+					const float length = (Position(a) - Position(b)).Length();
+					edges[positionId[a]].emplace_back(positionId[b], length);
+					edges[positionId[b]].emplace_back(positionId[a], length);
+				}
+			}
+			if (area <= 0.0f)
+				return 0.0f;
+			centre = centre / area;
+			for (uint32_t t : a_tris)
+				volume += (Position(tris[t].v[0]) - centre).Dot((Position(tris[t].v[1]) - centre).Cross(Position(tris[t].v[2]) - centre)) / 6.0f;
+			const auto furthest = [&](uint32_t a_from, float& o_distance) {
+				std::unordered_map<uint32_t, float> reached;
+				std::priority_queue<std::pair<float, uint32_t>, std::vector<std::pair<float, uint32_t>>, std::greater<>> next;
+				next.emplace(0.0f, a_from);
+				uint32_t last = a_from;
+				while (!next.empty()) {
+					const auto [d, v] = next.top();
+					next.pop();
+					if (!reached.try_emplace(v, d).second)
+						continue;
+					last = v;
+					o_distance = d;
+					for (const auto& [other, length] : edges.at(v))
+						if (!reached.contains(other))
+							next.emplace(d + length, other);
+				}
+				return last;
+			};
+			float length = 0.0f;
+			furthest(furthest(positionId[tris[a_tris.front()].v[0]], length), length);
+			return 4.0f * kPi * 1.5f * std::abs(volume) * length / (area * area);
+		}
+
 		// Read topology before UV flow, on positions alone. Hard normals and atlas seams
 		// split a bead into apparent cards. Conversely, counting both sides of a ribbon
 		// makes it look watertight. Collapse coincident faces before measuring the boundary.
@@ -1161,6 +1568,7 @@ namespace CardsToStrands
 				float area = 0;
 				float perimeter = 0;
 				uint32_t rims = 0;
+				float roundness = 0;
 				bool manifold = true;
 				bool mapped = false;
 			};
@@ -1223,6 +1631,16 @@ namespace CardsToStrands
 			for (uint32_t t = 0; t < tris.size(); ++t)
 				if (tris[t].valid)
 					stats[islands.Find(t)].mapped = true;
+			// A loc is round. A thick lock of loose hair may be modelled as a closed sleeve too, but a
+			// flat one: 4 pi x cross-section / girth^2 is 1 for a round tube and near 0 for a ribbon.
+			std::unordered_map<uint32_t, std::vector<uint32_t>> sleeves;
+			for (const auto& [key, t] : faces) {
+				const auto& island = stats[islands.Find(t)];
+				if (island.manifold && island.mapped && (island.rims == 1 || island.rims == 2))
+					sleeves[islands.Find(t)].push_back(t);
+			}
+			for (auto& [id, members] : sleeves)
+				stats[id].roundness = Roundness(members);
 			for (uint32_t t = 0; t < tris.size(); ++t) {
 				const auto& island = stats[islands.Find(t)];
 				if (choice[t] != RegionChoice::Auto || island.area == 0)
@@ -1231,11 +1649,13 @@ namespace CardsToStrands
 				// curls back on itself. A flat card (including one with a hole)
 				// has 4*pi*area/perimeter^2 <= 1. Allow curvature in ordinary caps.
 				const float p2 = island.perimeter * island.perimeter;
-				const bool tube = island.rims == 2 && 4.0f * kPi * island.area > 1.5f * p2;
-				const bool capped = island.rims == 1 && 4.0f * kPi * island.area > 4.0f * p2;
+				const bool round = island.roundness >= kMinRoundness;
+				const bool tube = round && island.rims == 2 && 4.0f * kPi * island.area > 1.5f * p2;
+				const bool capped = round && island.rims == 1 && 4.0f * kPi * island.area > 4.0f * p2;
 				if (!island.mapped || (settings.keepWoven && island.manifold && (!island.rims || tube || capped))) {
 					tris[t].valid = false;
 					tris[t].preserve = true;
+					tris[t].strandTube = island.mapped && (tube || capped);
 				}
 			}
 		}
@@ -1476,14 +1896,12 @@ namespace CardsToStrands
 			return length;
 		}
 
-		float Generator::CardExtent(uint32_t a_tri, Vec3 a_pos, const Vec3& a_dir, float a_max, bool* o_open) const
+		template <class F>
+		float Generator::WalkSurface(uint32_t a_tri, Vec3 a_pos, const Vec3& a_dir, float a_max, float a_step, F&& a_onStep, bool* o_open) const
 		{
-			// A straight walk over the surface, turned into each triangle's plane, until the card
-			// ends (an open edge, a fold, a triangle not converted) or, if it started on painted hair,
-			// the paint does.
-			constexpr float kExtentStep = 0.1f;
+			// Turned into each triangle's plane, until the card ends (an open edge, a fold, a triangle
+			// not converted).
 			uint32_t tri = a_tri;
-			const bool painted = useCoverage && Covered(tri, a_pos);
 			float travelled = 0.0f;
 			const auto end = [&](bool a_open) {
 				if (o_open)
@@ -1491,7 +1909,7 @@ namespace CardsToStrands
 				return std::min(travelled, a_max);
 			};
 			for (uint32_t stepIndex = 0; travelled < a_max && stepIndex < 64; ++stepIndex) {
-				float remaining = std::min(kExtentStep, a_max - travelled);
+				float remaining = std::min(a_step, a_max - travelled);
 				for (uint32_t crossing = 0; remaining > 1e-5f; ++crossing) {
 					if (crossing >= kMaxCrossingsPerStep)
 						return end(false);
@@ -1532,10 +1950,17 @@ namespace CardsToStrands
 						return end(next < 0);  // the card's edge (or a fold, or cards kept as cards: no hair across those)
 					tri = static_cast<uint32_t>(next);
 				}
-				if (painted && !Covered(tri, a_pos))
+				if (!a_onStep(tri, a_pos))
 					return end(true);
 			}
 			return end(false);
+		}
+
+		float Generator::CardExtent(uint32_t a_tri, Vec3 a_pos, const Vec3& a_dir, float a_max, bool* o_open) const
+		{
+			// To where the card ends or, if it started on painted hair, the paint does.
+			const bool painted = useCoverage && Covered(a_tri, a_pos);
+			return WalkSurface(a_tri, a_pos, a_dir, a_max, 0.1f, [&](uint32_t a_t, const Vec3& a_p) { return !painted || Covered(a_t, a_p); }, o_open);
 		}
 
 		float Generator::Coverage(uint32_t a_tri, const Vec3& a_pos) const
@@ -1544,6 +1969,28 @@ namespace CardsToStrands
 			const Vec3 bary = ClampBarycentric(Barycentric(a_pos, Position(tri.v[0]), Position(tri.v[1]), Position(tri.v[2])));
 			const Vec2 uv = mesh.uvs[tri.v[0]] * bary.x + mesh.uvs[tri.v[1]] * bary.y + mesh.uvs[tri.v[2]] * bary.z;
 			return mesh.coverage.Sample(uv.x, uv.y);
+		}
+
+		float Generator::PaintFade(const PathSample& a_end, float a_sign) const
+		{
+			if (!useCoverage)
+				return 0.5f;
+			const Triangle& t = tris[a_end.tri];
+			const Vec3 bary = ClampBarycentric(Barycentric(a_end.position, Position(t.v[0]), Position(t.v[1]), Position(t.v[2])));
+			const Vec2 uv = mesh.uvs[t.v[0]] * bary.x + mesh.uvs[t.v[1]] * bary.y + mesh.uvs[t.v[2]] * bary.z;
+			const float uu = t.dPdu.Dot(t.dPdu), uvDot = t.dPdu.Dot(t.dPdv), vv = t.dPdv.Dot(t.dPdv), det = uu * vv - uvDot * uvDot;
+			if (std::abs(det) < 1e-12f)
+				return 0.5f;
+			const auto toUV = [&](const Vec3& a_d) { return Vec2((vv * t.dPdu.Dot(a_d) - uvDot * t.dPdv.Dot(a_d)) / det, (uu * t.dPdv.Dot(a_d) - uvDot * t.dPdu.Dot(a_d)) / det); };
+			const Vec2 along = toUV(t.flow) * a_sign, side = toUV(t.flow.Cross(t.normal));
+			float sum = 0.0f;
+			for (int i = 1; i <= 5; ++i) {
+				for (int j = -2; j <= 2; ++j) {
+					const Vec2 q = uv + along * (0.3f * static_cast<float>(i)) + side * (0.15f * static_cast<float>(j));
+					sum += mesh.coverage.Sample(q.x, q.y);
+				}
+			}
+			return 1.0f - sum / 25.0f;
 		}
 
 		bool Generator::HasCoverage(uint32_t a_tri) const
@@ -1562,21 +2009,31 @@ namespace CardsToStrands
 			return false;
 		}
 
-		bool Generator::TryAddGuide(uint32_t a_tri, const Vec3& a_pos, float a_maxLength, bool a_countVisits, bool a_findCoverage)
+		bool Generator::TryAddGuide(uint32_t a_tri, const Vec3& a_pos, float a_maxLength, bool a_countVisits, bool a_findCoverage, bool a_through)
 		{
 			if (guides.size() >= guideBudget)
 				return false;
+			samples.clear();
+			float before = 0.0f;
+			if (a_through) {
+				Trace(a_tri, a_pos, -1.0f, a_maxLength, [&](const Vec3& a_p, uint32_t a_t, float a_length) { samples.push_back({ a_p, a_t, a_length }); });
+				before = samples.empty() ? 0.0f : samples.back().length;
+				std::ranges::reverse(samples);
+				for (auto& sample : samples)
+					sample.length = before - sample.length;
+				if (!samples.empty())
+					samples.pop_back();  // the point itself, where the way down starts
+			}
+			Trace(a_tri, a_pos, 1.0f, a_maxLength - before, [&](const Vec3& a_p, uint32_t a_t, float a_length) { samples.push_back({ a_p, a_t, before + a_length }); });
 			// Each triangle the streamline crosses, once.
 			++currentStamp;
 			crossed.clear();
-			samples.clear();
-			Trace(a_tri, a_pos, 1.0f, a_maxLength, [&](const Vec3& a_p, uint32_t a_t, float a_length) {
-				if (visitStamp[a_t] != currentStamp) {
-					visitStamp[a_t] = currentStamp;
-					crossed.push_back(a_t);
+			for (const auto& sample : samples) {
+				if (visitStamp[sample.tri] != currentStamp) {
+					visitStamp[sample.tri] = currentStamp;
+					crossed.push_back(sample.tri);
 				}
-				samples.push_back({ a_p, a_t, a_length });
-			});
+			}
 
 			// With a coverage mask: from the first painted sample to the last one before a
 			// transparent gap longer than kCoverageGap. Where the card's texture ends, the hair ends.
@@ -1686,7 +2143,7 @@ namespace CardsToStrands
 			}
 		}
 
-		void Generator::SeedFill()
+		void Generator::SeedFill(bool a_fans)
 		{
 			// Streamlines through triangles the roots missed (cards whose upstream edge is
 			// shared with the scalp cap, sheets with no clean top edge): walk back to where
@@ -1713,6 +2170,10 @@ namespace CardsToStrands
 					if (!TryAddGuide(rootTri, rootPos, Limits::kMaxStrandLength, true, true) && guides.size() >= guideBudget)
 						return;
 				}
+				// Where hair fans out from a point (the crown, a parting's end), the way down from it
+				// may slip past the triangle the way up came from: keep the way up itself.
+				if (a_fans && visits[t] == 0)
+					TryAddGuide(t, (Position(tri.v[0]) + Position(tri.v[1]) + Position(tri.v[2])) / 3.0f, Limits::kMaxStrandLength, true, true, true);
 			}
 		}
 
@@ -1748,6 +2209,55 @@ namespace CardsToStrands
 					if (!TryAddGuide(t, p, settings.shortLength, false, false) && guides.size() >= guideBudget)
 						return;
 				}
+			}
+		}
+
+		// Flowers, lace, jewels and headbands come in hair meshes too. Hair is painted as streaks; a
+		// sheet painted without any is an ornament if it is small or worn flat round the head. (Tight
+		// curls and plaits have weak streaks as well, but in long sheets that hang.)
+		void Generator::KeepOrnaments(const Scalp& a_scalp)
+		{
+			struct Sheet
+			{
+				Vec3 lo{ FLT_MAX, FLT_MAX, FLT_MAX }, hi{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+				float area = 0.0f, streaks = 0.0f, highest = 0.0f;
+				bool ornament = false;
+			};
+			if (!settings.keepWoven)
+				return;
+			std::vector<Sheet> sheets;
+			for (const auto& tri : tris) {
+				if (!tri.valid || tri.component < 0)
+					continue;
+				if (sheets.size() <= static_cast<size_t>(tri.component))
+					sheets.resize(tri.component + 1);
+				auto& sheet = sheets[tri.component];
+				sheet.area += tri.area;
+				sheet.streaks += tri.streaks * tri.area;
+				for (uint32_t v : tri.v) {
+					const Vec3 p = Position(v);
+					sheet.lo = Vec3(std::min(sheet.lo.x, p.x), std::min(sheet.lo.y, p.y), std::min(sheet.lo.z, p.z));
+					sheet.hi = Vec3(std::max(sheet.hi.x, p.x), std::max(sheet.hi.y, p.y), std::max(sheet.hi.z, p.z));
+					sheet.highest = std::max(sheet.highest, a_scalp.Height(p));
+				}
+			}
+			float ornamentArea = 0.0f, hairArea = 0.0f, hairStreaks = 0.0f;
+			for (auto& sheet : sheets) {
+				sheet.ornament = sheet.area > 0.0f && sheet.streaks < kOrnamentStreaks * sheet.area && ((sheet.hi - sheet.lo).Length() < kOrnamentExtent || sheet.highest < kOrnamentHeight);
+				(sheet.ornament ? ornamentArea : hairArea) += sheet.area;
+				hairStreaks += sheet.ornament ? 0.0f : sheet.streaks;
+			}
+			// A mesh of mostly ornaments is a headpiece, all of it. Among hair painted without clear
+			// streaks, their lack tells nothing.
+			const bool headpiece = ornamentArea > hairArea;
+			if (!headpiece && hairStreaks < kPlaitStreaks * hairArea)
+				return;
+			for (uint32_t t = 0; t < tris.size(); ++t) {
+				auto& tri = tris[t];
+				if (!tri.valid || tri.component < 0 || !(headpiece || sheets[tri.component].ornament) || choice[t] != RegionChoice::Auto)
+					continue;
+				tri.valid = false;
+				tri.preserve = tri.ornament = true;
 			}
 		}
 
@@ -2092,11 +2602,22 @@ namespace CardsToStrands
 			// attached, and takes no part in the rest.
 			std::vector<int32_t> attachedTo;
 			AttachGuides(attachedTo);
+			FindTies(a_scalp);
 			std::vector<uint32_t> floating;
 			for (uint32_t g = 0; g < guides.size(); ++g) {
 				auto& guide = guides[g];
-				if (attachedTo[g] >= 0)
+				if (guide.kind == GuideKind::Tied)
 					continue;
+				const Vec3 start = guide.path.front().position, end = guide.path.back().position;
+				const float startHeight = a_scalp.Height(start), endHeight = a_scalp.Height(end);
+				const bool below = startHeight > kAttachHeight && endHeight < std::min(kFlipHeight, startHeight - 0.2f) && end.z - start.z > kFlipRise * guide.path.back().s;
+				const bool standing = startHeight > kStandHeight && endHeight < kAttachHeight && (start - end).Normalized().Dot((end - a_scalp.centre).Normalized()) > kStandUpright;
+				if (below || standing) {
+					// Hair grows from the head: this was traced from its tip, out in the air below its
+					// root, or straight up from it (a crest).
+					std::ranges::reverse(guide.path);
+					Recompute(guide.path);
+				}
 				const Vec3 root = guide.path[0].position;
 				const float height = a_scalp.Height(root);
 				if (height > kAttachHeight) {
@@ -2113,9 +2634,7 @@ namespace CardsToStrands
 				}
 			}
 			BindToWoven(a_scalp, floating);
-			if (settings.keepWoven)
-				FindTies(a_scalp, floating);
-			TieAttached(attachedTo);  // after FindTies: their ties pull no other hair in
+			TieAttached(attachedTo);
 
 			struct Anchor
 			{
@@ -2144,9 +2663,10 @@ namespace CardsToStrands
 					sample.position += blend > 1e-4f ? offset * Smoothstep((sample.s - (endS - blend)) / blend) : offset;
 			};
 			// Gathered hair is bound too: a layer under it is gathered with it.
-			const auto anchors = [&](const CardGuide& a_guide) { return bound(a_guide) || a_guide.kind == GuideKind::Gathered; };
+			// So is hair growing from a tie: a tail's lower layers carry it on.
+			const auto anchors = [&](const CardGuide& a_guide) { return bound(a_guide) || a_guide.kind == GuideKind::Gathered || a_guide.kind == GuideKind::Tied; };
 			for (uint32_t g = 0; g < guides.size(); ++g)
-				if (anchors(guides[g]))
+				if (anchors(guides[g]) && attachedTo[g] < 0)
 					insert(g, 0);
 
 			for (uint32_t pass = 0; pass < kMergePasses && !floating.empty(); ++pass) {
@@ -2222,7 +2742,10 @@ namespace CardsToStrands
 					path.pop_back();  // now at p0, which the guide's own path starts with
 					path.insert(path.end(), guide.path.begin(), guide.path.end());
 					Recompute(path);
-					guide.kind = upstream.kind == GuideKind::Gathered && !ChosenAsStrands(g) ? GuideKind::Gathered : GuideKind::Merged;
+					guide.kind = upstream.kind == GuideKind::Tied                            ? GuideKind::Tied :
+					             upstream.kind == GuideKind::Gathered && !ChosenAsStrands(g) ? GuideKind::Gathered :
+					                                                                           GuideKind::Merged;
+					guide.tie = upstream.tie;
 					guide.ancestor = upstream.ancestor;
 					guide.path = std::move(path);
 					boundNow.push_back(g);
@@ -2323,6 +2846,971 @@ namespace CardsToStrands
 			if (count == 0)
 				return static_cast<uint16_t>(std::max(head, 0));
 			return std::max_element(influences.begin(), influences.begin() + count, [](const auto& l, const auto& r) { return l.second < r.second; })->first;
+		}
+
+		void Generator::StudyStyle(const Scalp& a_scalp, const std::vector<uint8_t>& a_wovenTri)
+		{
+			const auto triCount = static_cast<uint32_t>(tris.size());
+			worn.assign(triCount, Worn::Loose);
+			gathers.clear();
+
+			// Streamlines over every sheet, whatever it turns out to be.
+			SeedRoots();
+			SeedFill(false);
+			Stats unused;
+			PruneRedundant(unused);
+			std::vector<CardGuide> studyGuides = std::move(guides);
+			guides.clear();
+			std::ranges::fill(visits, uint16_t{ 0 });
+			if (studyGuides.empty())
+				return;
+
+			// Each streamline thinned to samples kStudyStep apart, with the hair's height there.
+			struct Sample
+			{
+				Vec3 p, tangent, normal;
+				uint32_t tri = 0;
+				float s = 0.0f, height = 0.0f;
+				bool hangs = false;
+			};
+			struct Line
+			{
+				uint32_t first = 0, count = 0;
+				float length = 0.0f;
+				float fade[2]{};  // how far the paint fades out past its start and its end
+				bool open[2]{};   // no other hair lies past its start, or its end
+				float crossing = 0.0f;
+				bool flowing = false;  // long, and side by side with all it touches
+			};
+			std::vector<Sample> at;
+			std::vector<uint32_t> lineOf;
+			std::vector<Line> all(studyGuides.size());
+			for (uint32_t l = 0; l < studyGuides.size(); ++l) {
+				const auto& path = studyGuides[l].path;
+				Line& line = all[l];
+				line.first = static_cast<uint32_t>(at.size());
+				line.length = path.back().s;
+				float next = 0.0f;
+				for (size_t i = 0; i < path.size(); ++i) {
+					if (path[i].s < next - 1e-4f && i + 1 < path.size())
+						continue;
+					next = path[i].s + kStudyStep;
+					Sample sample;
+					sample.p = path[i].position;
+					sample.tri = path[i].tri;
+					sample.s = path[i].s;
+					sample.normal = tris[path[i].tri].normal;
+					sample.tangent = (path[std::min(i + 1, path.size() - 1)].position - path[i > 0 ? i - 1 : 0].position).Normalized();
+					sample.height = a_scalp.Height(sample.p);
+					// Off the head, or down the neck: the nape's own hair, below the skull but close, is on it.
+					sample.hangs = sample.height >= kHangingHeight || (Hangs(a_scalp, sample.p) && sample.height >= 0.75f * kHangingHeight);
+					at.push_back(sample);
+					lineOf.push_back(l);
+				}
+				line.count = static_cast<uint32_t>(at.size()) - line.first;
+				line.fade[0] = PaintFade(path.front(), -1.0f);
+				line.fade[1] = PaintFade(path.back(), 1.0f);
+			}
+			PointGrid<uint32_t> grid(kContactRadius);
+			for (uint32_t i = 0; i < at.size(); ++i)
+				grid.Insert(at[i].p, i);
+
+			// Whether hair ends in the open, and how much of it lies against hair running across it.
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				Line& line = all[l];
+				const int32_t component = studyGuides[l].component;
+				for (int end = 0; end < 2; ++end) {
+					const Sample& tip = at[line.first + (end ? line.count - 1 : 0)];
+					const Vec3 past = tip.p + tip.tangent * (end ? kPastTip : -kPastTip);
+					bool other = false;
+					grid.Query(past, kContactRadius, [&](const uint32_t& a_q) {
+						other = other || (lineOf[a_q] != l && (tris[at[a_q].tri].component != component) && (at[a_q].p - past).LengthSquared() <= kContactRadius * kContactRadius);
+					});
+					line.open[end] = !other;
+				}
+				uint32_t across = 0;
+				for (uint32_t i = line.first; i < line.first + line.count; ++i) {
+					uint32_t touching = 0, turned = 0;
+					grid.Query(at[i].p, kContactRadius, [&](const uint32_t& a_q) {
+						if (tris[at[a_q].tri].component == component || (at[a_q].p - at[i].p).LengthSquared() > kContactRadius * kContactRadius)
+							return;
+						++touching;
+						turned += std::abs(at[a_q].tangent.Dot(at[i].tangent)) < 0.8f;
+					});
+					across += touching > 0 && 3 * turned >= touching;
+				}
+				line.crossing = static_cast<float>(across) / static_cast<float>(line.count);
+			}
+
+			// Woven or loose, first by itself: hair painted to a tip, or ending in the open, is loose; hair
+			// cut off square at both ends, tucked under hair crossing it, is a lobe of a braid or a bun.
+			std::vector<float> label(all.size()), weight(all.size());
+			enum class Why : uint8_t
+			{
+				None,
+				Shaped,
+				Looped,
+				Tucked,
+				Lobe,
+				Interlaced,
+				Bent
+			};
+			std::vector<Why> why(all.size(), Why::None);
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				Line& line = all[l];
+				uint32_t shaped = 0, hugging = 0;
+				float turn = 0.0f;
+				for (uint32_t i = line.first; i < line.first + line.count; ++i) {
+					shaped += a_wovenTri[at[i].tri];
+					hugging += !at[i].hangs;
+				}
+				if (line.count > 2)
+					for (uint32_t i = line.first + 1; i < line.first + line.count; ++i)
+						turn += std::acos(std::clamp(at[i].tangent.Dot(at[i - 1].tangent), -1.0f, 1.0f));
+				const bool onHead = hugging == line.count;
+				const float size = std::min(line.length, 6.0f);
+				float freeEnd = 0.0f;
+				for (int end = 0; end < 2; ++end)
+					freeEnd = std::max(freeEnd, std::max(line.fade[end], line.open[end] ? 0.8f : 0.0f));
+				// A roll or a loop: off the head and back to it, tucked in, whatever its paint does.
+				const Sample& start = at[line.first];
+				const Sample& finish = at[line.first + line.count - 1];
+				const Vec3 chord = finish.p - start.p;
+				float bulge = 0.0f, highest = 0.0f;
+				for (uint32_t i = line.first; i < line.first + line.count; ++i) {
+					const Vec3 d = at[i].p - start.p;
+					const float t = std::clamp(d.Dot(chord) / std::max(chord.LengthSquared(), 1e-6f), 0.0f, 1.0f);
+					bulge = std::max(bulge, (d - chord * t).Length());
+					highest = std::max(highest, at[i].height);
+				}
+				Vec3 turned;
+				for (uint32_t i = line.first + 1; i < line.first + line.count; ++i)
+					turned += at[i - 1].tangent.Cross(at[i].tangent);
+				const bool looped = line.length >= 4.0f && chord.Length() < 0.62f * line.length && bulge >= 1.5f && turned.Length() >= kLoopTurn && highest >= 1.5f && std::max(start.height, finish.height) < std::min(0.8f * highest, 3.5f);
+				// Tucked: an end turning in towards the head under other hair.
+				bool tucked[2]{};
+				for (int end = 0; end < 2; ++end) {
+					const uint32_t tip = line.first + (end ? line.count - 1 : 0), back = end ? tip - std::min(line.count - 1, 4u) : tip + std::min(line.count - 1, 4u);
+					const float run = std::abs(at[tip].s - at[back].s);
+					if (run < 1.0f || at[back].height - at[tip].height < 0.3f * run || at[back].height < 1.0f)
+						continue;
+					const Vec3 out = (at[tip].p - a_scalp.centre).Normalized();
+					grid.Query(at[tip].p, 2.5f, [&](const uint32_t& a_q) {
+						const Vec3 d = at[a_q].p - at[tip].p;
+						const float rise = d.Dot(out);
+						tucked[end] = tucked[end] || (lineOf[a_q] != l && rise > 0.4f && rise < 2.5f && (d - out * rise).Length() < 0.6f);
+					});
+				}
+				const auto hangsFree = [&](int a_end) { return (a_end ? finish : start).hangs && (a_end ? finish : start).height >= 2.0f; };
+				const bool tuckedIn = line.length >= 4.0f && ((tucked[0] && (!hangsFree(1) || line.length < 14.0f)) || (tucked[1] && (!hangsFree(0) || line.length < 14.0f)));
+				// Long hair running side by side with all it touches: a tail or a curtain, never a lobe.
+				const bool flowing = ((line.length >= 14.0f && line.crossing < 0.12f) || (line.length >= 20.0f && line.crossing < 0.35f)) && (hangsFree(0) || hangsFree(1));
+				const float farthest = std::max(start.hangs && line.fade[0] > 0.5f ? start.height : 0.0f, finish.hangs && line.fade[1] > 0.5f ? finish.height : 0.0f);
+				if (looped) {
+					why[l] = Why::Looped;
+					label[l] = 1.0f;
+					weight[l] = 1.5f * size;
+				} else if (2 * shaped > line.count) {
+					why[l] = Why::Shaped;
+					label[l] = 1.0f;
+					weight[l] = 2.0f * size;
+				} else if (flowing) {
+					line.flowing = true;
+					label[l] = -1.0f;
+					weight[l] = std::min(line.length, 20.0f);
+				} else if (freeEnd > 0.5f) {
+					// Short hair crossing its neighbours all along is a lobe however its ends are painted.
+					const bool lobe = line.crossing > 0.5f && line.length < 8.0f && !(line.open[0] && line.fade[0] > 0.5f) && !(line.open[1] && line.fade[1] > 0.5f);
+					label[l] = lobe || tuckedIn ? 1.0f : -1.0f;
+					why[l] = lobe ? Why::Lobe : tuckedIn ? Why::Tucked :
+					                                       Why::None;
+					weight[l] = tuckedIn ? 0.5f * size :
+					            lobe     ? 0.4f * size * line.crossing :
+					                       std::min(line.length, 20.0f) * (onHead ? 0.4f : 1.0f) * freeEnd * (1.0f - 0.7f * line.crossing) * (farthest >= 2.5f && line.length > 8.0f ? 3.0f : 1.0f);
+				} else {
+					const float bent = std::clamp((turn - 0.5f) / 1.0f, 0.0f, 1.0f);
+					const float interlaced = std::clamp(line.crossing * 2.0f - 0.2f, 0.0f, 1.0f);
+					const float evidence = std::max(interlaced, onHead ? 0.0f : 0.5f * bent);
+					label[l] = evidence > 0.05f ? 1.0f : 0.0f;
+					why[l] = interlaced >= 0.3f ? Why::Interlaced : evidence > 0.05f ? Why::Bent :
+					                                                                   Why::None;
+					weight[l] = size * std::max(evidence, 0.05f) * (1.0f - freeEnd);
+				}
+			}
+
+			// Then together: hair goes with the hair it touches, its own sheet's most of all, so a
+			// braid or a cap is one thing from end to end.
+			std::vector<std::vector<std::pair<uint32_t, float>>> touching(all.size());
+			{
+				std::unordered_map<uint32_t, float> row;
+				for (uint32_t l = 0; l < all.size(); ++l) {
+					row.clear();
+					for (uint32_t i = all[l].first; i < all[l].first + all[l].count; ++i) {
+						grid.Query(at[i].p, kStudyReach, [&](const uint32_t& a_q) {
+							const uint32_t m = lineOf[a_q];
+							const float d2 = (at[a_q].p - at[i].p).LengthSquared();
+							if (m == l || d2 > kStudyReach * kStudyReach)
+								return;
+							const bool same = studyGuides[m].component == studyGuides[l].component;
+							row[m] += (same ? 1.0f : 0.35f) * (1.0f - std::sqrt(d2) / kStudyReach);
+						});
+					}
+					touching[l].assign(row.begin(), row.end());
+					std::ranges::sort(touching[l]);
+				}
+			}
+			const auto smooth = [&](const std::vector<float>& a_label, const std::vector<float>& a_weight, float a_pull, std::vector<float>& io_x) {
+				for (uint32_t pass = 0; pass < kStudyPasses; ++pass) {
+					for (uint32_t l = 0; l < all.size(); ++l) {
+						float sum = a_weight[l] * a_label[l], total = a_weight[l] + 1e-6f;
+						for (const auto& [m, w] : touching[l]) {
+							sum += a_pull * w * io_x[m];
+							total += a_pull * w;
+						}
+						io_x[l] = sum / total;
+					}
+				}
+			};
+			PointGrid<Vec3> solidAt(kStudyReach);
+			for (uint32_t t = 0; t < triCount; ++t)
+				if (tris[t].strandTube)
+					solidAt.Insert(triCentre[t], triCentre[t]);
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				uint32_t beside = 0;
+				for (uint32_t i = all[l].first; i < all[l].first + all[l].count; ++i) {
+					beside += Near(solidAt, at[i].p, kContactRadius);
+				}
+				const float share = static_cast<float>(beside) / static_cast<float>(all[l].count);
+				const float touch = share > 0.4f ? share * std::min(all[l].length, 6.0f) : 0.0f;
+				label[l] = (label[l] * weight[l] + touch) / std::max(weight[l] + touch, 1e-6f);
+				weight[l] += touch;
+			}
+			std::vector<float> wovenScores = label;
+			smooth(label, weight, kStudyPull, wovenScores);
+			for (uint32_t l = 0; l < all.size(); ++l)
+				if (all[l].flowing)
+					wovenScores[l] = std::min(wovenScores[l], -0.1f);
+			// A braid or a bun shows itself in more than hair ending under other hair, as a layered cut's
+			// does everywhere: woven hair in one place is only so if enough of it is shaped like a plait's
+			// lobes, looped, or crossed by other hair. The end of a braid too loose to tell goes with the
+			// rest of it.
+			{
+				DisjointSets sets(all.size());
+				for (uint32_t l = 0; l < all.size(); ++l)
+					for (const auto& [m, w] : touching[l])
+						if (wovenScores[l] > kWovenAbove && wovenScores[m] > kWovenAbove && w > 1.0f)
+							sets.Unite(l, m);
+				struct Bunch
+				{
+					uint32_t count = 0;
+					float length = 0.0f, sure = 0.0f, hanging = 0.0f, crossed = 0.0f;
+					bool kept = false;
+				};
+				std::unordered_map<uint32_t, Bunch> bunches;
+				for (uint32_t l = 0; l < all.size(); ++l) {
+					if (wovenScores[l] <= kWovenAbove)
+						continue;
+					Bunch& bunch = bunches[sets.Find(l)];
+					++bunch.count;
+					bunch.length += all[l].length;
+					bunch.sure += why[l] == Why::Shaped || why[l] == Why::Looped || why[l] == Why::Lobe || why[l] == Why::Interlaced ? all[l].length : 0.0f;
+					bunch.crossed += why[l] == Why::Shaped || why[l] == Why::Looped ? 0.0f : all[l].length;
+					for (uint32_t i = all[l].first; i < all[l].first + all[l].count; ++i)
+						bunch.hanging += at[i].hangs ? all[l].length / static_cast<float>(all[l].count) : 0.0f;
+				}
+				const auto hangs = [](const Bunch& a_b) { return a_b.hanging > 0.6f * a_b.length; };
+				float whole = 0.0f;
+				for (const Line& line : all)
+					whole += line.length;
+				// A few locks lying across each other on the head are a layered cut, not a plait.
+				const auto stray = [&](const Bunch& a_b) { return a_b.crossed > 0.85f * a_b.length && a_b.hanging < 0.4f * a_b.length && a_b.length < kStrayShare * whole; };
+				for (auto& [root, bunch] : bunches)
+					bunch.kept = bunch.count >= kMinWovenLines && bunch.sure >= kMinWovenSure * bunch.length && !stray(bunch);
+				for (bool grown = true; grown;) {
+					grown = false;
+					PointGrid<uint32_t> braids(kBraidGap);
+					for (uint32_t i = 0; i < at.size(); ++i) {
+						if (wovenScores[lineOf[i]] <= kWovenAbove)
+							continue;
+						if (const Bunch& bunch = bunches[sets.Find(lineOf[i])]; bunch.kept && hangs(bunch))
+							braids.Insert(at[i].p, i);
+					}
+					for (uint32_t i = 0; i < at.size(); ++i) {
+						if (wovenScores[lineOf[i]] <= kWovenAbove)
+							continue;
+						Bunch& bunch = bunches[sets.Find(lineOf[i])];
+						if (bunch.kept || !hangs(bunch))
+							continue;
+						braids.Query(at[i].p, kBraidGap, [&](const uint32_t& a_q) { bunch.kept = bunch.kept || (at[a_q].p - at[i].p).LengthSquared() <= kBraidGap * kBraidGap; });
+						grown = grown || bunch.kept;
+					}
+				}
+				for (uint32_t l = 0; l < all.size(); ++l) {
+					if (wovenScores[l] > kWovenAbove && !bunches[sets.Find(l)].kept)
+						wovenScores[l] = -1.0f;
+				}
+			}
+			// Where hair is gathered: the places hair lying on the head runs to from all round (by either
+			// end: a tight cap's cards run either way), and hair leaves the head from, or is knotted. Hair
+			// hanging down runs off the head side by side instead, and hair starting at a crown leaves
+			// the head elsewhere.
+			struct Arrival
+			{
+				Vec3 p, from;
+				float weight = 0.0f;
+				uint32_t line = 0;
+				bool byTip = false;  // the way the hair runs, so far as that is known
+			};
+			std::vector<Arrival> arrivals;
+			struct Leaving
+			{
+				Vec3 p;
+				uint32_t line = 0;
+			};
+			std::vector<Leaving> leaving;
+			std::vector<std::pair<uint32_t, uint32_t>> lying(all.size(), { 0, 0 });  // each line's longest stretch on the head, [first, end)
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				if (wovenScores[l] > kWovenAbove)
+					continue;
+				const uint32_t first = all[l].first, end = first + all[l].count;
+				uint32_t a = first, best = 0;
+				while (a < end) {
+					if (at[a].hangs) {
+						++a;
+						continue;
+					}
+					uint32_t b = a;
+					while (b < end && !at[b].hangs)
+						++b;
+					if (b - a > best) {
+						best = b - a;
+						lying[l] = { a, b };
+					}
+					a = b;
+				}
+				const auto [from, to] = lying[l];
+				if (to == from) {
+					// All of it off the head: it leaves from its end nearer the scalp.
+					const Sample& s = at[first].height < at[end - 1].height ? at[first] : at[end - 1];
+					if (all[l].length >= kTailLength)
+						leaving.push_back({ s.p, l });
+					continue;
+				}
+				const float before = at[from].s - at[first].s, after = at[end - 1].s - at[to - 1].s;
+				if (after >= kTailLength)
+					leaving.push_back({ at[to - 1].p, l });
+				if (before >= kTailLength)
+					leaving.push_back({ at[from].p, l });
+				const float run = at[to - 1].s - at[from].s;
+				if (run < kMinGatheredRun)
+					continue;
+				const float w = std::min(run, 6.0f);
+				if (to == end || after > before || (before < 1.0f && after < 1.0f))
+					if (!(to == end && before >= kTailLength))
+						arrivals.push_back({ at[to - 1].p, at[from].p, w, l, true });
+				if (from == first || before > after || (before < 1.0f && after < 1.0f))
+					if (!(from == first && after >= kTailLength))
+						arrivals.push_back({ at[from].p, at[to - 1].p, w, l, false });
+			}
+			PointGrid<uint32_t> arrivalGrid(kGatherRadius), leavingGrid(kGatherRadius);
+			for (uint32_t i = 0; i < arrivals.size(); ++i)
+				arrivalGrid.Insert(arrivals[i].p, i);
+			for (uint32_t i = 0; i < leaving.size(); ++i)
+				leavingGrid.Insert(leaving[i].p, i);
+			const auto judge = [&](Vec3 a_p) {
+				Gather g;
+				std::vector<uint32_t> within;
+				for (int pass = 0; pass < 4; ++pass) {
+					within.clear();
+					Vec3 mean;
+					float total = 0.0f;
+					arrivalGrid.Query(a_p, kGatherRadius, [&](const uint32_t& a_i) {
+						if ((arrivals[a_i].p - a_p).LengthSquared() > kGatherRadius * kGatherRadius)
+							return;
+						within.push_back(a_i);
+						mean += arrivals[a_i].p * arrivals[a_i].weight;
+						total += arrivals[a_i].weight;
+					});
+					if (within.empty())
+						return g;
+					a_p = mean / total;
+				}
+				g.centre = a_p;
+				const Vec3 up = (a_p - a_scalp.centre).Normalized();
+				Vec3 sum;
+				for (uint32_t i : within) {
+					const Arrival& a = arrivals[i];
+					Vec3 d = a.from - a_p;
+					d -= up * d.Dot(up);
+					if (d.Length() < 1.0f)
+						continue;
+					sum += d.Normalized() * a.weight;
+					g.weight += a.weight;
+					++g.arriving;
+					g.byTip += a.byTip;
+					g.fringe += a.from.y - a_scalp.centre.y > 0.6f * a_scalp.sphereRadius && a.from.z < a_scalp.centre.z + 0.45f * a_scalp.sphereRadius;
+				}
+				g.spread = g.weight > 0.0f ? 1.0f - sum.Length() / g.weight : 0.0f;
+				arrivalGrid.Query(a_p, 2.0f * kGatherRadius, [&](const uint32_t& a_i) { g.wide += (arrivals[a_i].p - a_p).LengthSquared() <= 4.0f * kGatherRadius * kGatherRadius; });
+				return g;
+			};
+			// What stands off the head there: hair leaving it (a tail), or a knot (a bun, a braid).
+			const auto standing = [&](Gather& io_g) {
+				std::unordered_set<uint32_t> seen;
+				grid.Query(io_g.centre, kLeaveRadius, [&](const uint32_t& a_q) {
+					if ((at[a_q].p - io_g.centre).LengthSquared() > kLeaveRadius * kLeaveRadius)
+						return;
+					io_g.knot += wovenScores[lineOf[a_q]] > kWovenAbove && at[a_q].height > 1.0f;
+					if (at[a_q].height < kHangingHeight || !seen.insert(lineOf[a_q]).second)
+						return;
+					const Line& line = all[lineOf[a_q]];
+					uint32_t a = a_q, b = a_q;
+					while (a > line.first && at[a - 1].hangs)
+						--a;
+					while (b + 1 < line.first + line.count && at[b + 1].hangs)
+						++b;
+					io_g.leaving += at[b].s - at[a].s >= kTailLength && std::min((at[a].p - io_g.centre).Length(), (at[b].p - io_g.centre).Length()) <= kLeaveRadius;
+				});
+				solidAt.Query(io_g.centre, kLeaveRadius, [&](const Vec3& a_q) { io_g.knot += (a_q - io_g.centre).LengthSquared() <= kLeaveRadius * kLeaveRadius && a_scalp.Height(a_q) > 1.0f; });
+				Vec3 tailSum;
+				for (uint32_t l = 0; l < all.size(); ++l) {
+					const uint32_t a = all[l].first, b = a + all[l].count - 1;
+					const bool startsHere = (at[a].p - io_g.centre).Length() < 2.5f, endsHere = (at[b].p - io_g.centre).Length() < 2.5f;
+					if (startsHere == endsHere || wovenScores[l] > kWovenAbove || all[l].length < 5.0f || !at[startsHere ? b : a].hangs)
+						continue;
+					const uint32_t mid = startsHere ? std::min(a + 6, b) : std::max(b - 6, a);
+					++io_g.tails;
+					tailSum += (at[mid].p - at[startsHere ? a : b].p).Normalized();
+					io_g.tailRise += at[mid].height;
+				}
+				io_g.tailRise /= std::max(1.0f, static_cast<float>(io_g.tails));
+				io_g.tailSpread = io_g.tails ? 1.0f - tailSum.Length() / static_cast<float>(io_g.tails) : 0.0f;
+			};
+			const auto isGather = [&](const Gather& a_g) {
+				const bool front = a_g.centre.y - a_scalp.centre.y > 0.45f * a_scalp.sphereRadius;
+				if (front && 10 * a_g.fringe >= 3 * a_g.arriving)
+					return false;
+				// Nearly all the hair about runs to one point, and some leaves it: tied, however small the
+				// tail. A crown has the first without the second.
+				if (!front && a_g.arriving >= 12 && a_g.spread >= 0.5f && a_g.leaving >= 8 && a_g.arriving >= 0.7f * a_g.wide && a_scalp.Height(a_g.centre) < 1.4f)
+					return true;
+				// A great many tips meet from all round: a high ponytail, however little of its tail runs on
+				// from the hair on the head. (At a crown they are roots.)
+				if (!front && a_g.arriving >= 40 && 2 * a_g.byTip >= a_g.arriving && a_g.spread >= 0.6f && a_g.arriving >= 0.6f * a_g.wide && a_g.tails >= 5 && a_g.tailSpread < 0.2f && a_scalp.Height(a_g.centre) < 1.4f)
+					return true;
+				return a_g.arriving >= 8 && a_g.spread >= (a_g.knot >= 20 ? 0.2f : 0.3f) && a_g.arriving >= (a_g.leaving >= 0.4f * a_g.arriving ? 0.35f : 0.5f) * a_g.wide && a_scalp.Height(a_g.centre) < 1.4f &&
+				       (a_g.leaving >= std::max(8.0f, (front ? 1.5f : 0.15f) * a_g.arriving) || a_g.knot >= 20 || (a_g.tails >= 12 && a_g.tailSpread < 0.2f && !front && (a_g.tailRise >= 1.0f || (a_g.arriving >= 0.75f * a_g.wide && a_scalp.Height(a_g.centre) > 0.3f))));
+			};
+			std::vector<Gather> places(arrivals.size());
+			for (uint32_t i = 0; i < arrivals.size(); ++i)
+				places[i] = judge(arrivals[i].p);
+			std::vector<uint32_t> order(places.size());
+			std::iota(order.begin(), order.end(), 0u);
+			const auto score = [&](const Gather& a_g) { return a_g.weight * a_g.spread; };
+			std::ranges::stable_sort(order, [&](uint32_t a, uint32_t b) { return score(places[a]) > score(places[b]); });
+			std::vector<Gather> tops;
+			for (uint32_t i : order) {
+				if (std::ranges::any_of(tops, [&](const Gather& a_g) { return (a_g.centre - places[i].centre).Length() < 1.5f * kGatherRadius; }))
+					continue;
+				tops.push_back(places[i]);
+				standing(tops.back());
+				if (isGather(tops.back()))
+					gathers.push_back(tops.back());
+				if (tops.size() >= kMaxGathers)
+					break;
+			}
+
+			// Hair tied off the head, below the nape or over a shoulder, narrows to a waist there: all the
+			// hair round about passes through it, spread much wider towards the head.
+			struct Waist
+			{
+				Vec3 centre;
+				uint32_t through = 0, around = 0;
+				float narrow = 0.0f, before = 0.0f, after = 0.0f;
+				float Ratio() const { return before / std::max(narrow, 0.2f); }
+				float Share() const { return static_cast<float>(through) / std::max(1.0f, static_cast<float>(around)); }
+			};
+			std::vector<Waist> waists;
+			{
+				// Per streamline, its sample nearest the place looked at (valid for the current stamp).
+				std::vector<std::pair<uint32_t, float>> best(all.size());
+				std::vector<uint32_t> stamp(all.size(), 0), nearest;
+				uint32_t now = 0;
+				PointGrid<uint32_t> unwoven(kWaistRadius);
+				for (uint32_t i = 0; i < at.size(); ++i)
+					if (wovenScores[lineOf[i]] <= kWovenAbove)
+						unwoven.Insert(at[i].p, i);
+				const auto waistAt = [&](Vec3 a_p) {
+					Waist waist;
+					for (int pass = 0; pass < 3; ++pass) {
+						nearest.clear();
+						++now;
+						unwoven.Query(a_p, kWaistRadius, [&](const uint32_t& a_q) {
+							const float d = (at[a_q].p - a_p).LengthSquared();
+							const uint32_t l = lineOf[a_q];
+							if (d > kWaistRadius * kWaistRadius)
+								return;
+							if (stamp[l] != now) {
+								stamp[l] = now;
+								best[l] = { a_q, d };
+								nearest.push_back(l);
+							} else if (d < best[l].second)
+								best[l] = { a_q, d };
+						});
+						if (nearest.size() < kMinWaist)
+							return waist;
+						Vec3 mean;
+						for (uint32_t l : nearest)
+							mean += at[best[l].first].p;
+						a_p = mean / static_cast<float>(nearest.size());
+					}
+					waist.centre = a_p;
+					waist.through = static_cast<uint32_t>(nearest.size());
+					++now;
+					unwoven.Query(a_p, 2.5f * kWaistRadius, [&](const uint32_t& a_q) {
+						if (stamp[lineOf[a_q]] != now && (at[a_q].p - a_p).LengthSquared() <= 6.25f * kWaistRadius * kWaistRadius) {
+							stamp[lineOf[a_q]] = now;
+							++waist.around;
+						}
+					});
+					// Spread of the hair passing here, and kWaistSpan along it either way; its start is
+					// the end nearer the head's top.
+					std::vector<Vec3> here, up, down;
+					for (uint32_t l : nearest) {
+						const uint32_t q = best[l].first;
+						const uint32_t first = all[l].first, last = first + all[l].count - 1, span = static_cast<uint32_t>(kWaistSpan / kStudyStep);
+						const bool forward = at[first].p.z >= at[last].p.z;
+						here.push_back(at[q].p);
+						if (q >= first + span)
+							(forward ? up : down).push_back(at[q - span].p);
+						if (q + span <= last)
+							(forward ? down : up).push_back(at[q + span].p);
+					}
+					const auto spreadOf = [](const std::vector<Vec3>& a_points) {
+						Vec3 mean;
+						for (const Vec3& p : a_points)
+							mean += p;
+						mean = mean / std::max(1.0f, static_cast<float>(a_points.size()));
+						float sum = 0.0f;
+						for (const Vec3& p : a_points)
+							sum += (p - mean).LengthSquared();
+						return std::sqrt(sum / std::max(1.0f, static_cast<float>(a_points.size())));
+					};
+					waist.narrow = spreadOf(here);
+					waist.before = up.size() >= kMinWaist ? spreadOf(up) : 0.0f;
+					waist.after = down.size() >= kMinWaist ? spreadOf(down) : 0.0f;
+					return waist;
+				};
+				// Each search settles on the middle of the hair about it: one from every unit of space finds
+				// them all.
+				std::unordered_set<uint64_t> searched;
+				const auto unit = [](float a_v) { return static_cast<int32_t>(std::floor(a_v)); };
+				for (uint32_t i = 0; i < at.size(); ++i)
+					if (at[i].hangs && wovenScores[lineOf[i]] <= kWovenAbove && searched.insert(CellKey(unit(at[i].p.x), unit(at[i].p.y), unit(at[i].p.z))).second)
+						if (const Waist waist = waistAt(at[i].p); waist.through >= kMinWaist && waist.before > 0.0f)
+							waists.push_back(waist);
+				std::ranges::stable_sort(waists, [](const Waist& a, const Waist& b) { return a.Ratio() * a.Share() > b.Ratio() * b.Share(); });
+			}
+			// Loose hair draws together over a shoulder too. A tie takes most of the hair about it, and
+			// what leaves it stays together unless the tie is close to the head; a plait hanging from the
+			// waist settles it.
+			const auto isTied = [&](const Waist& a_waist) {
+				if (a_waist.through < kMinWaistHair || a_waist.Ratio() < kWaistRatio || a_waist.Share() < kWaistShare)
+					return false;
+				const float height = a_scalp.Height(a_waist.centre);
+				if (height >= kMaxWaistHeight)
+					return false;
+				uint32_t plait = 0;
+				for (uint32_t i = 0; i < at.size() && plait < kMinWaist; ++i)
+					plait += wovenScores[lineOf[i]] > kWovenAbove && at[i].hangs && at[i].p.z < a_waist.centre.z && (at[i].p - a_waist.centre).LengthSquared() < kPlaitReach * kPlaitReach;
+				if (plait >= kMinWaist)
+					return true;
+				return a_waist.Ratio() * a_waist.Share() >= kWaistScore &&
+				       (a_waist.after < 0.8f * a_waist.before || height < 1.5f || (height < 3.0f && a_waist.Share() >= 0.75f));
+			};
+			for (const Waist& waist : waists) {
+				if (!isTied(waist))
+					continue;
+				if (gathers.size() >= kMaxGathers || std::ranges::any_of(gathers, [&](const Gather& a_g) { return (a_g.centre - waist.centre).Length() < 2.0f * kGatherRadius; }))
+					continue;
+				Gather gather;
+				gather.centre = waist.centre;
+				gather.arriving = waist.through;
+				gather.waist = true;
+				gathers.push_back(gather);
+			}
+
+			// Hair lying on the head that runs into a gather, or into woven hair, is held flat; hair that
+			// leaves the head anywhere else is loose; the rest of the hair on the head goes with the hair
+			// beside it. A streamline through a gather is held up to it and loose past it.
+			PointGrid<Vec3> wovenAt(kGatherReach);
+			for (uint32_t i = 0; i < at.size(); ++i)
+				if (wovenScores[lineOf[i]] > kWovenAbove)
+					wovenAt.Insert(at[i].p, at[i].p);
+			// Solid hair too: braids and buns built closed. Smaller solids are clips and beads, worn on
+			// loose hair as often as not. A loc, slim and hanging free at
+			// its lower end, takes in hair at its top only.
+			{
+				std::vector<uint32_t> solid;
+				for (uint32_t t = 0; t < triCount; ++t)
+					if (tris[t].preserve && !tris[t].ornament)
+						solid.push_back(t);
+				for (const auto& body : Connected(solid)) {
+					Vec3 lo(FLT_MAX), hi(-FLT_MAX);
+					float area = 0.0f;
+					for (uint32_t t : body) {
+						lo = Vec3::Min(lo, triCentre[t]);
+						hi = Vec3::Max(hi, triCentre[t]);
+						area += tris[t].area;
+					}
+					const float extent = (hi - lo).Length();
+					if (extent < kMinSolidHair)
+						continue;
+					const uint32_t lowest = *std::ranges::min_element(body, {}, [&](uint32_t t) { return triCentre[t].z; });
+					const bool loc = triHangs[lowest] && area < 2.0f * kPi * kLocRadius * extent;
+					const float from = loc ? hi.z - kGatherReach : -FLT_MAX;
+					for (uint32_t t : body)
+						if (triCentre[t].z >= from)
+							wovenAt.Insert(triCentre[t], triCentre[t]);
+				}
+			}
+			const auto atWoven = [&](const Vec3& a_p) {
+				return Near(wovenAt, a_p, kGatherReach);
+			};
+			// Hair long enough to hang is held by a braid at its end only if most of the long hair on that
+			// side of the head runs into braids that hang on below it: a cap plaited into tails. A thin
+			// braid lying among loose hair takes in none of it.
+			std::vector<bool> plaited(all.size(), false), amongPlaited(all.size(), false);
+			{
+				DisjointSets sets(all.size());
+				for (uint32_t l = 0; l < all.size(); ++l)
+					for (const auto& [m, w] : touching[l])
+						if (wovenScores[l] > kWovenAbove && wovenScores[m] > kWovenAbove && w > 1.0f)
+							sets.Unite(l, m);
+				std::unordered_map<uint32_t, float> lowest;
+				for (uint32_t i = 0; i < at.size(); ++i)
+					if (const uint32_t l = lineOf[i]; wovenScores[l] > kWovenAbove) {
+						const auto [it, inserted] = lowest.try_emplace(sets.Find(l), at[i].p.z);
+						it->second = std::min(it->second, at[i].p.z);
+					}
+				std::vector<int8_t> sideOf(all.size(), -1);
+				std::array<float, 2> into{}, whole{};
+				for (uint32_t l = 0; l < all.size(); ++l) {
+					const Sample &a = at[all[l].first], &b = at[all[l].first + all[l].count - 1];
+					const Sample &root = a.p.z > b.p.z ? a : b, &tip = a.p.z > b.p.z ? b : a;
+					if (wovenScores[l] > kWovenAbove || root.height >= 1.3f || root.hangs || all[l].length < kPlaitedLength)
+						continue;
+					grid.Query(tip.p, kGatherReach, [&](const uint32_t& a_q) {
+						const uint32_t m = lineOf[a_q];
+						plaited[l] = plaited[l] || (wovenScores[m] > kWovenAbove && (at[a_q].p - tip.p).LengthSquared() <= kGatherReach * kGatherReach && lowest[sets.Find(m)] <= tip.p.z - kPlaitBelow);
+					});
+					sideOf[l] = tip.p.x > a_scalp.centre.x;
+					whole[sideOf[l]] += all[l].length;
+					into[sideOf[l]] += plaited[l] ? all[l].length : 0.0f;
+				}
+				for (uint32_t l = 0; l < all.size(); ++l) {
+					amongPlaited[l] = sideOf[l] >= 0 && into[sideOf[l]] >= kPlaitedShare * whole[sideOf[l]];
+					plaited[l] = plaited[l] && amongPlaited[l];
+				}
+			}
+			// Hair clipped short lies on the scalp all over, and there is nothing to swing. So does short
+			// hair among it that stands off a little further, as down the nape, and stubble painted on
+			// the head, whose paint shows no hair running any way. A few short pieces are layers of longer
+			// hair instead, and hair no longer than fuzz all over is grown as such (Seeding::Area).
+			struct Sheet
+			{
+				float area = 0.0f, lying = 0.0f, atNape = 0.0f;                                     // its area, and how much of it lies on the scalp, or not far off it
+				float streaks = 0.0f;                                                               // Triangle::streaks, times area
+				float standing = 0.0f, raised = 0.0f;                                               // length of its hair standing straight off the head, and ending off it but not hanging
+				float length = 0.0f, lengths = 0.0f;                                                // of its hair: summed, and squared
+				float beside = 0.0f, besideShort = 0.0f, besideClipped = 0.0f, besideCrest = 0.0f;  // how much other hair touches it, how much of that is short, clipped, or a crest's
+				bool isShort = false, stubble = false, clipped = false, crest = false;
+			};
+			std::unordered_map<int32_t, Sheet> sheets;
+			float surface = 0.0f;
+			for (uint32_t t = 0; t < triCount; ++t)
+				if (tris[t].valid) {
+					Sheet& sheet = sheets[tris[t].component];
+					const float height = a_scalp.Height(triCentre[t]);
+					sheet.area += tris[t].area;
+					sheet.lying += height < kClippedHeight ? tris[t].area : 0.0f;
+					sheet.atNape += height < kClippedNape ? tris[t].area : 0.0f;
+					sheet.streaks += tris[t].streaks * tris[t].area;
+					surface += tris[t].area;
+				}
+			float hair = 0.0f, fuzz = 0.0f;
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				hair += all[l].length;
+				fuzz += all[l].length < kShortHairLength ? all[l].length : 0.0f;
+				Sheet& sheet = sheets[studyGuides[l].component];
+				sheet.length += all[l].length;
+				sheet.lengths += all[l].length * all[l].length;
+			}
+			for (auto& [component, sheet] : sheets)
+				sheet.isShort = sheet.lengths < kClippedLength * sheet.length;
+			const auto measureBeside = [&] {
+				for (auto& [component, sheet] : sheets)
+					sheet.beside = sheet.besideShort = sheet.besideClipped = 0.0f;
+				for (uint32_t l = 0; l < all.size(); ++l) {
+					Sheet& sheet = sheets[studyGuides[l].component];
+					for (const auto& [m, w] : touching[l])
+						if (studyGuides[m].component != studyGuides[l].component) {
+							const Sheet& other = sheets[studyGuides[m].component];
+							sheet.beside += w;
+							sheet.besideShort += other.isShort ? w : 0.0f;
+							sheet.besideClipped += other.clipped ? w : 0.0f;
+						}
+				}
+			};
+			measureBeside();
+			for (auto& [component, sheet] : sheets) {
+				sheet.stubble = sheet.streaks < kStubbleStreaks * sheet.area && sheet.lying > 0.6f * sheet.area && sheet.atNape > kClippedShare * sheet.area;
+				// A scrap lying on the scalp among longer hair is a layer of it.
+				const bool amongShort = sheet.area > kClippedSheet * surface || sheet.besideShort >= 0.5f * sheet.beside;
+				const float lies = sheet.lengths < 0.5f * kClippedLength * sheet.length ? sheet.atNape : sheet.lying;
+				sheet.clipped = sheet.stubble || (sheet.lengths < kClippedLength * sheet.length && amongShort && lies > kClippedShare * sheet.area);
+			}
+			for (bool grown = true; grown;) {
+				grown = false;
+				measureBeside();
+				for (auto& [component, sheet] : sheets)
+					if (!sheet.clipped && sheet.isShort && sheet.atNape > kClippedShare * sheet.area && sheet.besideClipped >= 0.25f * sheet.besideShort && sheet.besideClipped > 0.1f * sheet.beside)
+						sheet.clipped = grown = true;
+			}
+			// Hair standing straight off the head, a crest or spikes, is set that way: it holds, with the
+			// rest of its sheet if much of that stands.
+			std::vector<bool> stands(all.size(), false);
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				const Sample &a = at[all[l].first], &b = at[all[l].first + all[l].count - 1];
+				const Sample &inner = a.height < b.height ? a : b, &outer = a.height < b.height ? b : a;
+				const Vec3 rise = outer.p - inner.p;
+				stands[l] = inner.height < kAttachHeight && outer.height > kStandHeight && rise.z > -0.5f * rise.Length() && rise.Length() > kStandStraight * all[l].length &&
+				            rise.Normalized().Dot((inner.p - a_scalp.centre).Normalized()) > kStandUpright;
+				Sheet& sheet = sheets[studyGuides[l].component];
+				sheet.standing += stands[l] ? all[l].length : 0.0f;
+				sheet.raised += outer.height > kStandHeight && rise.z > -0.5f * rise.Length() ? all[l].length : 0.0f;
+			}
+			for (auto& [component, sheet] : sheets)
+				sheet.crest = sheet.standing > kStandShare * sheet.length;
+			for (bool grown = true; grown;) {
+				// Hair of a crest that curves on its way out stands with the hair beside it.
+				grown = false;
+				for (auto& [component, sheet] : sheets)
+					sheet.beside = sheet.besideCrest = 0.0f;
+				for (uint32_t l = 0; l < all.size(); ++l)
+					for (const auto& [m, w] : touching[l])
+						if (studyGuides[m].component != studyGuides[l].component) {
+							Sheet& sheet = sheets[studyGuides[l].component];
+							sheet.beside += w;
+							sheet.besideCrest += sheets[studyGuides[m].component].crest ? w : 0.0f;
+						}
+				for (auto& [component, sheet] : sheets)
+					if (!sheet.crest && sheet.raised > 0.8f * sheet.length && sheet.besideCrest > 0.5f * sheet.beside)
+						sheet.crest = grown = true;
+			}
+			float set = 0.0f;
+			for (const auto& [component, sheet] : sheets)
+				set += sheet.clipped || sheet.crest ? sheet.area : 0.0f;
+			for (auto& [component, sheet] : sheets)
+				sheet.clipped = sheet.stubble || (sheet.clipped && set >= kSetHair * surface && 2.0f * fuzz < hair);
+			std::vector<bool> still(all.size(), false);                                 // held by itself, whatever the hair beside it does
+			std::vector<std::pair<uint32_t, uint32_t>> heldPart(all.size(), { 0, 0 });  // samples held if the line is
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				label[l] = weight[l] = 0.0f;
+				if (wovenScores[l] > kWovenAbove)
+					continue;
+				const uint32_t first = all[l].first, end = first + all[l].count;
+				const float size = std::min(all[l].length, 6.0f);
+				const auto [from, to] = lying[l];
+				const float off = all[l].length - (to > from ? at[to - 1].s - at[from].s : 0.0f);
+				heldPart[l] = { from, to };
+				if (stands[l] || sheets[studyGuides[l].component].clipped || sheets[studyGuides[l].component].crest) {
+					heldPart[l] = { first, end };
+					still[l] = true;
+					continue;
+				}
+				// Where it passes a gather.
+				uint32_t through = UINT32_MAX;
+				float nearest = kGatherRadius;
+				bool waist = false;
+				for (const auto& g : gathers)
+					for (uint32_t i = first; i < end; ++i)
+						if (const float d = (at[i].p - g.centre).Length(); d < nearest) {
+							nearest = d;
+							through = i;
+							waist = g.waist;
+						}
+				if (through != UINT32_MAX) {
+					// Held on a side that comes back to the head (the hairline) or stays on it; the side
+					// that ends off it is a tail.
+					const uint32_t nBefore = through - first, nAfter = end - 1 - through;
+					const auto tail = [&](uint32_t a_end, uint32_t a_count) { return a_count >= 4 && at[a_end].hangs && at[a_end].height >= kTailHeight; };
+					bool leavesBefore = tail(first, nBefore), leavesAfter = tail(end - 1, nAfter);
+					if (leavesBefore && leavesAfter && waist) {
+						// Off the head both ways: the tail is the end further from it.
+						leavesBefore = at[first].height > at[end - 1].height;
+						leavesAfter = !leavesBefore;
+					}
+					if (leavesBefore && leavesAfter) {
+						label[l] = -1.0f;
+						weight[l] = size;
+						continue;
+					}
+					if (leavesAfter)
+						heldPart[l] = { first, nBefore >= 3 ? through + 1 : first };
+					else if (leavesBefore)
+						heldPart[l] = { nAfter >= 3 ? through : end, end };
+					else
+						heldPart[l] = { first, end };
+					label[l] = heldPart[l].second > heldPart[l].first ? 1.0f : -1.0f;
+					weight[l] = 3.0f * size;
+					continue;
+				}
+				// Held at both ends: from the scalp into woven hair, or from woven hair to woven hair.
+				const Sample &start = at[first], &finish = at[end - 1];
+				// Hair that merely lies along a braid does not run into it: the braid is beside it further
+				// back as well as where it ends.
+				const auto runsInto = [&](const Sample& a_end, const Sample& a_back) { return atWoven(a_end.p) && !(all[l].length > 2.0f * kAlongside && atWoven(a_back.p)); };
+				const uint32_t back = std::min(all[l].count - 1, static_cast<uint32_t>(kAlongside / kStudyStep));
+				const bool startWoven = runsInto(start, at[first + back]), finishWoven = runsInto(finish, at[end - 1 - back]);
+				const auto anchored = [&](const Sample& a_s, bool a_woven, int a_end) { return a_woven || (a_s.height < 1.3f && !a_s.hangs) || (a_s.height < 1.3f && all[l].fade[a_end] > 0.5f); };
+				if (plaited[l] || (!all[l].flowing && (startWoven || finishWoven) && anchored(start, startWoven, 0) && anchored(finish, finishWoven, 1))) {
+					heldPart[l] = { first, end };
+					label[l] = 1.0f;
+					weight[l] = 1.5f * size;
+					continue;
+				}
+				float highest = 0.0f;
+				for (uint32_t i = first; i < end; ++i)
+					highest = std::max(highest, at[i].height);
+				if (off > 2.0f && highest >= kTailHeight) {
+					// Among plaited hair, a lock that stops short of the braid goes as the hair beside it.
+					label[l] = -1.0f;
+					weight[l] = (amongPlaited[l] ? 1.0f : 2.0f) * size;
+					if (amongPlaited[l])
+						heldPart[l] = { first, end };
+					continue;
+				}
+				// Lying on the head without reaching either: held if it points at one not far off, else free.
+				bool aimed = false, reaches = false;
+				for (int e = 0; e < 2; ++e) {
+					const Sample& tip = e ? finish : start;
+					const Vec3 out = e ? tip.tangent : -tip.tangent;
+					for (const auto& g : gathers) {
+						const Vec3 towards = g.centre - tip.p;
+						aimed = aimed || (towards.Length() < 7.0f && out.Dot(towards.Normalized()) > 0.8f);
+					}
+					reaches = reaches || atWoven(tip.p + out * 1.5f);
+					aimed = aimed || reaches || atWoven(tip.p + out * 3.0f);
+				}
+				// A fringe ends in the open over the face; wisps at the temples and the nape lie as the
+				// hair beside them does.
+				bool fringe = false;
+				for (int e = 0; e < 2; ++e) {
+					const Sample &tip = e ? finish : start, &root = e ? start : finish;
+					fringe = fringe || (all[l].fade[e] > 0.5f && tip.p.y - a_scalp.centre.y > 0.55f * a_scalp.sphereRadius && tip.p.z < root.p.z - 0.4f * all[l].length && tip.p.z < a_scalp.centre.z + 0.4f * a_scalp.sphereRadius);
+				}
+				fringe = fringe && all[l].length >= 3.0f;
+				label[l] = aimed && !fringe ? 1.0f : -1.0f;
+				weight[l] = (fringe ? 1.5f : reaches ? 1.0f :
+										 aimed       ? 0.3f :
+													   0.1f) *
+				            size;
+			}
+			// Hair off the head is loose if its tip is. A lock that ends among held hair running on past it
+			// is a layer of that hair, and goes with it. So does one that ends on the rim of a sheet that
+			// is pulled into a tie nearly everywhere else, no lower than the tie.
+			std::vector<uint32_t> layered;
+			std::unordered_map<int32_t, Vec2> pulled;  // per sheet: how much of its hair is held, and loose
+			for (uint32_t l = 0; l < all.size(); ++l)
+				if (wovenScores[l] <= kWovenAbove && weight[l] >= std::min(all[l].length, 6.0f))
+					(label[l] > 0.0f ? pulled[studyGuides[l].component].x : pulled[studyGuides[l].component].y) += weight[l];
+			float lowest = FLT_MAX;
+			for (const auto& g : gathers)
+				lowest = std::min(lowest, g.centre.z);
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				if (wovenScores[l] > kWovenAbove || label[l] >= 0.0f || weight[l] < 1.9f * std::min(all[l].length, 6.0f))
+					continue;
+				const uint32_t first = all[l].first, last = first + all[l].count - 1;
+				const Sample& tip = at[first].p.z < at[last].p.z ? at[first] : at[last];
+				if (const Vec2 sheet = pulled[studyGuides[l].component]; sheet.x > kPulledShare * sheet.y && tip.p.z > lowest - 1.0f && tip.p.y - a_scalp.centre.y < 0.45f * a_scalp.sphereRadius) {
+					layered.push_back(l);
+					continue;
+				}
+				uint32_t beside = 0, held = 0, seen = UINT32_MAX;
+				grid.Query(tip.p, kLayerReach, [&](const uint32_t& a_q) {
+					const uint32_t m = lineOf[a_q];
+					if (m == l || m == seen || wovenScores[m] > kWovenAbove || (at[a_q].p - tip.p).LengthSquared() > kLayerReach * kLayerReach || std::abs(at[a_q].tangent.Dot(tip.tangent)) < 0.7f)
+						return;
+					// Running on past the tip.
+					const uint32_t mFirst = all[m].first, mLast = mFirst + all[m].count - 1;
+					if (tip.p.z - std::min(at[mFirst].p.z, at[mLast].p.z) < 0.5f)
+						return;
+					seen = m;
+					++beside;
+					held += label[m] > 0.0f && weight[m] >= std::min(all[m].length, 6.0f) && a_q >= heldPart[m].first && a_q < heldPart[m].second;
+				});
+				if (held >= 3 && 2 * held > beside)
+					layered.push_back(l);
+			}
+			for (uint32_t l : layered) {
+				label[l] = 1.0f;
+				weight[l] = std::min(all[l].length, 6.0f);
+				heldPart[l] = { all[l].first, all[l].first + all[l].count };
+			}
+			std::vector<float> besideWoven(all.size(), 0.0f);
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				float total = 1e-6f;
+				for (const auto& [m, w] : touching[l]) {
+					total += w;
+					besideWoven[l] += wovenScores[m] > kWovenAbove ? w : 0.0f;
+				}
+				besideWoven[l] /= total;
+				std::erase_if(touching[l], [&](const auto& a_e) { return wovenScores[a_e.first] > kWovenAbove; });
+			}
+			std::vector<float> heldScores = label;
+			smooth(label, weight, kStudyPull, heldScores);
+			for (uint32_t l = 0; l < all.size(); ++l)
+				if (still[l])
+					heldScores[l] = 1.0f;
+			// Hair hanging among a braid's strands is part of it, not of the hair held on the head.
+			for (uint32_t l = 0; l < all.size(); ++l) {
+				if (wovenScores[l] > kWovenAbove || besideWoven[l] < 0.25f)
+					continue;
+				uint32_t hanging = 0;
+				for (uint32_t i = all[l].first; i < all[l].first + all[l].count; ++i)
+					hanging += at[i].hangs;
+				if (hanging > 0.6f * all[l].count && (heldScores[l] > 0.0f || besideWoven[l] > 0.6f))
+					wovenScores[l] = 1.0f;
+			}
+
+			// Each triangle is worn as the streamline nearest it on its sheet is there.
+			const auto wornAt = [&](uint32_t a_i) {
+				const uint32_t l = lineOf[a_i];
+				if (wovenScores[l] > kWovenAbove)
+					return Worn::Woven;
+				return heldScores[l] > 0.0f && a_i >= heldPart[l].first && a_i < heldPart[l].second ? Worn::Gathered : Worn::Loose;
+			};
+			for (uint32_t t = 0; t < triCount; ++t) {
+				if (tris[t].strandTube)
+					worn[t] = Worn::Woven;
+				if (!tris[t].valid)
+					continue;
+				float best = FLT_MAX;
+				for (const float reach : { kStudyReach, 2.0f * kStudyReach }) {
+					for (const bool own : { true, false }) {
+						if (best < FLT_MAX)
+							break;
+						grid.Query(triCentre[t], reach, [&](const uint32_t& a_q) {
+							const float d = (at[a_q].p - triCentre[t]).LengthSquared();
+							if (d < best && d <= reach * reach && (!own || studyGuides[lineOf[a_q]].component == tris[t].component)) {
+								best = d;
+								worn[t] = wornAt(a_q);
+							}
+						});
+					}
+				}
+			}
 		}
 
 		void Generator::FindWoven(const Scalp& a_scalp)
@@ -2661,6 +4149,32 @@ namespace CardsToStrands
 					woven[groupOf[k]].tris.insert(woven[groupOf[k]].tris.end(), members[k].begin(), members[k].end());
 			}
 
+			if (settings.keepWoven) {
+				std::vector<uint8_t> shaped(triCount, 0);
+				for (const auto& piece : woven)
+					for (uint32_t t : piece.tris)
+						shaped[t] = 1;
+				StudyStyle(a_scalp, shaped);
+				woven.clear();
+				HangSolids();
+				AbsorbPatches();
+				WovenPiece gathered;
+				gathered.gathered = true;
+				std::vector<uint32_t> tight;
+				for (uint32_t t = 0; t < triCount; ++t) {
+					if (inMesh[t] && worn[t] == Worn::Woven)
+						tight.push_back(t);
+					else if (inMesh[t] && worn[t] == Worn::Gathered)
+						gathered.tris.push_back(t);
+				}
+				if (!gathered.tris.empty())
+					woven.push_back(std::move(gathered));
+				for (auto& set : Connected(tight)) {
+					woven.emplace_back();
+					woven.back().tris = std::move(set);
+				}
+			}
+
 			// Triangles chosen by hand as cards or chains: each connected set is a piece of its own.
 			for (const RegionChoice forced : { RegionChoice::Cards, RegionChoice::Chain }) {
 				std::vector<uint32_t> chosen;
@@ -2670,27 +4184,11 @@ namespace CardsToStrands
 				}
 				if (chosen.empty())
 					continue;
-				PointGrid<Sample> grid(kContactRadius);
-				for (uint32_t i = 0; i < chosen.size(); ++i)
-					forSamples(chosen[i], [&](const Vec3& a_p) { grid.Insert(a_p, { a_p, i }); });
-				DisjointSets sets(chosen.size());
-				for (uint32_t i = 0; i < chosen.size(); ++i) {
-					forSamples(chosen[i], [&](const Vec3& a_p) {
-						grid.Query(a_p, kContactRadius, [&](const Sample& a_q) {
-							if ((a_q.p - a_p).LengthSquared() <= kContactRadius * kContactRadius)
-								sets.Unite(i, a_q.id);
-						});
-					});
-				}
-				std::unordered_map<uint32_t, uint32_t> pieceOfSet;
-				for (uint32_t i = 0; i < chosen.size(); ++i) {
-					const auto [it, inserted] = pieceOfSet.try_emplace(sets.Find(i), static_cast<uint32_t>(woven.size()));
-					if (inserted) {
-						woven.emplace_back();
-						woven.back().forced = true;
-						woven.back().region = forced == RegionChoice::Chain ? Region::Chain : Region::Cards;
-					}
-					woven[it->second].tris.push_back(chosen[i]);
+				for (auto& set : Connected(chosen)) {
+					woven.emplace_back();
+					woven.back().forced = true;
+					woven.back().region = forced == RegionChoice::Chain ? Region::Chain : Region::Cards;
+					woven.back().tris = std::move(set);
 				}
 			}
 
@@ -2698,8 +4196,14 @@ namespace CardsToStrands
 			// below the skull), each connected hanging part swings on a chain: a braid below a crown of braids,
 			// or below a French braid, each on its own. A piece chosen by hand as a chain is one whole.
 			std::vector<WovenPiece> parts;
+			PointGrid<Vec3> still(kContactRadius);
+			for (const auto& piece : woven)
+				if (!piece.forced)
+					for (uint32_t t : piece.tris)
+						if (piece.gathered || !triHangs[t])
+							still.Insert(triCentre[t], triCentre[t]);
 			for (auto& piece : woven) {
-				if (piece.forced) {
+				if (piece.forced || piece.gathered) {
 					parts.push_back(std::move(piece));
 					continue;
 				}
@@ -2707,42 +4211,73 @@ namespace CardsToStrands
 				std::vector<uint32_t> hanging;
 				for (uint32_t t : piece.tris)
 					(triHangs[t] ? hanging : onHead.tris).push_back(t);
-				if (!onHead.tris.empty())
-					parts.push_back(std::move(onHead));
-				PointGrid<Sample> grid(kContactRadius);
-				for (uint32_t i = 0; i < hanging.size(); ++i)
-					forSamples(hanging[i], [&](const Vec3& a_p) { grid.Insert(a_p, { a_p, i }); });
-				DisjointSets sets(hanging.size());
-				for (uint32_t i = 0; i < hanging.size(); ++i) {
-					forSamples(hanging[i], [&](const Vec3& a_p) {
-						grid.Query(a_p, kContactRadius, [&](const Sample& a_q) {
-							if ((a_q.p - a_p).LengthSquared() <= kContactRadius * kContactRadius)
-								sets.Unite(i, a_q.id);
+				// Braids and locs built as tubes swing each on its own, even touching.
+				std::vector<uint32_t> tubes;
+				std::erase_if(hanging, [&](uint32_t t) { return tris[t].strandTube && (tubes.push_back(t), true); });
+				DisjointSets sheets(positionId.size());
+				for (uint32_t t : tubes)
+					for (int i = 1; i < 3; ++i)
+						sheets.Unite(positionId[tris[t].v[0]], positionId[tris[t].v[i]]);
+				// But one whose top, clear of the head, meets a tube running on above it is the next
+				// lobe of the same braid.
+				{
+					PointGrid<std::pair<Vec3, uint32_t>> grid(kLobeReach);
+					std::unordered_map<uint32_t, uint32_t> tops;  // the highest triangle of each tube
+					for (uint32_t t : tubes) {
+						const uint32_t tube = sheets.Find(positionId[tris[t].v[0]]);
+						grid.Insert(triCentre[t], { triCentre[t], tube });
+						const auto [it, inserted] = tops.try_emplace(tube, t);
+						if (triCentre[t].z > triCentre[it->second].z)
+							it->second = t;
+					}
+					std::vector<std::pair<uint32_t, uint32_t>> joined;
+					for (const auto& [tube, top] : tops) {
+						if (triHeight[top] < kTailHeight)
+							continue;
+						const Vec3& p = triCentre[top];
+						grid.Query(p, kLobeReach, [&](const std::pair<Vec3, uint32_t>& a_q) {
+							if (a_q.second != tube && (a_q.first - p).LengthSquared() <= kLobeReach * kLobeReach && triCentre[tops.at(a_q.second)].z > p.z + 0.5f)
+								joined.push_back({ tube, a_q.second });
 						});
-					});
+					}
+					for (const auto& [a, b] : joined)
+						sheets.Unite(a, b);
 				}
-				std::unordered_map<uint32_t, std::vector<uint32_t>> hangingSets;
-				for (uint32_t i = 0; i < hanging.size(); ++i)
-					hangingSets[sets.Find(i)].push_back(hanging[i]);
-				for (auto& [root, set] : hangingSets) {
-					if (slim(set)) {
+				std::unordered_map<uint32_t, size_t> tubeOf;
+				for (uint32_t t : tubes) {
+					const auto [it, inserted] = tubeOf.try_emplace(sheets.Find(positionId[tris[t].v[0]]), parts.size());
+					if (inserted) {
 						parts.emplace_back();
 						parts.back().region = Region::Chain;
-						parts.back().tris = std::move(set);
+					}
+					parts[it->second].tris.push_back(t);
+				}
+				for (auto& set : Connected(hanging)) {
+					// A bun mostly among hair held on the head, or a small knot partly so, is as still as
+					// that hair.
+					uint32_t among = 0;
+					Vec3 lo(FLT_MAX), hi(-FLT_MAX);
+					for (uint32_t t : set) {
+						const Vec3& p = triCentre[t];
+						const bool touches = Near(still, p, kContactRadius);
+						among += touches;
+						lo = Vec3::Min(lo, p);
+						hi = Vec3::Max(hi, p);
+					}
+					if (among > ((hi - lo).Length() < kKnotExtent ? 0.25f : 0.5f) * static_cast<float>(set.size())) {
+						onHead.tris.insert(onHead.tris.end(), set.begin(), set.end());
 						continue;
 					}
-					// Braids or dreadlocks hanging side by side, touching: each sheet swings on its own.
-					std::unordered_map<int32_t, size_t> byComponent;
-					for (uint32_t t : set) {
-						const auto [it, inserted] = byComponent.try_emplace(tris[t].component, parts.size());
-						if (inserted) {
-							parts.emplace_back();
-							parts.back().region = Region::Chain;
-						}
-						parts[it->second].tris.push_back(t);
+					for (auto& branch : Branches(std::move(set), onHead.tris)) {
+						parts.emplace_back();
+						parts.back().region = Region::Chain;
+						parts.back().tris = std::move(branch);
 					}
 				}
+				if (!onHead.tris.empty())
+					parts.push_back(std::move(onHead));
 			}
+			BundleHanging(parts);
 			woven = std::move(parts);
 
 			// The biggest hanging parts first, while chains are left; any other stays with the head.
@@ -2755,6 +4290,7 @@ namespace CardsToStrands
 				return woven[a].tris.size() > woven[b].tris.size();
 			});
 			uint32_t bones = 0;
+			std::vector<uint32_t> chainless;
 			for (uint32_t i : order) {
 				auto& piece = woven[i];
 				const bool wanted = piece.region == Region::Chain;
@@ -2784,34 +4320,134 @@ namespace CardsToStrands
 					wovenOf[t] = static_cast<int32_t>(i);
 					tris[t].valid = false;  // no flow tracing, no strands
 				}
+				if (wanted && !piece.forced && piece.chain < 0)
+					chainless.push_back(i);
+			}
+
+			// A hanging piece too short for a chain of its own (a lobe of a braid, a roll of a bun)
+			// swings with the chain it lies against.
+			PointGrid<std::pair<Vec3, uint32_t>> swinging(kSolidReach);
+			for (uint32_t i = 0; !chainless.empty() && i < woven.size(); ++i)
+				if (woven[i].chain >= 0 && !woven[i].forced)
+					for (uint32_t t : woven[i].tris)
+						swinging.Insert(triCentre[t], { triCentre[t], i });
+			for (uint32_t i : chainless) {
+				std::unordered_map<uint32_t, uint32_t> beside;
+				for (uint32_t t : woven[i].tris) {
+					float best = kSolidReach * kSolidReach;
+					int32_t nearest = -1;
+					swinging.Query(triCentre[t], kSolidReach, [&](const std::pair<Vec3, uint32_t>& a_q) {
+						if (const float d = (a_q.first - triCentre[t]).LengthSquared(); d < best || (d == best && static_cast<int32_t>(a_q.second) < nearest)) {
+							best = d;
+							nearest = static_cast<int32_t>(a_q.second);
+						}
+					});
+					if (nearest >= 0)
+						++beside[static_cast<uint32_t>(nearest)];
+				}
+				for (const auto& [onto, count] : beside)
+					if (2 * count > woven[i].tris.size()) {
+						woven[i].region = Region::Chain;
+						woven[i].chain = woven[onto].chain;
+						woven[i].line = woven[onto].line;
+					}
 			}
 		}
 
-		bool Generator::BuildChain(const WovenPiece& a_piece, const Scalp& a_scalp, ChainCurve& o_chain) const
+		std::vector<std::vector<uint32_t>> Generator::Connected(const std::vector<uint32_t>& a_tris) const
 		{
-			// The centre line runs from the piece's end nearest the scalp: the centre of its hair at
-			// each distance from there, measured through the piece.
-			constexpr float kLink = 1.5f;  // triangle centres this close are neighbours along the piece
-			const auto& pieceTris = a_piece.tris;
-			const auto count = static_cast<uint32_t>(pieceTris.size());
-			if (count < 4)
+			// A triangle's centre and corners stand for it. Points in one cell always touch (its
+			// diagonal is the contact radius), so only cells not yet joined are compared.
+			const auto count = static_cast<uint32_t>(a_tris.size());
+			const float cell = kContactRadius / 1.7321f;
+			const auto coord = [&](float a_v) { return static_cast<int32_t>(std::floor(a_v / cell)); };
+			struct Cell
+			{
+				int32_t x, y, z;
+				uint32_t first;  // a triangle in it
+				std::vector<Vec3> points;
+			};
+			std::vector<Cell> cells;
+			std::unordered_map<uint64_t, uint32_t> cellAt;
+			DisjointSets sets(count);
+			for (uint32_t i = 0; i < count; ++i) {
+				const auto add = [&](const Vec3& a_p) {
+					const int32_t x = coord(a_p.x), y = coord(a_p.y), z = coord(a_p.z);
+					const auto [it, inserted] = cellAt.try_emplace(CellKey(x, y, z), static_cast<uint32_t>(cells.size()));
+					if (inserted)
+						cells.push_back({ x, y, z, i, {} });
+					cells[it->second].points.push_back(a_p);
+					sets.Unite(i, cells[it->second].first);
+				};
+				add(triCentre[a_tris[i]]);
+				for (uint32_t v : tris[a_tris[i]].v)
+					add(Position(v));
+			}
+			const auto touch = [](const Cell& a_a, const Cell& a_b) {
+				for (const Vec3& p : a_a.points)
+					for (const Vec3& q : a_b.points)
+						if ((p - q).LengthSquared() <= kContactRadius * kContactRadius)
+							return true;
 				return false;
-			float lowest = FLT_MAX;
-			for (uint32_t t : pieceTris)
-				lowest = std::min(lowest, triHeight[t]);
+			};
+			for (const Cell& from : cells)
+				for (int32_t z = 0; z <= 2; ++z)
+					for (int32_t y = z > 0 ? -2 : 0; y <= 2; ++y)
+						for (int32_t x = z > 0 || y > 0 ? -2 : 1; x <= 2; ++x)
+							if (const auto it = cellAt.find(CellKey(from.x + x, from.y + y, from.z + z)); it != cellAt.end())
+								if (const Cell& to = cells[it->second]; sets.Find(from.first) != sets.Find(to.first) && touch(from, to))
+									sets.Unite(from.first, to.first);
+			std::vector<std::vector<uint32_t>> found;
+			std::unordered_map<uint32_t, size_t> indexOf;
+			for (uint32_t i = 0; i < count; ++i) {
+				const auto [it, inserted] = indexOf.try_emplace(sets.Find(i), found.size());
+				if (inserted)
+					found.emplace_back();
+				found[it->second].push_back(a_tris[i]);
+			}
+			return found;
+		}
+
+		std::vector<float> Generator::DistanceAlong(const std::vector<uint32_t>& a_tris, std::vector<std::vector<uint32_t>>& o_links, uint32_t& o_root) const
+		{
+			constexpr float kLink = 1.5f;  // triangle centres this close are neighbours along the piece
+			const auto count = static_cast<uint32_t>(a_tris.size());
+			o_links.assign(count, {});
 			PointGrid<uint32_t> grid(kLink);
-			for (uint32_t i = 0; i < count; ++i)
-				grid.Insert(triCentre[pieceTris[i]], i);
+			std::unordered_map<uint32_t, uint32_t> atVertex;
+			DisjointSets sheets(count);
+			for (uint32_t i = 0; i < count; ++i) {
+				grid.Insert(triCentre[a_tris[i]], i);
+				for (uint32_t v : tris[a_tris[i]].v) {
+					const auto [it, inserted] = atVertex.try_emplace(positionId[v], i);
+					if (!inserted) {
+						// Long triangles sharing a corner are neighbours however far apart their centres lie.
+						o_links[i].push_back(it->second);
+						o_links[it->second].push_back(i);
+						sheets.Unite(i, it->second);
+					}
+				}
+			}
+			for (uint32_t i = 0; i < count; ++i) {
+				grid.Query(triCentre[a_tris[i]], kLink, [&](const uint32_t& a_j) {
+					if (a_j != i && (triCentre[a_tris[a_j]] - triCentre[a_tris[i]]).LengthSquared() <= kLink * kLink)
+						o_links[i].push_back(a_j);
+				});
+			}
 			std::vector<float> distance(count, FLT_MAX);
 			using Entry = std::pair<float, uint32_t>;
 			std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
-			uint32_t rootTri = pieceTris[0];
+			float lowest = FLT_MAX;
 			for (uint32_t i = 0; i < count; ++i) {
-				if (triHeight[pieceTris[i]] <= lowest + 0.5f) {
+				if (triHeight[a_tris[i]] < lowest) {
+					lowest = triHeight[a_tris[i]];
+					o_root = a_tris[i];
+				}
+			}
+			for (uint32_t i = 0; i < count; ++i) {
+				if (triHeight[a_tris[i]] <= lowest + 0.5f) {
 					distance[i] = 0.0f;
 					queue.push({ 0.0f, i });
-					if (triHeight[pieceTris[i]] == lowest)
-						rootTri = pieceTris[i];
 				}
 			}
 			while (!queue.empty()) {
@@ -2819,15 +4455,350 @@ namespace CardsToStrands
 				queue.pop();
 				if (d > distance[i])
 					continue;
-				const Vec3& p = triCentre[pieceTris[i]];
-				grid.Query(p, kLink, [&](const uint32_t& a_j) {
-					const float step = (triCentre[pieceTris[a_j]] - p).Length();
-					if (step <= kLink && d + step < distance[a_j]) {
-						distance[a_j] = d + step;
-						queue.push({ distance[a_j], a_j });
+				for (uint32_t j : o_links[i]) {
+					const float along = d + (triCentre[a_tris[j]] - triCentre[a_tris[i]]).Length();
+					if (along < distance[j]) {
+						distance[j] = along;
+						queue.push({ along, j });
 					}
-				});
+				}
 			}
+			return distance;
+		}
+
+		std::vector<std::vector<uint32_t>> Generator::Branches(std::vector<uint32_t> a_tris, std::vector<uint32_t>& io_onHead) const
+		{
+			const auto count = static_cast<uint32_t>(a_tris.size());
+			std::vector<std::vector<uint32_t>> links;
+			uint32_t root = 0;
+			const std::vector<float> distance = DistanceAlong(a_tris, links, root);
+			std::vector<uint32_t> order;
+			for (uint32_t i = 0; i < count; ++i)
+				if (distance[i] < FLT_MAX)
+					order.push_back(i);
+			std::ranges::stable_sort(order, [&](uint32_t a, uint32_t b) { return distance[a] > distance[b]; });
+
+			// From the tips back to the root: where two long parts first touch, near the head, they
+			// part. Further down they are one braid whose end has come apart.
+			struct Part
+			{
+				float tip = 0.0f;
+				bool forked = false;
+			};
+			DisjointSets sets(count);
+			std::vector<Part> part(count);
+			std::vector<bool> seen(count, false);
+			std::vector<int32_t> branchOf(count, -1);
+			int32_t branchCount = 0;
+			std::unordered_map<uint32_t, std::vector<uint32_t>> membersOf;
+			for (uint32_t i : order) {
+				seen[i] = true;
+				part[i].tip = distance[i];
+				membersOf[i] = { i };
+				for (uint32_t j : links[i]) {
+					if (!seen[j])
+						continue;
+					const uint32_t a = sets.Find(i), b = sets.Find(j);
+					if (a == b)
+						continue;
+					const auto isLong = [&](const Part& a_p) { return a_p.forked || a_p.tip - distance[i] >= kBranchLength; };
+					const bool fork = isLong(part[a]) && isLong(part[b]) && distance[i] <= std::max(4.0f, 0.25f * std::min(part[a].tip, part[b].tip));
+					Part joined{ std::max(part[a].tip, part[b].tip), part[a].forked || part[b].forked || fork };
+					if (fork) {
+						for (uint32_t side : { a, b }) {
+							if (part[side].forked)
+								continue;
+							for (uint32_t m : membersOf[side])
+								branchOf[m] = branchCount;
+							++branchCount;
+						}
+					}
+					auto from = std::move(membersOf[a]);
+					membersOf.erase(a);
+					auto& into = membersOf[b];
+					if (from.size() > into.size())
+						std::swap(from, into);
+					into.insert(into.end(), from.begin(), from.end());
+					auto all = std::move(into);
+					membersOf.erase(b);
+					sets.Unite(a, b);
+					const uint32_t now = sets.Find(a);
+					part[now] = joined;
+					membersOf[now] = std::move(all);
+				}
+			}
+			if (branchCount == 0)
+				return { std::move(a_tris) };
+			std::vector<std::vector<uint32_t>> branches(branchCount);
+			for (uint32_t i = 0; i < count; ++i)
+				(branchOf[i] >= 0 ? branches[branchOf[i]] : io_onHead).push_back(a_tris[i]);
+			return branches;
+		}
+
+		void Generator::HangSolids()
+		{
+			// Closed bodies that hang (locs, the lobes of a braid modelled as solids) swing as woven hair
+			// does. What hangs on such hair (a band round a braid, a bead) swings with it.
+			std::vector<uint32_t> solid;
+			for (uint32_t t = 0; t < tris.size(); ++t)
+				if (tris[t].preserve && !tris[t].ornament && choice[t] == RegionChoice::Auto)
+					solid.push_back(t);
+			const auto wear = [&](const std::vector<uint32_t>& a_body) {
+				for (uint32_t t : a_body)
+					worn[t] = Worn::Woven;
+			};
+			for (const auto& body : Connected(solid)) {
+				float area = 0.0f, hanging = 0.0f;
+				Vec3 lo(FLT_MAX), hi(-FLT_MAX);
+				for (uint32_t t : body) {
+					area += tris[t].area;
+					hanging += triHangs[t] ? tris[t].area : 0.0f;
+					lo = Vec3::Min(lo, triCentre[t]);
+					hi = Vec3::Max(hi, triCentre[t]);
+				}
+				if ((hi - lo).Length() >= kMinSolidHair && 2.0f * hanging >= area)
+					wear(body);
+			}
+			PointGrid<Vec3> hangs(kSolidReach);
+			for (uint32_t t = 0; t < tris.size(); ++t)
+				if (worn[t] == Worn::Woven && triHangs[t])
+					hangs.Insert(triCentre[t], triCentre[t]);
+			std::vector<uint32_t> rest;
+			for (uint32_t t = 0; t < tris.size(); ++t)
+				if (tris[t].preserve && worn[t] != Worn::Woven && choice[t] == RegionChoice::Auto)
+					rest.push_back(t);
+			for (const auto& body : Connected(rest)) {
+				uint32_t beside = 0;
+				for (uint32_t t : body) {
+					beside += triHangs[t] && Near(hangs, triCentre[t], kSolidReach);
+				}
+				if (2 * beside >= body.size())
+					wear(body);
+			}
+		}
+
+		void Generator::AbsorbPatches()
+		{
+			// Held hair hanging against a braid is some of its strands; so is what hangs near one well
+			// clear of the head, where the braid it runs into swings.
+			PointGrid<Vec3> braid(kPlaitHair);
+			for (uint32_t t = 0; t < tris.size(); ++t)
+				if (worn[t] == Worn::Woven && triHangs[t])
+					braid.Insert(triCentre[t], triCentre[t]);
+			for (uint32_t t = 0; t < tris.size(); ++t) {
+				if (worn[t] != Worn::Gathered || triHeight[t] < kTailHeight)
+					continue;
+				const float reach = triHangs[t] && triHeight[t] >= kPlaitHairHeight ? kPlaitHair : 1.0f;
+				if (Near(braid, triCentre[t], reach))
+					worn[t] = Worn::Woven;
+			}
+
+			// The edges of kept hair: a loose patch's border that runs along them is enclosed.
+			const auto edgeKey = [&](uint32_t a_t, int a_i) {
+				const auto [lo, hi] = std::minmax(positionId[tris[a_t].v[a_i]], positionId[tris[a_t].v[(a_i + 1) % 3]]);
+				return (static_cast<uint64_t>(lo) << 32) | hi;
+			};
+			std::unordered_set<uint64_t> keptEdges;
+			std::vector<uint32_t> loose;
+			PointGrid<uint32_t> kept(kContactRadius);
+			for (uint32_t t = 0; t < tris.size(); ++t) {
+				if (worn[t] == Worn::Loose && tris[t].valid)
+					loose.push_back(t);
+				else if (worn[t] != Worn::Loose) {
+					kept.Insert(triCentre[t], t);
+					for (int i = 0; i < 3; ++i)
+						keptEdges.insert(edgeKey(t, i));
+				}
+			}
+			for (const auto& patch : Connected(loose)) {
+				float area = 0.0f, hanging = 0.0f;
+				Vec3 lo(FLT_MAX), hi(-FLT_MAX);
+				uint32_t beside = 0, wovenBeside = 0;
+				for (uint32_t t : patch) {
+					area += tris[t].area;
+					hanging += triHangs[t] ? tris[t].area : 0.0f;
+					lo = Vec3::Min(lo, triCentre[t]);
+					hi = Vec3::Max(hi, triCentre[t]);
+				}
+				const float size = (hi - lo).Length();
+				const bool lies = hanging < 0.1f * area;
+				if (size > 2.5f * kPatchSize && !lies)
+					continue;
+				const bool scrap = area <= kPatchArea && size <= kPatchSize;
+				bool enclosed = false;
+				if (lies) {
+					std::unordered_map<uint64_t, std::pair<uint32_t, float>> edges;
+					for (uint32_t t : patch)
+						for (int i = 0; i < 3; ++i) {
+							auto& edge = edges[edgeKey(t, i)];
+							++edge.first;
+							edge.second = (Position(tris[t].v[i]) - Position(tris[t].v[(i + 1) % 3])).Length();
+						}
+					float border = 0.0f, along = 0.0f;
+					for (const auto& [key, edge] : edges) {
+						const bool shared = keptEdges.contains(key);
+						border += shared || edge.first == 1 ? edge.second : 0.0f;
+						along += shared ? edge.second : 0.0f;
+					}
+					enclosed = along >= 0.6f * border;
+				}
+				for (uint32_t t : patch) {
+					float best = 4.0f * kContactRadius * kContactRadius;
+					Worn nearestWorn = Worn::Loose;
+					kept.Query(triCentre[t], 2.0f * kContactRadius, [&](const uint32_t& a_q) {
+						if (const float d = (triCentre[a_q] - triCentre[t]).LengthSquared(); d <= best) {
+							best = d;
+							nearestWorn = worn[a_q];
+						}
+					});
+					beside += nearestWorn != Worn::Loose;
+					wovenBeside += nearestWorn == Worn::Woven;
+				}
+				// A scrap, a lobe of a braid with the rest of it all round, or a stripe on the head among
+				// held hair: hair cannot blow about between locks that are pulled tight.
+				if (!enclosed && (scrap ? 2 * beside < patch.size() : 4 * wovenBeside < 3 * patch.size() && !(lies && 5 * beside >= 3 * patch.size())))
+					continue;
+				for (uint32_t t : patch)
+					worn[t] = 2 * wovenBeside > beside ? Worn::Woven : Worn::Gathered;
+			}
+		}
+
+		void Generator::BundleHanging(std::vector<WovenPiece>& io_pieces) const
+		{
+			// A scrap hanging along a much bigger piece is part of it: a braid's stray strands, its band.
+			{
+				std::vector<double> area(io_pieces.size(), 0.0);
+				PointGrid<std::pair<Vec3, uint32_t>> grid(kScrapReach);
+				std::vector<uint32_t> order;
+				for (uint32_t i = 0; i < io_pieces.size(); ++i) {
+					if (io_pieces[i].region != Region::Chain || io_pieces[i].forced)
+						continue;
+					order.push_back(i);
+					for (uint32_t t : io_pieces[i].tris) {
+						area[i] += tris[t].area;
+						grid.Insert(triCentre[t], { triCentre[t], i });
+					}
+				}
+				std::ranges::stable_sort(order, [&](uint32_t a, uint32_t b) { return area[a] < area[b]; });
+				std::vector<uint32_t> into(io_pieces.size());
+				std::iota(into.begin(), into.end(), 0u);
+				std::unordered_map<uint32_t, uint32_t> beside;
+				for (uint32_t i : order) {
+					beside.clear();
+					const bool tube = tris[io_pieces[i].tris.front()].strandTube;
+					for (uint32_t t : io_pieces[i].tris) {
+						std::array<uint32_t, 4> seen{ i, i, i, i };
+						uint32_t count = 0;
+						grid.Query(triCentre[t], kScrapReach, [&](const std::pair<Vec3, uint32_t>& a_q) {
+							if (count < seen.size() && (area[i] < kScrapShare * area[a_q.second] || (!tube && (area[i] < area[a_q.second] || (area[i] == area[a_q.second] && i < a_q.second)))) && std::ranges::find(seen, a_q.second) == seen.end() && (a_q.first - triCentre[t]).LengthSquared() <= kScrapReach * kScrapReach) {
+								seen[count++] = a_q.second;
+								++beside[a_q.second];
+							}
+						});
+					}
+					uint32_t best = 0;
+					for (const auto& [piece, count] : beside) {
+						if (count > best || (count == best && piece < into[i])) {
+							best = count;
+							into[i] = piece;
+						}
+					}
+					if (2 * best < io_pieces[i].tris.size())
+						into[i] = i;
+				}
+				for (uint32_t i : order) {
+					uint32_t last = i;
+					while (into[last] != last)
+						last = into[last];
+					if (last == i)
+						continue;
+					auto& target = io_pieces[last].tris;
+					target.insert(target.end(), io_pieces[i].tris.begin(), io_pieces[i].tris.end());
+					io_pieces[i].tris.clear();
+				}
+				std::erase_if(io_pieces, [](const WovenPiece& a_p) { return a_p.tris.empty(); });
+			}
+
+			// Where a piece hangs from, and where it ends.
+			struct Ends
+			{
+				Vec3 top, bottom;
+				double area = 0.0;
+			};
+			std::vector<uint32_t> hanging;
+			std::vector<Ends> ends;
+			uint32_t forced = 0;
+			for (uint32_t i = 0; i < io_pieces.size(); ++i) {
+				const auto& piece = io_pieces[i];
+				if (piece.region != Region::Chain)
+					continue;
+				if (piece.forced) {
+					++forced;
+					continue;
+				}
+				Ends e;
+				float high = -FLT_MAX, low = FLT_MAX;
+				for (uint32_t t : piece.tris) {
+					e.area += tris[t].area;
+					if (triCentre[t].z > high) {
+						high = triCentre[t].z;
+						e.top = triCentre[t];
+					}
+					if (triCentre[t].z < low) {
+						low = triCentre[t].z;
+						e.bottom = triCentre[t];
+					}
+				}
+				if (high - low < kMinChainLength)
+					continue;
+				hanging.push_back(i);
+				ends.push_back(e);
+			}
+			const uint32_t room = Limits::kMaxChains - std::min(forced, Limits::kMaxChains / 2);
+			while (hanging.size() > 1) {
+				size_t a = 0, b = 1;
+				double best = DBL_MAX, closest = DBL_MAX;
+				for (size_t i = 0; i < hanging.size(); ++i) {
+					for (size_t j = i + 1; j < hanging.size(); ++j) {
+						const double apart = (ends[i].top - ends[j].top).Length() + (ends[i].bottom - ends[j].bottom).Length();
+						// Tubes ending together at both ends are the strands of one braid.
+						const double cost = apart < kSameBraid ? 0.0 : apart * std::min(ends[i].area, ends[j].area);
+						if (cost < best) {
+							closest = apart;
+							best = cost;
+							a = i;
+							b = j;
+						}
+					}
+				}
+				if (hanging.size() <= room && closest >= kSameBraid)
+					break;
+				auto& into = io_pieces[hanging[a]];
+				auto& from = io_pieces[hanging[b]];
+				into.tris.insert(into.tris.end(), from.tris.begin(), from.tris.end());
+				into.bundle = true;
+				from.tris.clear();
+				const auto share = static_cast<float>(ends[b].area / (ends[a].area + ends[b].area));
+				ends[a].top = Vec3::Lerp(ends[a].top, ends[b].top, share);
+				ends[a].bottom = Vec3::Lerp(ends[a].bottom, ends[b].bottom, share);
+				ends[a].area += ends[b].area;
+				hanging.erase(hanging.begin() + static_cast<ptrdiff_t>(b));
+				ends.erase(ends.begin() + static_cast<ptrdiff_t>(b));
+			}
+			std::erase_if(io_pieces, [](const WovenPiece& a_p) { return a_p.tris.empty(); });
+		}
+
+		bool Generator::BuildChain(const WovenPiece& a_piece, const Scalp& a_scalp, ChainCurve& o_chain) const
+		{
+			// The centre line runs from the piece's end nearest the scalp: the centre of its hair at
+			// each distance from there, measured through the piece.
+			const auto& pieceTris = a_piece.tris;
+			const auto count = static_cast<uint32_t>(pieceTris.size());
+			if (count < 4)
+				return false;
+			uint32_t rootTri = pieceTris[0];
+			std::vector<std::vector<uint32_t>> links;
+			const std::vector<float> distance = DistanceAlong(pieceTris, links, rootTri);
 			float furthest = 0.0f;
 			for (float d : distance)
 				furthest = d < FLT_MAX ? std::max(furthest, d) : furthest;
@@ -2895,6 +4866,9 @@ namespace CardsToStrands
 			}
 			std::nth_element(offsets.begin(), offsets.begin() + offsets.size() / 2, offsets.end());
 			o_chain.radius = std::max(offsets[offsets.size() / 2], 0.25f);
+			// A knot (a bun, a roll at the nape) is about as thick as it is long: it moves with the head.
+			if (!a_piece.forced && !a_piece.bundle && (line.back() - line.front()).Length() < kKnotRatio * o_chain.radius)
+				return false;
 			o_chain.parentBone = DominantBone(rootTri);
 			o_chain.triangles = count;
 			return true;
@@ -3024,6 +4998,8 @@ namespace CardsToStrands
 					grid.Insert(Position(v), { Position(v), a_piece, onHead });
 			};
 			for (uint32_t i = 0; i < woven.size(); ++i) {
+				if (woven[i].gathered)
+					continue;
 				for (uint32_t t : woven[i].tris)
 					insert(i, t);
 				for (uint32_t t : woven[i].chosenAway)
@@ -3057,20 +5033,24 @@ namespace CardsToStrands
 				return std::ranges::none_of(a_guide.path, [&](const PathSample& a_s) { return Hangs(a_scalp, a_s.position); });
 			};
 
-			// Hair ending at woven hair on the head (a braid along the scalp, a tie, where a braid
-			// leaves the head), or inside a hanging braid, is gathered into it: pulled tight, it
-			// stays cards. So is hair starting there that stays on the head: on a tight cap the
-			// cards run either way, into the tie or out from it.
+			// Hair ending at a piece chosen by hand as cards or a chain, on the head or inside the
+			// chain, is gathered into it: pulled tight, it stays cards. So is hair starting there that
+			// stays on the head: on a tight cap the cards run either way, into the tie or out from it.
+			// What is held by the braids and ties found is already known (StudyStyle).
 			for (uint32_t g = 0; g < guides.size(); ++g) {
 				auto& guide = guides[g];
 				if (guide.kind != GuideKind::Rooted || ChosenAsStrands(g))
 					continue;
 				const Vec3 tip = guide.path.back().position;
 				const int32_t piece = nearest(tip, false);
-				bool gathered = piece >= 0 && (nearest(tip, true) >= 0 || (woven[piece].line >= 0 && insideChain(lines[woven[piece].line], tip)));
+				bool gathered = piece >= 0 && woven[piece].forced && (nearest(tip, true) >= 0 || (woven[piece].line >= 0 && insideChain(lines[woven[piece].line], tip)));
 				// The first sample may be a root added on the scalp below where the card starts.
 				const Vec3 start = guide.path[std::min<size_t>(1, guide.path.size() - 1)].position;
-				gathered = gathered || ((nearest(start, true) >= 0 || nearest(guide.path[0].position, true) >= 0) && staysOnHead(guide));
+				const auto atForced = [&](const Vec3& a_p) {
+					const int32_t at = nearest(a_p, true);
+					return at >= 0 && woven[at].forced;
+				};
+				gathered = gathered || ((atForced(start) || atForced(guide.path[0].position)) && staysOnHead(guide));
 				if (gathered)
 					guide.kind = GuideKind::Gathered;
 			}
@@ -3089,7 +5069,7 @@ namespace CardsToStrands
 				}
 				const float tipHeight = a_scalp.Height(guide.path.back().position);
 				if (tipHeight < kAttachHeight || tipHeight < a_scalp.Height(start) - 0.5f) {
-					if (ChosenAsStrands(g))
+					if (ChosenAsStrands(g) || !woven[piece].forced)
 						left.push_back(g);  // binds as any other floating guide
 					else
 						guide.kind = GuideKind::Gathered;
@@ -3135,135 +5115,49 @@ namespace CardsToStrands
 			io_floating = std::move(left);
 		}
 
-		void Generator::FindTies(const Scalp& a_scalp, std::vector<uint32_t>& io_floating)
+		void Generator::FindTies(const Scalp& a_scalp)
 		{
-			// Rooted hair ending where a floating card guide starts, running into it (as BindToScalp's
-			// continuation, but further: a cap's painted hair may stop short of the tie).
-			PointGrid<uint32_t> tips(kTieReach);
-			for (uint32_t g = 0; g < guides.size(); ++g) {
-				if (guides[g].kind == GuideKind::Rooted)
-					tips.Insert(guides[g].path.back().position, g);
-			}
-			struct Tail
-			{
-				uint32_t guide;
-				std::vector<uint32_t> feeders;
-			};
-			std::vector<Tail> tails;
-			for (uint32_t g : io_floating) {
-				const auto& guide = guides[g];
-				const Vec3 p0 = guide.path[0].position;
-				const Vec3 t0 = InitialTangent(guide);
-				Tail tail{ g, {} };
-				tips.Query(p0, kTieReach, [&](const uint32_t& a_h) {
-					const auto& path = guides[a_h].path;
-					const Vec3 tip = path.back().position;
-					const Vec3 d = path.size() > 1 ? tip - path[path.size() - 2].position : kZero;
-					const Vec3 tq = d.LengthSquared() > 1e-12f ? d.Normalized() : kZero;
-					if ((p0 - tip).Length() <= kTieReach && tq.Dot(t0) >= kMergeAlignment && (p0 - tip).Dot(tq) >= -1.0f)
-						tail.feeders.push_back(a_h);
-				});
-				if (!tail.feeders.empty())
-					tails.push_back(std::move(tail));
-			}
-			if (tails.empty())
-				return;
-
-			// Tails starting close together share a tie. It is one if hair from across the scalp
-			// gathers into it, close to the head: a layer carrying on from the one above it, lower
-			// down, is not.
-			DisjointSets sets(tails.size());
-			for (uint32_t i = 0; i < tails.size(); ++i)
-				for (uint32_t j = i + 1; j < tails.size(); ++j)
-					if ((guides[tails[i].guide].path[0].position - guides[tails[j].guide].path[0].position).Length() <= kTieRadius)
-						sets.Unite(i, j);
-			std::unordered_map<uint32_t, std::vector<uint32_t>> clusters;
-			for (uint32_t i = 0; i < tails.size(); ++i)
-				clusters[sets.Find(i)].push_back(i);
-			std::vector<bool> tied(guides.size(), false);
-			for (const auto& [root, members] : clusters) {
-				std::vector<uint32_t> feeders;
-				Vec3 centre;
-				for (uint32_t i : members) {
-					feeders.insert(feeders.end(), tails[i].feeders.begin(), tails[i].feeders.end());
-					centre += guides[tails[i].guide].path[0].position;
-				}
-				std::ranges::sort(feeders);
-				feeders.erase(std::unique(feeders.begin(), feeders.end()), feeders.end());
-				centre = centre / static_cast<float>(members.size());
-				if (feeders.size() < kMinTieFeeders || a_scalp.Height(centre) > kMaxTieHeight)
-					continue;
-				// A tie is compact, and the hair converges on it: from roots spread across the
-				// scalp to tips close together. Layers carrying on from the ones above them form a
-				// row along the head instead, and their hair runs side by side.
-				bool compact = true;
-				for (uint32_t i : members)
-					compact = compact && (guides[tails[i].guide].path[0].position - centre).Length() <= kTieRadius;
-				Vec3 rootLo(FLT_MAX), rootHi(-FLT_MAX), tipLo(FLT_MAX), tipHi(-FLT_MAX);
-				for (uint32_t h : feeders) {
-					rootLo = Vec3::Min(rootLo, guides[h].path[0].position);
-					rootHi = Vec3::Max(rootHi, guides[h].path[0].position);
-					tipLo = Vec3::Min(tipLo, guides[h].path.back().position);
-					tipHi = Vec3::Max(tipHi, guides[h].path.back().position);
-				}
-				const float rootSpread = (rootHi - rootLo).Length(), tipSpread = (tipHi - tipLo).Length();
-				if (!compact || rootSpread < kMinTieSpread || rootSpread < kTieConvergence * tipSpread)
-					continue;
-
-				// The tail: the guides the gathered hair runs into, and any other starting at the tie.
-				// A ponytail's tail is several cards; one card carrying on below others is a layer.
-				std::vector<uint32_t> tail;
-				for (uint32_t g : io_floating) {
-					const Vec3 start = guides[g].path[0].position;
-					const bool member = std::ranges::any_of(members, [&](uint32_t i) { return tails[i].guide == g; });
-					if (!tied[g] && (member || (start - centre).Length() <= kTieRadius))
-						tail.push_back(g);
-				}
-				if (tail.size() < kMinTieTails)
-					continue;
-
-				const auto index = static_cast<int32_t>(ties.size());
+			for (const Gather& gather : gathers) {
 				Tie tie;
-				tie.centre = centre;
-				tie.gathered = static_cast<uint32_t>(feeders.size());
-				for (uint32_t h : feeders) {
-					if (!ChosenAsStrands(h))
-						guides[h].kind = GuideKind::Gathered;
-				}
-				for (uint32_t g : tail) {
-					const Vec3 start = guides[g].path[0].position;
-					guides[g].kind = GuideKind::Tied;
-					guides[g].tie = index;
-					guides[g].ancestor = static_cast<int32_t>(g);
-					tied[g] = true;
-					++tie.tails;
-					tie.radius = std::max(tie.radius, (start - centre).Length());
-				}
-				ties.push_back(tie);
-			}
-			std::erase_if(io_floating, [&](uint32_t g) { return tied[g]; });
-
-			// With a ponytail, all the hair lying on the head that runs to its tie is pulled into it,
-			// not only the cards reaching it: a cap's front row stops short of the tie, and on a
-			// tight cap the cards run either way. Hair leaving the head (a fringe, side locks) or
-			// running elsewhere stays loose.
-			for (const auto& tie : ties) {
-				if (tie.chain >= 0)
-					continue;
-				const float reach = tie.radius + kTieRadius;
+				tie.centre = gather.centre;
+				tie.gathered = gather.arriving;
+				const auto index = static_cast<int32_t>(ties.size());
 				for (uint32_t g = 0; g < guides.size(); ++g) {
 					auto& guide = guides[g];
-					if (guide.kind != GuideKind::Rooted || ChosenAsStrands(g))
+					if (guide.kind != GuideKind::Free)
 						continue;
-					const Vec3 start = guide.path[0].position, tip = guide.path.back().position;
-					const auto n = static_cast<uint32_t>(guide.path.size());
-					const Vec3 end = n > 1 ? tip - guide.path[n - 2].position : kZero;
-					const Vec3 toTie = tie.centre - tip;
-					const bool runsToTie = (tip - tie.centre).Length() <= reach || (start - tie.centre).Length() <= reach ||
-					                       (end.LengthSquared() > 1e-12f && end.Normalized().Dot(toTie.Normalized()) >= 0.7f);
-					if (runsToTie && std::ranges::none_of(guide.path, [&](const PathSample& a_s) { return Hangs(a_scalp, a_s.position); }))
-						guide.kind = GuideKind::Gathered;
+					const Vec3 start = guide.path.front().position, tip = guide.path.back().position;
+					const float fromStart = (start - gather.centre).Length(), fromTip = (tip - gather.centre).Length();
+					const bool byTip = fromTip < fromStart;
+					// From the tie, or fanning out from it a little way off, where its cards start.
+					const Vec3 off = (byTip ? tip : start) - gather.centre;
+					const Vec3 away = byTip ? (guide.path[guide.path.size() - std::min<size_t>(guide.path.size(), 4)].position - tip) : InitialTangent(guide);
+					if (off.Length() > (off.Dot(away) > 0.0f ? kFanRadius : kLeaveRadius))
+						continue;
+					const Vec3 end = byTip ? start : tip;
+					// Hair leaving the head from here, or falling back over it; hair from elsewhere
+					// that only ends here is loose hair passing over the tie.
+					if (byTip && a_scalp.Height(end) < a_scalp.Height(tip) + 1.0f)
+						continue;
+					float highest = 0.0f;
+					for (const auto& sample : guide.path)
+						highest = std::max(highest, a_scalp.Height(sample.position));
+					if (highest < kTailHeight)
+						continue;
+					if (byTip) {
+						std::ranges::reverse(guide.path);
+						Recompute(guide.path);
+					}
+					guide.kind = GuideKind::Tied;
+					guide.tie = index;
+					guide.ancestor = static_cast<int32_t>(g);
+					++tie.tails;
+					tie.radius = std::max(tie.radius, std::min(fromStart, fromTip));
 				}
+				// A knot no loose hair leaves is no tie: a bun is all cards.
+				if (tie.tails == 0)
+					continue;
+				ties.push_back(tie);
 			}
 		}
 
@@ -3476,6 +5370,24 @@ namespace CardsToStrands
 				});
 			}
 
+			// Where held hair and loose hair part within one sheet on the head, the sheet is cut along its
+			// triangles, and scalp would show in the notches: the loose side's first row is drawn as
+			// cards too, under its strands. (None of it hangs, so none of it is seen to stay behind.)
+			std::vector<uint32_t> hems;
+			{
+				std::vector<uint8_t> held(mesh.positions.size(), 0);
+				for (uint32_t t = 0; t < tris.size(); ++t)
+					if (regionOf[t] == Region::Cards && !tris[t].preserve && triHeight[t] < kHangingHeight)
+						for (uint32_t i : tris[t].v)
+							held[positionId[i]] = 1;
+				for (uint32_t t = 0; t < tris.size(); ++t) {
+					if (regionOf[t] != Region::Strands || sealed[t] || triHangs[t] || triHeight[t] >= kHangingHeight || std::ranges::none_of(tris[t].v, [&](uint32_t i) { return i < held.size() && held[positionId[i]]; }))
+						continue;
+					hems.push_back(t);
+					sealed[t] = 1;
+				}
+			}
+
 			// Without the mesh's own tangent frame, the texture's U and V directions on the surface.
 			std::vector<Vec3> alongU, alongV, normals;
 			if (!haveFrame || !haveNormals) {
@@ -3613,6 +5525,11 @@ namespace CardsToStrands
 					o_result.cardIndices.push_back(index(i, chain));
 			}
 
+			for (uint32_t t : hems)
+				if (inMesh(tris[t].v))
+					for (uint32_t i : tris[t].v)
+						o_result.cardIndices.push_back(index(i, -1));
+
 			// The seals: each triangle cut to its band, from just before the strands' roots to
 			// kSealLength past them along its flow (two parallel cuts, so every new vertex lies on an
 			// edge of the triangle, shared with the triangle across that edge).
@@ -3736,30 +5653,24 @@ namespace CardsToStrands
 			return std::clamp(static_cast<uint32_t>(std::ceil(lengths[p95] / settings.segmentLength)) + 1, Limits::kMinPointsPerStrand, Limits::kMaxPointsPerStrand);
 		}
 
-		void Generator::BuildStrands(const Scalp& a_scalp, Result& o_result)
+		bool Generator::OnCard(const PathSample& a_sample) const
 		{
-			// Each kept card guide is one clump, as in HairCS's wrappers and in TressFX's or
-			// Unreal's guide-and-follower hair: rooted round the guide's scalp root, spread across
-			// its share of the card at `density` strands per unit of that width, then drawn
-			// towards the guide by `clumpStrength` towards the tip. Hair rooted on the scalp grows
-			// from guides instead (GrowFromGuides): here only tied hair, or everything with area seeding.
-			const bool area = o_result.stats.seedingUsed == Seeding::Area;
+			const auto& tri = tris[a_sample.tri];
+			return tri.valid && std::abs((a_sample.position - Position(tri.v[0])).Dot(tri.normal)) <= kOnCard;
+		}
+
+		void Generator::MeasureCards(bool a_area)
+		{
+			const bool area = a_area;
 			std::vector<uint32_t> kept;
 			for (uint32_t g = 0; g < guides.size(); ++g)
-				if (GrowsHair(guides[g]) && (area || guides[g].kind == GuideKind::Tied))
+				if (GrowsHair(guides[g]))
 					kept.push_back(g);
-			if (kept.empty() || o_result.pointsPerStrand == 0)
-				return;
-
 			const auto guideCount = static_cast<uint32_t>(guides.size());
 
 			// A frame along each kept guide: tangent, lift (the card normal facing away from the
 			// head, square to the tangent) and across the card.
-			struct Frame
-			{
-				Vec3 tangent, lift, across;
-			};
-			std::vector<std::vector<Frame>> frames(guideCount);
+			frames.assign(guideCount, {});
 			for (uint32_t g : kept) {
 				const auto& path = guides[g].path;
 				const auto n = static_cast<uint32_t>(path.size());
@@ -3774,10 +5685,7 @@ namespace CardsToStrands
 					frame[i].across = frame[i].tangent.Cross(frame[i].lift);
 				}
 			}
-			const auto onCard = [&](const PathSample& a_sample) {
-				const auto& tri = tris[a_sample.tri];
-				return tri.valid && std::abs((a_sample.position - Position(tri.v[0])).Dot(tri.normal)) <= kOnCard;
-			};
+			const auto onCard = [&](const PathSample& a_sample) { return OnCard(a_sample); };
 
 			// Each clump's share of the card, per path sample, towards -across and +across, in units:
 			// to the card's edge (or where its paint ends), or halfway to the next card guide on the
@@ -3787,7 +5695,7 @@ namespace CardsToStrands
 			// before and showed the head between them). With `fill`, a clump reaches on past its
 			// card's edge to meet hair running alike beside it.
 			const float halfSpacing = 0.5f * spacing;
-			std::vector<std::vector<float>> extents(guideCount);
+			extents.assign(guideCount, {});
 			for (uint32_t g : kept)
 				extents[g].assign(guides[g].path.size() * 2, halfSpacing);
 			if (!area) {
@@ -3951,6 +5859,36 @@ namespace CardsToStrands
 					}
 				}
 			}
+		}
+
+		uint32_t Generator::GuideKey(uint32_t a_guide) const
+		{
+			if (a_guide >= ownPaths.size() || ownPaths[a_guide].empty())
+				return 0;
+			const auto& start = ownPaths[a_guide].front();
+			uint32_t key = Mix(start.tri);
+			for (int i = 0; i < 3; ++i)
+				key = Mix(key ^ static_cast<uint32_t>(static_cast<int32_t>(std::lround(start.position[i] * 100.0f))));
+			return key;
+		}
+
+		void Generator::BuildStrands(const Scalp& a_scalp, Result& o_result)
+		{
+			// Each kept card guide is one clump, as in HairCS's wrappers and in TressFX's or
+			// Unreal's guide-and-follower hair: rooted round the guide's scalp root, spread across
+			// its share of the card at `density` strands per unit of that width, then drawn
+			// towards the guide by `clumpStrength` towards the tip. Hair rooted on the scalp grows
+			// from guides instead (GrowFromGuides): here only tied hair, or everything with area seeding.
+			const bool area = o_result.stats.seedingUsed == Seeding::Area;
+			std::vector<uint32_t> kept;
+			for (uint32_t g = 0; g < guides.size(); ++g)
+				if (GrowsHair(guides[g]) && (area || guides[g].kind == GuideKind::Tied))
+					kept.push_back(g);
+			if (kept.empty() || o_result.pointsPerStrand == 0)
+				return;
+
+			const auto guideCount = static_cast<uint32_t>(guides.size());
+			const auto onCard = [&](const PathSample& a_sample) { return OnCard(a_sample); };
 
 			// Strands per clump: `density` per unit of its width, as wide as it is over most of its
 			// card, and never fewer than a clump size's worth (a narrow lock or tail keeps the
@@ -3971,34 +5909,40 @@ namespace CardsToStrands
 					widths[g] = std::max(spacing, across[k]);
 				}
 			}
-			std::unordered_map<int32_t, uint32_t> sharing;  // card guides per scalp root
 			float total = 0.0f;
 			for (uint32_t g : kept) {
-				++sharing[guides[g].ancestor];
 				const float painted = useCoverage ? std::clamp(guides[g].coverage / kFullCoverage, kMinCoverageShare, 1.0f) : 1.0f;
 				total += area ? 1.0f : settings.density * widths[g] * painted;
 			}
 			const float acceptance = total > Limits::kMaxStrands ? Limits::kMaxStrands / total : 1.0f;
-			// Each card guide's random numbers are its own, keyed by where it starts on the cards.
-			std::vector<uint32_t> keys(guides.size(), 0);
-			for (uint32_t g = 0; g < guides.size() && g < ownPaths.size(); ++g) {
-				const auto& start = ownPaths[g].front();
-				uint32_t key = Mix(start.tri);
-				for (int i = 0; i < 3; ++i)
-					key = Mix(key ^ static_cast<uint32_t>(static_cast<int32_t>(std::lround(start.position[i] * 100.0f))));
-				keys[g] = key;
-			}
 			std::vector<uint32_t> counts(guides.size(), 0);
 			uint32_t strandTotal = 0;
 			for (uint32_t g : kept) {
-				KeyedRandom random(4, keys[g], settings.seed);
+				KeyedRandom random(4, GuideKey(g), settings.seed);
 				const float painted = useCoverage ? std::clamp(guides[g].coverage / kFullCoverage, kMinCoverageShare, 1.0f) : 1.0f;
 				counts[g] = area ? 1u : static_cast<uint32_t>(settings.density * widths[g] * painted * acceptance + random());
 				counts[g] = std::min(counts[g], Limits::kMaxStrands - strandTotal);
 				strandTotal += counts[g];
 			}
-			for (uint32_t g = 0; g < guides.size(); ++g)
-				o_result.guides[g].strands = counts[g];
+			GrowClumps(a_scalp, counts, o_result);
+		}
+
+		void Generator::GrowClumps(const Scalp& a_scalp, const std::vector<uint32_t>& a_counts, Result& o_result)
+		{
+			const bool area = o_result.stats.seedingUsed == Seeding::Area;
+			std::vector<uint32_t> kept;
+			uint32_t strandTotal = 0;
+			std::unordered_map<int32_t, uint32_t> sharing;  // card guides per scalp root
+			std::vector<uint32_t> keys(guides.size(), 0);
+			for (uint32_t g = 0; g < guides.size(); ++g) {
+				if (a_counts[g] == 0)
+					continue;
+				kept.push_back(g);
+				keys[g] = GuideKey(g);
+				strandTotal += a_counts[g];
+				o_result.guides[g].strands += a_counts[g];
+				++sharing[guides[g].ancestor];
+			}
 			for (uint32_t g : kept) {
 				auto& out = o_result.guides[g];
 				out.width = extents[g];
@@ -4013,20 +5957,18 @@ namespace CardsToStrands
 				if (guides[g].kind == GuideKind::Rooted || guides[g].kind == GuideKind::Bridged)
 					scalpRoots.Insert(guides[g].path[0].position, guides[g].path[0].position);
 			const auto onScalpUnderHair = [&](const Vec3& a_p) {
-				bool found = false;
-				scalpRoots.Query(a_p, spacing, [&](const Vec3& a_q) { found = found || (a_q - a_p).LengthSquared() <= spacing * spacing; });
-				return found;
+				return Near(scalpRoots, a_p, spacing);
 			};
 
 			// One point count for the whole asset (PointCount).
 			const uint32_t points = o_result.pointsPerStrand;
-			o_result.points.reserve(static_cast<size_t>(strandTotal) * points);
-			o_result.strands.reserve(strandTotal);
+			o_result.points.reserve(o_result.points.size() + static_cast<size_t>(strandTotal) * points);
+			o_result.strands.reserve(o_result.strands.size() + strandTotal);
 
 			const float exponent = 0.35f + 0.65f * (1.0f - settings.clumpStrength);
 			std::vector<PointAttributes> attributes;
 			for (uint32_t g : kept) {
-				if (counts[g] == 0)
+				if (a_counts[g] == 0)
 					continue;
 				const auto& path = guides[g].path;
 				const auto n = static_cast<uint32_t>(path.size());
@@ -4073,9 +6015,9 @@ namespace CardsToStrands
 				if (tieChain >= 0)
 					ChainSkin(static_cast<uint32_t>(tieChain), path[0].position, chainBones, chainWeights);
 
-				for (uint32_t j = 0; j < counts[g]; ++j) {
+				for (uint32_t j = 0; j < a_counts[g]; ++j) {
 					// Stratified across the card, so strands keep their order from root to tip.
-					const float u = area ? 0.5f : (j + random()) / static_cast<float>(counts[g]);
+					const float u = area ? 0.5f : (j + random()) / static_cast<float>(a_counts[g]);
 					const float a = area ? 0.0f : random() - 0.5f;
 					const float start = maxAlong > 0.0f && random() >= kScalpRootShare ? random() * maxAlong : 0.0f;
 
@@ -4200,6 +6142,8 @@ namespace CardsToStrands
 					p.weights = a.weights;
 					p.t = sample.s / length;
 					card.points.push_back(p);
+					const size_t k = card.widths.size();
+					card.widths.push_back({ frames[g][k].across, extents[g][k * 2], extents[g][k * 2 + 1] });
 				}
 				cards.push_back(std::move(card));
 			}
@@ -4229,7 +6173,7 @@ namespace CardsToStrands
 			groom.guides = o_result.groomGuides;
 			groom.partings = o_result.partings;
 			groom.settings = groomSettings;
-			o_result.cardHair = MakeCardHair(CardHairPoints(), surface);
+			o_result.cardHair = MakeCardHair(CardHairPoints(), surface, CardHairPoints(Region::Cards));
 			groom.cards = o_result.cardHair;
 			if (settings.lengthScale != 1.0f)
 				groom.lengthMask = [scale = settings.lengthScale](const Vec3&) { return scale; };
@@ -4255,11 +6199,98 @@ namespace CardsToStrands
 					++o_result.guides[strands[s].cardGuide].strands;
 		}
 
-		std::vector<Vec3> Generator::CardHairPoints() const
+		void Generator::FillCards(const Scalp& a_scalp, Result& o_result)
+		{
+			// The field over the scalp gives hair by how much scalp it roots on. A lock from a narrow
+			// parting, a side lock or a curtain hanging from a braid has far more card than scalp, and
+			// would come out sparse. Measure along each card guide how many strands cross its share of
+			// the card, and grow the rest round the guide itself.
+			const uint32_t points = o_result.pointsPerStrand;
+			if (points < 2)
+				return;
+			struct Hair
+			{
+				Vec3 position;
+			};
+			PointGrid<Hair> hair(0.5f * kFillWindow);
+			for (uint32_t s = 0; s < o_result.StrandCount(); ++s) {
+				const StrandPoint* p = &o_result.points[static_cast<size_t>(s) * points];
+				float carried = 0.0f;
+				for (uint32_t k = 0; k + 1 < points; ++k) {
+					const Vec3 d = p[k + 1].position - p[k].position;
+					const float length = d.Length();
+					float at = carried;
+					for (; at < length; at += kFillStep) {
+						const Vec3 q = p[k].position + d * (at / length);
+						hair.Insert(q, { q });
+					}
+					carried = at - length;
+				}
+			}
+			std::vector<float> rows;  // the share missing at each place measured along a guide
+			std::vector<uint32_t> counts(guides.size(), 0), order;
+			for (uint32_t g = 0; g < guides.size(); ++g)
+				if (GrowsHair(guides[g]) && guides[g].kind != GuideKind::Tied && guides[g].kind != GuideKind::Free)
+					order.push_back(g);
+			// The longest first: shorter hair on top of it needs only what is still missing.
+			std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return guides[a].path.back().s > guides[b].path.back().s; });
+			uint32_t budget = Limits::kMaxStrands - std::min(o_result.StrandCount(), Limits::kMaxStrands);
+			for (uint32_t g : order) {
+				const auto& path = guides[g].path;
+				const float painted = useCoverage ? std::clamp(guides[g].coverage / kFullCoverage, kMinCoverageShare, 1.0f) : 1.0f;
+				const float wanted = kFillDensity * settings.groom.density / GroomSettings{}.density * painted;
+				const auto enough = static_cast<uint32_t>(std::ceil(wanted * kFillWindow));
+				float width = 0.0f, next = 0.0f;
+				rows.clear();
+				for (size_t i = 0; i < path.size(); ++i) {
+					if (path[i].s < next || !OnCard(path[i]))
+						continue;
+					next = path[i].s + kFillEvery;
+					const Frame& frame = frames[g][i];
+					const float left = extents[g][i * 2], right = extents[g][i * 2 + 1];
+					float missing = 0.0f;
+					for (const float u : { 1.0f / 6.0f, 0.5f, 5.0f / 6.0f }) {
+						const Vec3 p = path[i].position + frame.across * std::lerp(-left, right, u);
+						uint32_t crossing = 0;
+						hair.Query(p, kFillDepth, [&](const Hair& a_hair) {
+							if (crossing >= enough)
+								return;
+							const Vec3 d = a_hair.position - p;
+							crossing += std::abs(d.Dot(frame.tangent)) <= 0.5f * kFillStep && std::abs(d.Dot(frame.across)) <= 0.5f * kFillWindow && d.Dot(frame.lift) <= kFillDepth && d.Dot(frame.lift) >= -kFillUnder;
+						});
+						missing += std::max(1.0f - static_cast<float>(crossing) / (wanted * kFillWindow), 0.0f) / 3.0f;
+					}
+					rows.push_back(missing);
+					width = std::max(width, left + right);
+				}
+				if (rows.empty())
+					continue;
+				width = std::max(width, kFillWindow);
+				// A bare patch counts however long the lock is: its barest stretch decides.
+				const size_t barest = std::min(kFillRows, rows.size());
+				std::ranges::partial_sort(rows, rows.begin() + barest, std::greater{});
+				const float bare = std::accumulate(rows.begin(), rows.begin() + barest, 0.0f) / static_cast<float>(barest);
+				if (bare < kFillBare)
+					continue;
+				counts[g] = std::min(static_cast<uint32_t>(std::ceil(wanted * width * bare)), budget);
+				budget -= counts[g];
+				// As they will lie, for the guides after.
+				for (float s = 0.0f; s <= path.back().s; s += kFillStep) {
+					const size_t i = std::min(static_cast<size_t>(std::lower_bound(path.begin(), path.end(), s, [](const PathSample& a_sample, float a_s) { return a_sample.s < a_s; }) - path.begin()), path.size() - 1);
+					for (uint32_t j = 0; j < counts[g]; ++j) {
+						const Vec3 q = path[i].position + frames[g][i].across * std::lerp(-extents[g][i * 2], extents[g][i * 2 + 1], (j + 0.5f) / static_cast<float>(counts[g]));
+						hair.Insert(q, { q });
+					}
+				}
+			}
+			GrowClumps(a_scalp, counts, o_result);
+		}
+
+		std::vector<Vec3> Generator::CardHairPoints(Region a_region) const
 		{
 			std::vector<Vec3> points;
 			for (uint32_t t = 0; t < tris.size(); ++t) {
-				if (!tris[t].valid || regionOf[t] != Region::Strands)
+				if (regionOf[t] != a_region || (a_region == Region::Strands ? !tris[t].valid : tris[t].preserve))
 					continue;
 				// A square grid of points over the triangle, kept where it is painted: along its longest
 				// edge, and across it towards the third corner, kCardHairStep apart.
@@ -4310,7 +6341,7 @@ namespace CardsToStrands
 				for (uint32_t i = 0; i < count; ++i) {
 					const auto& strand = o_result.strands[order[i]];
 					const auto lock = strand.groomGuide != Strand::kNone ? strand.groomGuide :
-					                                                      static_cast<uint32_t>(o_result.groomGuides.size()) + strand.cardGuide;
+					                                                       static_cast<uint32_t>(o_result.groomGuides.size()) + strand.cardGuide;
 					const bool first = represented.insert(lock).second;
 					if (i < o_result.guideCount) {
 						if (!first)
@@ -4446,6 +6477,610 @@ namespace CardsToStrands
 			}
 		}
 
+		Generator::PaintMap::Cell Generator::PaintMap::At(uint32_t a_row, float a_across) const
+		{
+			const Row& row = rows[a_row];
+			const float x = std::clamp(a_across / kPaintColumn, static_cast<float>(-row.left), static_cast<float>(row.right)) + static_cast<float>(row.left);
+			const auto i = static_cast<uint32_t>(x);
+			const Cell& a = cells[row.first + i];
+			const Cell& b = cells[row.first + std::min(i + 1, static_cast<uint32_t>(row.left + row.right))];
+			const float f = x - static_cast<float>(i);
+			return { Vec3::Lerp(a.position, b.position, f), a.uv + (b.uv - a.uv) * f, std::lerp(a.slope, b.slope, f), std::lerp(a.weight, b.weight, f), std::lerp(a.alpha, b.alpha, f) };
+		}
+
+		void Generator::MakePaintMap(const PaintedAxes& a_painted, uint32_t a_guide, PaintMap& o_map) const
+		{
+			o_map.made = true;
+			// The guide's path, and on from its end to the end of the card: beside where its own paint
+			// ends, a lock may run on to its tip.
+			std::vector<PathSample> path = guides[a_guide].path;
+			o_map.guideEnd = path.back().s / kPaintRow;
+			const auto own = path.size();
+			if (OnCard(path.back())) {
+				const float from = path.back().s;
+				Trace(path.back().tri, path.back().position, 1.0f, kPaintBeyond, [&](const Vec3& a_p, uint32_t a_tri, float a_s) {
+					if (a_s > 1e-4f)
+						path.push_back({ a_p, a_tri, from + a_s });
+				});
+			}
+			const auto count = static_cast<uint32_t>(path.back().s / kPaintRow) + 1;
+			o_map.rows.resize(count);
+			std::vector<PaintMap::Cell> left, right;
+			for (uint32_t i = 0, at = 0; i < count; ++i) {
+				const float s = static_cast<float>(i) * kPaintRow;
+				while (at + 2 < path.size() && path[at + 1].s < s)
+					++at;
+				const uint32_t next = std::min<uint32_t>(at + 1, static_cast<uint32_t>(path.size()) - 1);
+				const float gap = path[next].s - path[at].s;
+				const float f = gap > 1e-6f ? std::clamp((s - path[at].s) / gap, 0.0f, 1.0f) : 0.0f;
+				const uint32_t nearest = f < 0.5f ? at : next;
+				auto& row = o_map.rows[i];
+				row.position = Vec3::Lerp(path[at].position, path[next].position, f);
+				row.first = o_map.cells.size();
+				const uint32_t before = nearest > 0 ? nearest - 1 : 0, after = std::min<uint32_t>(nearest + 1, static_cast<uint32_t>(path.size()) - 1);
+				row.tangent = (path[after].position - path[before].position).Normalized();
+				const uint32_t tri = path[nearest].tri;
+				Vec3 lift = LiftNormal(tri, path[nearest].position);
+				lift -= row.tangent * lift.Dot(row.tangent);
+				row.across = row.tangent.Cross(lift.Normalized());
+				// "Away from the head" turns over where a card stands edge on to it: the sides stay as
+				// they were on the row above.
+				if (i > 0 && row.across.Dot(o_map.rows[i - 1].across) < 0.0f)
+					row.across = -row.across;
+				row.onCard = nearest >= own || OnCard(path[nearest]);
+				if (!row.onCard) {
+					o_map.cells.push_back({ row.position, Vec2(), 0.0f, 0.0f, 1.0f });
+					continue;
+				}
+				const auto read = [&](uint32_t a_tri, const Vec3& a_p) {
+					PaintMap::Cell cell;
+					cell.position = a_p;
+					const Triangle& t = tris[a_tri];
+					const Vec3 bary = ClampBarycentric(Barycentric(a_p, Position(t.v[0]), Position(t.v[1]), Position(t.v[2])));
+					cell.uv = mesh.uvs[t.v[0]] * bary.x + mesh.uvs[t.v[1]] * bary.y + mesh.uvs[t.v[2]] * bary.z;
+					cell.alpha = useCoverage ? mesh.coverage.Sample(cell.uv.x, cell.uv.y) : 1.0f;
+					Vec3 tensor;
+					a_painted.Accumulate(cell.uv, 1.0f, tensor);
+					float coherence = 0.0f;
+					const Vec3 strand = SurfaceDirection(t, a_painted.Axis(tensor, coherence));
+					const float along = strand.Dot(row.tangent), across = strand.Dot(row.across);
+					if (std::abs(along) * kPaintSteepest * 1.5f > std::abs(across)) {
+						cell.slope = std::clamp(across / along, -kPaintSteepest, kPaintSteepest);
+						cell.weight = coherence * coherence * cell.alpha;
+					}
+					return cell;
+				};
+				const size_t k = std::min<size_t>(nearest, own - 1);
+				const bool turned = row.across.Dot(frames[a_guide][k].across) < 0.0f;
+				const auto side = [&](float a_sign, std::vector<PaintMap::Cell>& o_cells) {
+					o_cells.clear();
+					WalkSurface(tri, row.position, row.across * a_sign, extents[a_guide][k * 2 + ((a_sign > 0.0f) != turned)] + kPaintPast, kPaintColumn, [&](uint32_t a_tri, const Vec3& a_p) {
+						o_cells.push_back(read(a_tri, a_p));
+						return true;
+					});
+				};
+				side(-1.0f, left);
+				side(1.0f, right);
+				row.left = static_cast<int32_t>(left.size());
+				row.right = static_cast<int32_t>(right.size());
+				o_map.cells.insert(o_map.cells.end(), left.rbegin(), left.rend());
+				o_map.cells.push_back(read(tri, row.position));
+				o_map.cells.insert(o_map.cells.end(), right.begin(), right.end());
+			}
+			// The way the locks run, without the curls along them.
+			std::vector<Vec2> sums;
+			const auto reach = static_cast<int32_t>(kPaintSmooth / kPaintRow);
+			int32_t widestLeft = 0, widestRight = 0;
+			for (const auto& row : o_map.rows) {
+				widestLeft = std::max(widestLeft, row.left);
+				widestRight = std::max(widestRight, row.right);
+			}
+			for (int32_t column = -widestLeft; column <= widestRight; ++column) {
+				sums.assign(count + 1, Vec2());
+				const auto cell = [&](uint32_t a_row) -> PaintMap::Cell* {
+					const auto& row = o_map.rows[a_row];
+					return column >= -row.left && column <= row.right ? &o_map.cells[row.first + static_cast<size_t>(column + row.left)] : nullptr;
+				};
+				for (uint32_t i = 0; i < count; ++i) {
+					const auto* c = cell(i);
+					sums[i + 1] = sums[i] + (c ? Vec2(c->slope * c->weight, c->weight) : Vec2());
+				}
+				for (uint32_t i = 0; i < count; ++i) {
+					auto* c = cell(i);
+					if (!c)
+						continue;
+					const uint32_t from = static_cast<uint32_t>(std::max(static_cast<int32_t>(i) - reach, 0)), to = std::min(i + static_cast<uint32_t>(reach) + 1, count);
+					const Vec2 sum = sums[to] - sums[from];
+					c->slope = sum.y > 1e-4f ? sum.x / sum.y : 0.0f;
+					c->weight = std::min(2.0f * sum.y / static_cast<float>(to - from), 1.0f);
+				}
+			}
+			// Neighbouring locks part gradually: hair opens no gap between them.
+			std::vector<Vec2> across;
+			for (const auto& row : o_map.rows) {
+				const int32_t n = row.left + row.right + 1;
+				PaintMap::Cell* cells = &o_map.cells[row.first];
+				across.assign(static_cast<size_t>(n) + 1, Vec2());
+				for (int32_t i = 0; i < n; ++i)
+					across[i + 1] = across[i] + Vec2(cells[i].slope * cells[i].weight, cells[i].weight);
+				for (int32_t i = 0; i < n; ++i) {
+					const int32_t from = std::max(i - kPaintBeside, 0), to = std::min(i + kPaintBeside + 1, n);
+					const Vec2 sum = across[to] - across[from];
+					cells[i].slope = sum.y > 1e-4f ? sum.x / sum.y : 0.0f;
+					cells[i].weight = sum.y / static_cast<float>(to - from);
+				}
+			}
+		}
+
+		void Generator::FollowPaint(uint32_t a_first, Result& o_result)
+		{
+			const uint32_t points = o_result.pointsPerStrand;
+			if (points < 2 || a_first >= o_result.StrandCount())
+				return;
+			const PaintedAxes painted(mesh.coverage, PaintedAxes::kLock);
+			if (painted.Empty())
+				return;
+			paintMaps.resize(guides.size());
+			struct Laid
+			{
+				Vec3 position;
+				Vec2 uv;
+				float base;  // where on the strand as grown, in points
+				float s;
+			};
+			std::vector<Laid> laid;
+			std::vector<StrandPoint> grown(points);
+			for (uint32_t s = a_first; s < o_result.StrandCount(); ++s) {
+				auto& strand = o_result.strands[s];
+				if (strand.cardGuide >= guides.size() || guides[strand.cardGuide].path.size() < 2 || extents[strand.cardGuide].empty())
+					continue;
+				auto& map = paintMaps[strand.cardGuide];
+				if (!map.made)
+					MakePaintMap(painted, strand.cardGuide, map);
+				const auto rows = static_cast<uint32_t>(map.rows.size());
+				StrandPoint* own = &o_result.points[static_cast<size_t>(s) * points];
+				std::copy_n(own, points, grown.begin());
+
+				laid.clear();
+				const float spill = kPaintOverlap * (2.0f * Hash01(static_cast<uint32_t>(strand.random * 16777216.0f) ^ 0xA54FF53Au) - 1.0f);
+				const float turns = Hash01(static_cast<uint32_t>(strand.random * 16777216.0f) ^ 0x3C6EF372u);
+				const auto along = static_cast<uint32_t>(std::max(std::round(strand.length / kPaintRow), 2.0f));
+				float row = 0.0f, offset = 0.0f, previousPlace = 0.0f, bare = 0.0f, tipRow = 0.0f;
+				size_t end = 0;  // laid points up to where its paint ends
+				bool placed = false, wasPainted = false;
+				Vec3 past;  // from the row's place to the strand, where it runs on past its own tip
+				const uint32_t most = along + static_cast<uint32_t>(kPaintBeyond / kPaintRow) + 1;
+				for (uint32_t i = 0; i <= most; ++i) {
+					const bool beyond = i > along;
+					Vec3 p;
+					Vec2 uv;
+					float base = static_cast<float>(points - 1);
+					if (!beyond) {
+						base = static_cast<float>(points - 1) * static_cast<float>(i) / static_cast<float>(along);
+						const uint32_t k = std::min(static_cast<uint32_t>(base), points - 2);
+						p = Vec3::Lerp(grown[k].position, grown[k + 1].position, base - static_cast<float>(k));
+						uv = grown[k].uv + (grown[k + 1].uv - grown[k].uv) * (base - static_cast<float>(k));
+						// The row it lies on: on from the last.
+						float best = FLT_MAX, found = row;
+						const auto from = static_cast<uint32_t>(row);
+						const uint32_t to = std::min(placed ? from + 4 : rows - 1, rows - 1);
+						for (uint32_t j = from; j <= to; ++j) {
+							const Vec3 d = p - map.rows[j].position;
+							const float distance = d.LengthSquared();
+							if (distance < best) {
+								best = distance;
+								found = std::clamp(static_cast<float>(j) + d.Dot(map.rows[j].tangent) / kPaintRow, static_cast<float>(j) - 0.5f, static_cast<float>(j) + 0.5f);
+							}
+						}
+						row = std::clamp(found, row, static_cast<float>(rows - 1));
+						tipRow = row;
+					} else {
+						// As much short of the paint's end as it was of the guide's.
+						row += 1.0f;
+						if (!placed || !wasPainted || row > static_cast<float>(rows - 1))
+							break;
+					}
+					const uint32_t at = std::min(static_cast<uint32_t>(std::lround(row)), rows - 1);
+					const auto& here = map.rows[at];
+					float place = previousPlace;
+					if (!beyond)
+						place = (p - here.position).Dot(here.across);
+					const float thinned = Smoothstep((static_cast<float>(i) / static_cast<float>(along) - kPaintDeep) / (1.0f - kPaintDeep));
+					// Beside its card's edge: in onto the card.
+					const float held = std::clamp(place + spill * std::min(3.0f * (1.0f - thinned), 1.0f), -kPaintColumn * static_cast<float>(here.left), kPaintColumn * static_cast<float>(here.right));
+					const float settled = Smoothstep(static_cast<float>(i) * kPaintRow / kPaintSettle);
+					const Vec3 straight = map.At(at, held).position;
+					if (beyond)
+						p = straight + past;
+					const bool on = here.onCard && (beyond || (p - straight).Length() < kPaintLift + std::abs(place - held) + kPaintOverlap);
+					if (!beyond)
+						past = p - straight;
+					if (on) {
+						p -= here.across * ((place - held) * settled);
+						// A lock is as deep as it is grown at its root, and thins out to its tip.
+						p = straight + (p - straight) * std::lerp(1.0f, kPaintTipDepth, thinned);
+						past = p - straight;
+						place = held;
+						const auto cell = map.At(at, place + offset);
+						const float drift = placed ? place - previousPlace : 0.0f;
+						offset += (cell.slope * kPaintRow - drift) * cell.weight * settled - offset * (!useCoverage || map.At(at, place).alpha >= settings.coverageThreshold ? kPaintSpring : kPaintLoose) * kPaintRow;
+						// Off the paint: to the nearest there is.
+						auto now = map.At(at, place + offset);
+						if (useCoverage && now.alpha < settings.coverageThreshold) {
+							for (float reach = kPaintColumn; reach <= kPaintReach * turns; reach += kPaintColumn) {
+								const float a = map.At(at, place + offset - reach).alpha, b = map.At(at, place + offset + reach).alpha;
+								if (std::max(a, b) >= settings.coverageThreshold) {
+									offset += (a > b ? -1.0f : 1.0f) * std::min(reach, kPaintTurn * kPaintRow) * settled;
+									break;
+								}
+							}
+							now = map.At(at, place + offset);
+						}
+						p += now.position - straight;
+						uv = now.uv;
+						const bool covered = !useCoverage || now.alpha >= settings.coverageThreshold;
+						bare = covered ? 0.0f : bare + kPaintRow;
+						wasPainted = wasPainted || covered;
+						placed = true;
+					} else {
+						offset -= offset * std::min(4.0f * kPaintSpring * kPaintRow, 1.0f);
+						p += here.across * offset;
+						bare = 0.0f;
+					}
+					previousPlace = place;
+					laid.push_back({ p, uv, base, 0.0f });
+					// Near its root it only crosses a gap: the hair it is grown for goes on past it.
+					if (bare <= 0.0f || static_cast<float>(i) < kPaintEnds * static_cast<float>(along))
+						end = laid.size();
+					else if (wasPainted && bare > kPaintGap)
+						break;
+				}
+				if (!placed || !wasPainted)
+					continue;
+				// Strands grown short of the guide's end stay as much short of the paint's.
+				if (laid.size() > along + 1 && end > along + 1) {
+					const auto shortfall = static_cast<size_t>(std::max(map.guideEnd - tipRow, 0.0f));
+					end = std::max<size_t>(along + 1, end - std::min(end, shortfall));
+				}
+				end = std::min(end, laid.size());
+				if (end < 3)
+					continue;
+				laid.resize(end);
+				for (size_t i = 1; i < laid.size(); ++i)
+					laid[i].s = laid[i - 1].s + (laid[i].position - laid[i - 1].position).Length();
+				const float length = laid.back().s;
+				if (length < Limits::kMinStrandLength)
+					continue;
+				strand.length = length;
+				for (uint32_t k = 1, j = 0; k < points; ++k) {
+					const float t = static_cast<float>(k) / static_cast<float>(points - 1), target = t * length;
+					while (j + 2 < laid.size() && laid[j + 1].s < target)
+						++j;
+					const float gap = laid[j + 1].s - laid[j].s;
+					const float f = gap > 1e-6f ? std::clamp((target - laid[j].s) / gap, 0.0f, 1.0f) : 0.0f;
+					const float base = std::lerp(laid[j].base, laid[j + 1].base, f);
+					const uint32_t b = std::min(static_cast<uint32_t>(base), points - 2);
+					const float g = base - static_cast<float>(b);
+					StrandPoint point = grown[g < 0.5f ? b : b + 1];
+					point.position = Vec3::Lerp(laid[j].position, laid[j + 1].position, f);
+					point.uv = (laid[j + 1].uv - laid[j].uv).Length() < 0.2f ? laid[j].uv + (laid[j + 1].uv - laid[j].uv) * f : laid[f < 0.5f ? j : j + 1].uv;
+					if (const Vec3 normal = Vec3::Lerp(grown[b].normal, grown[b + 1].normal, g).Normalized(); normal != kZero)
+						point.normal = normal;
+					point.t = t;
+					own[k] = point;
+				}
+				own[0].t = 0.0f;
+			}
+		}
+
+		void Generator::MeasureCurl(Result& o_result) const
+		{
+			const PaintedAxes painted(mesh.coverage, PaintedAxes::kStrand);
+			if (painted.Empty() || o_result.strands.empty())
+				return;
+
+			// Along each guide, the sine of the angle from its card's flow to the painted strands,
+			// less the mean about it (paint running across a card, or locks bending on it, are no
+			// curl), and how clearly it is painted.
+			struct Line
+			{
+				std::vector<float> swing, weight;
+				std::vector<float> wavy;   // the weight again, where the paint about it swings far enough; else 0
+				std::vector<Vec2> beside;  // swing and weight a little across the card
+				std::vector<Vec2> uv;
+			};
+			std::vector<Line> read;
+			float allHair = 0.0f, wavyHair = 0.0f;
+			std::vector<float> sums, weights;
+			for (const auto& guide : guides) {
+				if (!GrowsHair(guide))
+					continue;
+				const auto& path = guide.path;
+				const auto steps = static_cast<uint32_t>(path.back().s / kCurlStep);
+				if (steps < kCurlMinSteps)
+					continue;
+				Line line;
+				line.swing.assign(steps, 0.0f);
+				line.weight.assign(steps, 0.0f);
+				line.uv.resize(steps);
+				line.beside.resize(steps);
+				for (uint32_t i = 0, at = 0; i < steps; ++i) {
+					const float s = static_cast<float>(i) * kCurlStep;
+					while (at + 2 < path.size() && path[at + 1].s < s)
+						++at;
+					const float gap = path[at + 1].s - path[at].s;
+					const float f = gap > 1e-6f ? std::clamp((s - path[at].s) / gap, 0.0f, 1.0f) : 0.0f;
+					const PathSample& nearest = path[f < 0.5f ? at : at + 1];
+					if (!OnCard(nearest))
+						continue;
+					const Triangle& tri = tris[nearest.tri];
+					const Vec3 bary = ClampBarycentric(Barycentric(path[at].position * (1.0f - f) + path[at + 1].position * f, Position(tri.v[0]), Position(tri.v[1]), Position(tri.v[2])));
+					line.uv[i] = mesh.uvs[tri.v[0]] * bary.x + mesh.uvs[tri.v[1]] * bary.y + mesh.uvs[tri.v[2]] * bary.z;
+					const Vec3 flow = FlowAt(tri, bary), side = flow.Cross(tri.normal);
+					// The sine, and how clearly it is painted.
+					const auto swingAt = [&](const Vec2& a_uv) {
+						Vec3 tensor;
+						painted.Accumulate(a_uv, 1.0f, tensor);
+						float coherence = 0.0f;
+						const Vec3 strand = SurfaceDirection(tri, painted.Axis(tensor, coherence));
+						const float along = strand.Dot(flow), across = strand.Dot(side);
+						const float length = std::sqrt(along * along + across * across);
+						return length < 1e-6f ? Vec2() : Vec2((along < 0.0f ? -across : across) / length, coherence * (useCoverage ? std::min(2.0f * mesh.coverage.Sample(a_uv.x, a_uv.y), 1.0f) : 1.0f));
+					};
+					const Vec2 here = swingAt(line.uv[i]);
+					line.swing[i] = here.x;
+					line.weight[i] = here.y;
+					const float uu = tri.dPdu.Dot(tri.dPdu), uvDot = tri.dPdu.Dot(tri.dPdv), vv = tri.dPdv.Dot(tri.dPdv), det = uu * vv - uvDot * uvDot;
+					if (std::abs(det) < 1e-12f)
+						continue;
+					const float du = tri.dPdu.Dot(side), dv = tri.dPdv.Dot(side);
+					const Vec2 apart = Vec2(vv * du - uvDot * dv, uu * dv - uvDot * du) * (kCurlApart / det);
+					line.beside[i] = swingAt(line.uv[i] + apart);
+				}
+				sums.assign(steps + 1, 0.0f);
+				weights.assign(steps + 1, 0.0f);
+				for (uint32_t i = 0; i < steps; ++i) {
+					sums[i + 1] = sums[i] + line.swing[i] * line.weight[i];
+					weights[i + 1] = weights[i] + line.weight[i];
+				}
+				for (uint32_t i = 0; i < steps; ++i) {
+					const uint32_t from = i > kCurlTrend ? i - kCurlTrend : 0, to = std::min(i + kCurlTrend + 1, steps);
+					const float mean = (sums[to] - sums[from]) / std::max(weights[to] - weights[from], 1e-6f);
+					line.swing[i] -= mean;
+					line.beside[i].x -= mean;
+				}
+				for (uint32_t i = 0; i < steps; ++i)
+					sums[i + 1] = sums[i] + line.swing[i] * line.swing[i] * line.weight[i];
+				line.wavy.assign(steps, 0.0f);
+				for (uint32_t i = 0; i < steps; ++i) {
+					const uint32_t from = i > kCurlTrend ? i - kCurlTrend : 0, to = std::min(i + kCurlTrend + 1, steps);
+					if (sums[to] - sums[from] > kCurlMinSwing * kCurlMinSwing * (weights[to] - weights[from]))
+						line.wavy[i] = line.weight[i];
+					allHair += line.weight[i];
+					wavyHair += line.wavy[i];
+				}
+				read.push_back(std::move(line));
+			}
+			if (wavyHair < kCurlMinShare * allHair || allHair * kCurlStep < kCurlMinHair)
+				return;
+
+			// How alike the swing is to itself further along the hair, where it is wavy: most unlike
+			// half a wave on.
+			std::array<double, kCurlLags + 1> alike{}, pairs{};
+			for (const auto& line : read) {
+				for (uint32_t lag = 0; lag <= kCurlLags; ++lag) {
+					for (uint32_t i = lag; i < line.swing.size(); ++i) {
+						const float w = line.wavy[i] * line.wavy[i - lag];
+						alike[lag] += w * line.swing[i] * line.swing[i - lag];
+						pairs[lag] += w;
+					}
+				}
+			}
+			// How alike it is beside it on the card: a crimp runs across all of the hair, coiled locks
+			// each go their own way.
+			double shared = 0.0, own = 0.0;
+			for (const auto& line : read) {
+				for (uint32_t i = 0; i < line.swing.size(); ++i) {
+					const float w = line.wavy[i] * line.beside[i].y;
+					shared += w * line.swing[i] * line.beside[i].x;
+					own += w * 0.5f * (line.swing[i] * line.swing[i] + line.beside[i].x * line.beside[i].x);
+				}
+			}
+			for (uint32_t lag = 0; lag <= kCurlLags; ++lag)
+				alike[lag] /= std::max(pairs[lag], 1e-6);
+			const double variance = alike[0];
+			uint32_t zero = 1;
+			while (zero <= kCurlLags && alike[zero] > 0.0)
+				++zero;
+			if (variance <= 0.0 || zero > kCurlLags)
+				return;
+			const auto trough = static_cast<uint32_t>(std::min_element(alike.begin() + zero, alike.begin() + std::min<uint32_t>(3 * zero + 3, kCurlLags + 1)) - alike.begin());
+			const auto regularity = static_cast<float>(-alike[trough] / variance);
+			const float length = 2.0f * static_cast<float>(trough) * kCurlStep;
+			const float swing = std::min(static_cast<float>(std::sqrt(variance)), 0.95f);
+			// Hair fanning over a card turns slowly too, and only once: the longer the wave, the
+			// more clearly it has to come back.
+			const bool coiled = swing > kCoilSwing || shared + kCrimpRegularity * regularity * own < kCrimpShared * own;
+			if (length < kCurlMinLength || (coiled && length > kCoilMaxLength) || regularity < kCurlRegularity + kCurlLongRegularity * std::max(length - 2.2f, 0.0f))
+				return;
+
+			auto& curl = o_result.paintedCurl;
+			curl.length = length;
+			// A sine wave this long, or a coil seen from the side, whose slope has this rms.
+			curl.amplitude = std::sqrt(2.0f) * swing / std::sqrt(1.0f - swing * swing) * length / (2.0f * kPi);
+			curl.coiled = coiled;
+
+			// Where on the texture hair is painted that curly: each strand takes it from what it samples.
+			std::vector<Vec2> map(static_cast<size_t>(kCurlMap) * kCurlMap);  // swing squared, weight
+			const auto cellOf = [](const Vec2& a_uv, int32_t a_x, int32_t a_y) {
+				const auto wrap = [](float a_v, int32_t a_o) { return static_cast<uint32_t>(static_cast<int32_t>((a_v - std::floor(a_v)) * kCurlMap) + a_o + static_cast<int32_t>(kCurlMap)) % kCurlMap; };
+				return static_cast<size_t>(wrap(a_uv.y, a_y)) * kCurlMap + wrap(a_uv.x, a_x);
+			};
+			const uint32_t half = std::max(trough, 1u);
+			for (const auto& line : read) {
+				const auto steps = static_cast<uint32_t>(line.swing.size());
+				sums.assign(steps + 1, 0.0f);
+				weights.assign(steps + 1, 0.0f);
+				for (uint32_t i = 0; i < steps; ++i) {
+					sums[i + 1] = sums[i] + line.swing[i] * line.swing[i] * line.weight[i];
+					weights[i + 1] = weights[i] + line.weight[i];
+				}
+				for (uint32_t i = 0; i < steps; ++i) {
+					if (line.weight[i] <= 0.0f)
+						continue;
+					const uint32_t from = i > half ? i - half : 0, to = std::min(i + half + 1, steps);
+					map[cellOf(line.uv[i], 0, 0)] += Vec2(sums[to] - sums[from], weights[to] - weights[from]);
+				}
+			}
+			const uint32_t points = o_result.pointsPerStrand;
+			for (uint32_t s = 0; s < o_result.StrandCount(); ++s) {
+				auto& strand = o_result.strands[s];
+				float last = -1.0f;
+				for (uint32_t key = 0; key < strand.curl.size(); ++key) {
+					// The points nearer this key than the next.
+					Vec2 sum;
+					const uint32_t centre = key * (points - 1) / 3, reach = std::max((points - 1) / 6, 1u);
+					for (uint32_t i = centre > reach ? centre - reach : 0; i <= std::min(centre + reach, points - 1); ++i) {
+						const Vec2 uv = o_result.points[static_cast<size_t>(s) * points + i].uv;
+						for (int32_t y = -1; y <= 1; ++y)
+							for (int32_t x = -1; x <= 1; ++x)
+								sum += map[cellOf(uv, x, y)];
+					}
+					strand.curl[key] = sum.y > 0.0f ? std::clamp((std::sqrt(sum.x / sum.y) - kCurlFade) / (swing - kCurlFade), 0.0f, 1.0f) : last;
+					if (last < 0.0f && strand.curl[key] >= 0.0f)
+						std::fill_n(strand.curl.begin(), key, strand.curl[key]);
+					last = strand.curl[key];
+				}
+				if (last < 0.0f)
+					strand.curl.fill(1.0f);
+			}
+		}
+
+		float Generator::CurlShift(const Result& a_result, uint32_t a_strand, uint32_t a_other)
+		{
+			const uint32_t points = a_result.pointsPerStrand;
+			const StrandPoint& middle = a_result.points[static_cast<size_t>(a_strand) * points + points / 2];
+			const StrandPoint* other = &a_result.points[static_cast<size_t>(a_other) * points];
+			float nearest = FLT_MAX, along = 0.0f;
+			for (uint32_t k = 0; k + 1 < points; ++k) {
+				const Vec3 d = other[k + 1].position - other[k].position;
+				const float f = std::clamp((middle.position - other[k].position).Dot(d) / std::max(d.LengthSquared(), 1e-12f), 0.0f, 1.0f);
+				if (const float distance = (other[k].position + d * f - middle.position).LengthSquared(); distance < nearest) {
+					nearest = distance;
+					along = other[k].t + (other[k + 1].t - other[k].t) * f;
+				}
+			}
+			return a_result.strands[a_other].curlShift + along * a_result.strands[a_other].length - middle.t * a_result.strands[a_strand].length;
+		}
+
+		void Generator::AlignWaves(Result& o_result) const
+		{
+			const uint32_t points = o_result.pointsPerStrand, count = o_result.StrandCount();
+			const auto middle = [&](uint32_t a_strand) { return o_result.points[static_cast<size_t>(a_strand) * points + points / 2].position; };
+			PointGrid<uint32_t> grid(kWaveReach);
+			for (uint32_t s = 0; s < count; ++s) {
+				grid.Insert(middle(s), s);
+				// The clump sets the plane its strands wave in (along the card at 0) and their phase.
+				o_result.strands[s].clumpRandom *= kWaveSpread;
+			}
+			// Outwards from any strand, nearest first, each in step with the one it was reached from.
+			struct Link
+			{
+				float distance;
+				uint32_t strand, from;
+				bool operator>(const Link& a_o) const { return std::tie(distance, strand, from) > std::tie(a_o.distance, a_o.strand, a_o.from); }
+			};
+			std::vector<uint8_t> done(count, 0);
+			std::priority_queue<Link, std::vector<Link>, std::greater<>> next;
+			std::vector<float> reached(count, FLT_MAX);
+			for (uint32_t first = 0; first < count; ++first) {
+				if (done[first])
+					continue;
+				next.push({ 0.0f, first, first });
+				while (!next.empty()) {
+					const Link link = next.top();
+					next.pop();
+					if (done[link.strand])
+						continue;
+					done[link.strand] = 1;
+					if (link.from != link.strand)
+						o_result.strands[link.strand].curlShift = CurlShift(o_result, link.strand, link.from);
+					const Vec3 p = middle(link.strand);
+					grid.Query(p, kWaveReach, [&](uint32_t a_other) {
+						if (done[a_other])
+							return;
+						if (const float d = (middle(a_other) - p).LengthSquared(); d < std::min(reached[a_other], kWaveReach * kWaveReach)) {
+							reached[a_other] = d;
+							next.push({ d, a_other, link.strand });
+						}
+					});
+				}
+			}
+		}
+
+		void Generator::GatherCoils(Result& o_result) const
+		{
+			const uint32_t points = o_result.pointsPerStrand, middle = points / 2;
+			const float lockSpacing = std::max(kCoilSpacing * o_result.paintedCurl.amplitude, 0.5f);
+			const auto at = [&](uint32_t a_strand) { return &o_result.points[static_cast<size_t>(a_strand) * points]; };
+			// Halfway down, each strand joins the nearest lock begun so far, or begins one.
+			PointGrid<uint32_t> locks(lockSpacing);
+			std::vector<uint32_t> lockOf(o_result.StrandCount());
+			for (uint32_t s = 0; s < o_result.StrandCount(); ++s) {
+				const Vec3 p = at(s)[middle].position;
+				float nearest = lockSpacing * lockSpacing;
+				lockOf[s] = s;
+				locks.Query(p, lockSpacing, [&](uint32_t a_lock) {
+					if (const float d = (at(a_lock)[middle].position - p).LengthSquared(); d < nearest) {
+						nearest = d;
+						lockOf[s] = a_lock;
+					}
+				});
+				if (lockOf[s] == s)
+					locks.Insert(p, s);
+			}
+			for (uint32_t s = 0; s < o_result.StrandCount(); ++s) {
+				auto& strand = o_result.strands[s];
+				strand.clumpRandom = Hash01(lockOf[s] * 0x9E3779B9u + settings.seed);
+				if (lockOf[s] == s)
+					continue;
+				StrandPoint* own = at(s);
+				const StrandPoint* lock = at(lockOf[s]);
+				Vec3 previous = own[0].position;  // before it moved
+				for (uint32_t i = 1; i < points; ++i) {
+					const Vec3 p = own[i].position;
+					const Vec3 tangent = ((i + 1 < points ? own[i + 1].position : p) - previous).Normalized();
+					previous = p;
+					Vec3 pull;
+					float nearest = FLT_MAX;
+					for (uint32_t k = 0; k + 1 < points; ++k) {
+						const Vec3 d = lock[k + 1].position - lock[k].position;
+						const float f = std::clamp((p - lock[k].position).Dot(d) / std::max(d.LengthSquared(), 1e-12f), 0.0f, 1.0f);
+						const Vec3 to = lock[k].position + d * f - p;
+						if (const float distance = to.LengthSquared(); distance < nearest) {
+							nearest = distance;
+							pull = to;
+						}
+					}
+					// Sideways only, so a strand keeps its length past a shorter lock's end.
+					pull -= tangent * pull.Dot(tangent);
+					const float reach = pull.Length();
+					if (reach > lockSpacing)
+						pull *= lockSpacing / reach;
+					own[i].position = p + pull * (kCoilPull * strand.curl[std::min(3 * i / (points - 1), 3u)] * Smoothstep(2.0f * own[i].t));
+				}
+				float length = 0.0f;
+				own[0].t = 0.0f;
+				for (uint32_t i = 1; i < points; ++i)
+					own[i].t = length += (own[i].position - own[i - 1].position).Length();
+				for (uint32_t i = 1; i < points; ++i)
+					own[i].t /= std::max(length, 1e-6f);
+				strand.length = length;
+
+				strand.curlShift = CurlShift(o_result, s, lockOf[s]);
+			}
+		}
+
 		void Generator::FitHeadCollider(Result& o_result) const
 		{
 			o_result.headBone = FindHeadBone();
@@ -4501,7 +7136,18 @@ namespace CardsToStrands
 			BuildTriangles();
 			ResolveChoices();
 			ProtectGeometry();
-			if (std::ranges::none_of(tris, [](const Triangle& t) { return t.valid; })) {
+			// Ribbons, clips and feathers are worn with hair as meshes of their own.
+			float area = 0.0f;
+			for (const auto& tri : tris)
+				area += tri.area;
+			if (settings.keepWoven && area < kMinHairArea && std::ranges::all_of(choice, [](RegionChoice c) { return c == RegionChoice::Auto; })) {
+				o_error = "no loose hair: the mesh is too small to be more than an ornament";
+				return false;
+			}
+			// Locs built as closed tubes need no texture flow to hang and swing.
+			const auto anyValid = [&] { return std::ranges::any_of(tris, [](const Triangle& t) { return t.valid; }); };
+			const bool locs = std::ranges::any_of(tris, [](const Triangle& t) { return t.strandTube; });
+			if (!locs && !anyValid()) {
 				o_error = "no loose hair with usable texture coordinates";
 				return false;
 			}
@@ -4520,7 +7166,7 @@ namespace CardsToStrands
 					o_result.triangleDirections[t] = tris[t].flow;
 			BuildVertexFields();
 
-			if (std::ranges::none_of(tris, [](const Triangle& t) { return t.valid; })) {
+			if (!locs && !anyValid()) {
 				o_error = "no triangle has a usable texture flow";
 				return false;
 			}
@@ -4530,6 +7176,7 @@ namespace CardsToStrands
 			traceStamp.assign(tris.size(), 0);
 
 			FitScalp(o_result.scalp);
+			KeepOrnaments(o_result.scalp);
 
 			// Chain joints are bones numbered after the mesh's own.
 			chainBoneBase = static_cast<uint32_t>(mesh.boneNames.size());
@@ -4543,7 +7190,7 @@ namespace CardsToStrands
 			Seeding mode = settings.seeding;
 			if (mode != Seeding::Area && o_result.stats.convertedTriangles > 0) {
 				SeedRoots();
-				SeedFill();
+				SeedFill(true);
 				if (mode == Seeding::Auto) {
 					// Short hair if most of the traced hair (by length, not by count) lies in short
 					// card guides. Dense long hair yields many short streamlines too (from card side
@@ -4564,7 +7211,7 @@ namespace CardsToStrands
 						if (below >= 0.5 * total)
 							break;
 					}
-					mode = weightedMedian < kShortHairLength ? Seeding::Area : Seeding::Scalp;
+					mode = weightedMedian < kShortHairLength && gathers.empty() ? Seeding::Area : Seeding::Scalp;
 				}
 			}
 			o_result.stats.cardGuides = static_cast<uint32_t>(guides.size());
@@ -4594,9 +7241,15 @@ namespace CardsToStrands
 			}
 
 			o_result.pointsPerStrand = PointCount();
+			MeasureCards(o_result.stats.seedingUsed == Seeding::Area);
 			BuildStrands(o_result.scalp, o_result);
-			if (mode != Seeding::Area)
+			if (mode != Seeding::Area) {
 				GrowFromGuides(o_result.scalp, o_result);
+				FollowPaint(0, o_result);
+				const uint32_t grown = o_result.StrandCount();
+				FillCards(o_result.scalp, o_result);
+				FollowPaint(grown, o_result);
+			}
 			double lengthSum = 0.0;
 			for (const auto& strand : o_result.strands)
 				lengthSum += strand.length;
@@ -4612,6 +7265,11 @@ namespace CardsToStrands
 				o_error = "no strand could be traced";
 				return false;
 			}
+			MeasureCurl(o_result);
+			if (o_result.paintedCurl.coiled)
+				GatherCoils(o_result);
+			else if (o_result.paintedCurl)
+				AlignWaves(o_result);
 			Shuffle(o_result);
 			AssignGuides(o_result);
 			FitHeadCollider(o_result);

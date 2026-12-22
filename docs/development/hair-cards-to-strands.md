@@ -103,8 +103,13 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
 - `points`: `StrandCount() × pointsPerStrand` points (position, normal, uv, four bones and
   weights, `t` along the strand), every strand the same point count.
 - `strands`: length, a random value, the simulated guide it follows, the clump's random value,
-  the card guide it came from (`cardGuide`) and whether it grows from the scalp. The first
-  `guideCount` are simulated, with at least one per lock when the budget allows.
+  the card guide it came from (`cardGuide`) and whether it grows from the scalp; `curl`, how
+  strongly the cards show waves or curls at four places from its root to its tip (1 where they
+  are fully wavy), and `curlShift`, added to the distance from the root its waves are drawn from.
+  The first `guideCount` are simulated, with at least one per lock when the budget allows.
+- `paintedCurl`: the waves or curls the cards are painted with (amplitude and length in units,
+  and whether they are coils), or none (amplitude 0) for straight hair. The points follow the
+  lock; a renderer adds the wave. See [Waves and curls painted on the cards](#waves-and-curls-painted-on-the-cards-measurecurl).
 - `guides`: the card guides left after dropping repeats, as bound (root to tip, the root on
   the scalp), what became of each (`GuideKind`: rooted, merged, bridged, continued, dropped,
   or free with area seeding) and how many strands grew round it. A tool can show or edit
@@ -159,12 +164,21 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
    Each direction's scalp radius is its inner hair, held within 0.8 to 1.15 of the sphere's
    radius, then smoothed twice over its neighbours. Too little hair over the head: a sphere
    through the innermost 10% of the hair.
+   Then set ornaments aside (`KeepOrnaments`, with `keepWoven`): hair is painted as streaks, so a
+   sheet whose streaks agree under 0.2 and that is smaller than 10 units, or lies within 2 of the
+   scalp all over, is a flower, clip or bead and stays cards. If most of the mesh is such sheets,
+   it is a headpiece and all of it does. Where the rest of the hair has no clear streaks either,
+   their lack tells nothing and every sheet counts as hair.
 3. **Card guides.** Streamlines traced along the cards from upstream edges and through
-   triangles they missed, trimmed to the painted hair. The pitch is the smaller of
+   triangles they missed, trimmed to the painted hair. A triangle still missed after that lies
+   where hair fans out from a point (the crown, a parting's end): the guide traced down from the
+   point above it slips past on the other side of the fan. It gets a guide that keeps its own way
+   up as well as its way down (not when judging how the hair is worn, where hair running up to a
+   crown would look tied). The pitch is the smaller of
    `clumpSize` and half the groom guide spacing, clamped to 0.4–2 units. Each sheet
    carries fractional pitch forward across its incoming edges.
    `seeding: auto` switches to area seeding when half the
-   traced length lies in guides under 1 unit. That is weighted by length, not a median count:
+   traced length lies in guides under 1 unit and nothing is gathered. That is weighted by length, not a median count:
    dense long hair traces far more short streamlines than long ones. Apachii hair 09 (33,000
    triangles) traces 7,288, 7,005 of them repeats or fragments, and its median guide is under
    1 unit; by count it came out as 35,000 strands 1.1 units long, by length as 8,020 strands
@@ -273,6 +287,11 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
       its roots. Strands derived entirely from cards sample the joined path at even arc
       distances through its final point. This keeps tight turns from skipping ahead past
       the tip. Hand-styled paths use uniform chords.
+    - Width: a card-made guide carries how far its card reaches either side of it along its
+      length (`Guide::widths`). A root's place across the lock, as a share of that width, is kept
+      from root to tip, so a lock fills its card where the card widens and draws in where it
+      narrows. Hair held flat on the head covers its scalp: a root nearer to held hair than to
+      loose hair does not grow.
     - Length: the length mask, and up to `lengthVariation` short at random, by trimming.
       For card guides the random fraction is cubed so most fibres reach close to the painted tip.
     - Clumping: clump centres scattered `clumpSize` apart like roots, each shaped by the field. A
@@ -344,14 +363,78 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
     - UVs follow the offset across the card (through ∂P/∂U and ∂P/∂V, at most 0.25), so a clump
       shows the card's painted strands; bones, weights and normals come from the triangle
       under the guide. Strands end up to `tipVariation` short of the guide's tip.
-9. **Shuffle, simulated guides, head collider**: as before (see
-   [Hair Strands](hair-strands.md#conversion-algorithm-strandgeneratorcpp), steps 7 and 8). A
-   strand's simulated guide is chosen from the 64 guides nearest its root at most, and where
-   guides lie densely (more than 6 a 2-unit cell on average) the search cells shrink: hair grown
-   from guides has several times the strands.
+9. **Fill bare cards** (`FillCards`). The field gives hair by how much scalp it roots on, and a
+   lock from a narrow parting, a side lock or a curtain has far more card than scalp. Along each
+   card guide, longest first, the strands crossing its share of the card are counted every unit.
+   Where its three barest places miss a quarter or more of 30 strands a unit of width (less where
+   the paint is thin, and scaled with `groom.density`), the rest grow round the guide itself, as
+   tied hair does.
+10. **Follow the painted locks** (`FollowPaint`, before and after filling): see
+    [below](#locks-painted-on-the-cards-followpaint).
+11. **Waves and curls** (`MeasureCurl`, `GatherCoils`, `AlignWaves`): see
+    [below](#waves-and-curls-painted-on-the-cards-measurecurl).
+12. **Shuffle, simulated guides, head collider**: as before (see
+    [Hair Strands](hair-strands.md#conversion-algorithm-strandgeneratorcpp), steps 7 and 8). A
+    strand's simulated guide is chosen from the 64 guides nearest its root at most, and where
+    guides lie densely (more than 6 a 2-unit cell on average) the search cells shrink: hair grown
+    from guides has several times the strands.
 
 Area seeding (buzz cuts, stubble) grows short strands only on triangles within 1.25 units of the
 fitted scalp, each its own guide.
+
+### Locks painted on the cards (`FollowPaint`)
+
+A wide card often has several locks painted on it that sweep across one another and taper to curved
+points (Apachii 57). Strands that run parallel to the card's own direction cross those locks and
+end together, in a blunt slab. `FollowPaint` lays each strand along the lock painted under it.
+
+- **The paint map.** Per card guide: a row every 0.4 units along it, and up to 8 units on past its
+  end, as a lock's tip may lie beyond. Each row walks the card's surface to both sides
+  (`WalkSurface`), and every 0.25 units keeps the place, the UV, the alpha and how far sideways the
+  painted strands go per unit along (`PaintedAxes::kLock`). The mean over 1.5 units either way
+  leaves out curls, which `MeasureCurl` reads. "Away from the head" turns over where a card stands
+  edge on to it, so each row takes its sides from the row before.
+- **Following it.** A strand drifts sideways with the paint, and is drawn back to its own place so
+  that the lock keeps its width. Off the paint, it turns to paint close by. Past 60% of its length
+  it ends where it finds none for 0.4 units; nearer its root it crosses the gap.
+- **Tips.** A strand whose lock goes on past its guide grows on to the painted tip. A lock's depth
+  thins to 12% towards its tip, so that it is a point from the side as well as from the front.
+- **Between locks.** Each strand is set up to 0.45 units to one side, less towards the tip, so that
+  neighbouring locks overlap instead of showing a slit.
+
+### Waves and curls painted on the cards (`MeasureCurl`)
+
+Curly hair is rarely modelled curl by curl. The cards of KS Irene, Somber or Isabell are smooth
+ribbons with the kinks painted on them, so strands that follow the ribbons come out straight. The
+conversion reads the curl off the texture instead. (Curls modelled as geometry need nothing: the
+card guides follow them.)
+
+- **Reading it.** `PaintedAxes` gives the painted strand direction at each texel, from a structure
+  tensor fine enough to follow one curl. Along every card guide, every 0.1 units, it is compared
+  with the way the card runs, and the lock's own bend (the mean over 3 units either side) is taken
+  out. What is left is how far the paint swings (the sine of its angle, rms), how often it repeats
+  (twice the lag at which it is least like itself) and how regularly (how unlike itself it is
+  there).
+- **Wavy or not.** Hair counts as wavy where its swing over a wavelength or so reaches 0.3. The
+  style is wavy if that is at least 20% of at least 50 units of card guides, it repeats at least
+  1.1 units apart (less is the weave of a painted braid), and regularly enough: 0.18, and more for
+  waves longer than 2.2 units, since stray streaks look like long irregular waves. The amplitude
+  follows from the swing and the length, taking the wave for a sine.
+- **Coils or crimps.** Paint half a unit apart across a card swings together on crimped hair, whose
+  waves run across the lock, and on its own in coils. Swinging alike under 0.58 (with half the
+  regularity added), or further than any crimp does (0.6), is coils. Coils longer than 3.5 units
+  are not curls but locks painted sweeping over one another, which `FollowPaint` lays.
+- **Where.** A 64 x 64 map over the texture keeps how far each part of it swings. Each strand looks
+  up its own UVs at four places, so hair straight at the root and curly at the end grows that way.
+- **Coils** (`GatherCoils`): strands gather into locks three curl radii apart, drawn half way
+  together away from the roots, and share a `clumpRandom`, so a lock curls as one.
+- **Crimps** (`AlignWaves`): from any strand outwards, each is set in step (`curlShift`) with the
+  nearest one done, and clumps hardly differ, so that waves run across the hair as painted.
+
+The strand points stay smooth, so the simulation moves locks, not curls. The renderer adds the wave:
+in game `ApplyPaintedCurl` gives an automatically converted hair the amplitude and length measured
+and the motion of the Wavy or Curly preset, and the vertex shader scales it by `curl`. An authored
+style, or one edited in game, keeps its own curl settings.
 
 ## Hair that is not loose
 
@@ -360,10 +443,13 @@ apart into a mess of short clumps, and the hair pulled tight into a ponytail's t
 the head and swings loose. So the conversion finds the parts that are not loose hair and keeps
 them as cards (`Region::Cards`); braids hanging free swing on a chain of rigid segments of
 their own (`Region::Chain`); and loose hair below a tie or a braid's end grows from there.
-`keepWoven` (on by default) turns this off; then, with no region chosen by hand, the result is
-exactly that of `0-6-0`.
+`keepWoven` (on by default) turns this off.
 
-### Finding woven hair (`FindWoven`)
+It is decided in two steps. The shapes of single sheets come first (`FindWoven`): a tube or a ring
+can be told by itself. They are then evidence, with the hair's flow and what touches it, for how
+every part of the hair is worn (`StudyStyle`), which is what decides.
+
+### Shapes of single sheets (`FindWoven`)
 
 Braids in Skyrim meshes are geometry, not texture: KS, Apachii and BG3 braids use the same
 strand texture as the loose hair, and only vanilla's atlas paints plaits. Measured on the test meshes,
@@ -395,12 +481,50 @@ on its own. A ring near the scalp (3 units) is a tie by itself. Small sheets tou
 group over 60% of their samples, with under half its area, join it (a plait's lobes built as
 flat strips).
 
-A piece is then split: what lies on the head (within 2 units of the scalp, and above the skull,
-direction z from its centre above -0.6) stays with the head bone as cards, and each connected
-hanging part becomes a chain if it is at least 3 units long past its pinned joints and its end
-lies below its root (a bun on top does not swing). A hanging part that is not slim (braids
-hanging side by side and touching) splits into a chain per sheet. Chains go to the biggest parts
-first, 16 at most, 16 joints each.
+### How the hair is worn (`StudyStyle`)
+
+Each triangle is worn **loose** (strands), **held** (flat on the head, or set in place: cards) or
+**woven** (cards, on a chain where it hangs). Streamlines are traced over every sheet, whatever it
+is, and sampled every 0.5 units.
+
+1. **Each streamline by itself.** Hair painted to a tip, or ending in the open, is loose. Hair cut
+   off square at both ends and tucked under hair crossing it is a lobe of a braid or a bun; so is
+   one that leaves the head and comes back to it (a roll or a loop), one whose end turns in under
+   other hair, and one the shapes above found. Long hair running side by side with all it touches
+   is a tail or a curtain, never a lobe.
+2. **Together.** The labels are smoothed over the hair in contact, a streamline's own sheet most of
+   all, so a braid or a cap is one thing from end to end. Woven hair needs enough of it to be
+   shaped, looped or crossed: a layered cut has ends under other hair everywhere. A few locks
+   crossing on the head are a layered cut too.
+3. **Gathers.** Hair lying on the head that runs to one place from all round is tied there if hair
+   leaves the head at that place, or a knot stands on it. Hair running side by side off the head,
+   and a crown, where it starts rather than ends, are no gathers. Off the head, below the nape or
+   over a shoulder, a tie shows as a **waist**: all the hair round about passes through a place
+   much narrower than the hair above it.
+4. **Held or loose.** Hair on the head that runs into a gather or into woven hair is held up to it
+   and loose past it: hair pulled back or to one side lies flat, and its tail swings. Hair that
+   leaves the head anywhere else is loose. Long hair counts as held by a braid only if most of the
+   long hair on that side of the head runs into braids; a thin braid among loose hair takes in
+   none of it. A lock that ends among held hair running on past it is a layer of that hair. A
+   fringe over the face stays loose.
+5. **Still by itself.** Hair clipped short that lies on the scalp over at least 90% of its sheet,
+   and painted stubble, stay cards, as does hair standing straight off the head (a mohawk's crest),
+   if there is enough of it to be a style. The longer top of an undercut stays loose.
+
+`HangSolids` then makes closed bodies that hang (locs, solid braids) woven, with the bands and beads
+on them, and `AbsorbPatches` gives scraps of loose hair lying in held or woven hair to it.
+
+### Pieces and chains
+
+Held hair is one piece, all cards. Each connected set of woven hair is a piece and is split: what
+lies on the head (within 2 units of the scalp, and above the skull, direction z from its centre
+above -0.6) stays with the head bone as cards, and what hangs swings. Braids and locs built as tubes
+hang each on their own, joined where one carries on another. The rest splits by contact, and where
+two long parts meet only near the head (`Branches`). A bun or a knot among held hair stays still
+with it. A part becomes a chain if it is at least 3 units long past its pinned joints, is not a knot
+as thick as it is long, and its end lies below its root (a bun on top does not swing). Chains go to
+the biggest parts first, 16 at most, 16 joints each; with more parts than that, the nearest are
+joined first (`BundleHanging`), and a short one swings with the chain it lies against.
 
 **The chain** (`BuildChain`) follows the piece's centre line from its end nearest the scalp:
 triangle centres linked within 1.5 units, Dijkstra from the lowest, binned by distance through
@@ -424,31 +548,20 @@ head) would otherwise swing on a long lever round its joint.
 Woven triangles take no part in tracing, so loose hair stops at them and hair below a braid's
 end starts there. Before binding:
 
-- **Gathered.** A rooted card guide ending at woven hair on the head (a braid along the scalp,
-  a tie, the top 2 units of a chain), or inside a hanging braid (within 1.5 radii + 0.5 of its
-  centre line), is gathered into it: pulled tight to the head, it stays cards. So is one
-  starting there and lying on the head all the way: on a tight cap the cards run either way
-  (Apachii Navi's cap runs from the band to the forehead). A guide that merges onto gathered
-  hair is gathered too (a layer under the cap).
-- **Tied.** A floating guide starting at woven hair grows its strands from there: a braid's
-  tuft below its end (only past 70% of a chain's length; strays along a braid bind as usual),
-  or hair below a woven tie. One that runs back onto the head from there is gathered instead.
-  Strands of a guide tied to a chain are skinned rigidly to its joints at their root, so they
-  ride on the braid, and the simulation's targets follow them (`TargetSkin` counts chain
-  weights at full guidance).
-- **Ties without a band** (`FindTies`). A floating guide that rooted hair runs into (as
-  continuation finds it) is a tail. Tails starting within 2.5 units of each other share a tie
-  if at least four card guides gather into it from roots at least 4 units apart, converging (their
-  roots twice as far apart as their tips), with every tail within 2.5 units of its centre, at
-  least six tail card guides, and the tie within 3 units of the scalp. A layered cut's lower
-  tier carrying on from the one above fails on convergence (its hair runs side by side) or on
-  its few tails (the synthetic curly and coily presets found false ties with three and four). The feeders are
-  gathered, and so is all hair lying on the head that runs to the tie (its tip or root within
-  the tie's radius + 2.5, or its last segment pointing at it): a cap's front row stops short of
-  the tie. The tails, and any other floating guide starting at the tie, are tied: their strands
-  root on their own card at their start, spread across it as far as the card reaches. Until
-  `0-11-3` they also spread off the card both ways by up to a quarter of a spacing and across
-  it by the full spacing, and a ponytail's tail grew from a ball of roots round its tie.
+- **Gathered.** Hair held on the head is known from [how it is worn](#how-the-hair-is-worn-studystyle)
+  and is never traced. Only pieces chosen by hand gather hair here: a rooted card guide ending at
+  one on the head, or inside a hanging one (within 1.5 radii + 0.5 of its centre line), stays
+  cards, and so does one starting there and lying on the head all the way.
+- **Tied to woven hair** (`BindToWoven`). A floating guide starting at woven hair grows its strands
+  from there: a braid's tuft below its end (only past 70% of a chain's length; strays along a
+  braid bind as usual), or hair below a woven tie. One that runs back onto the head from there
+  binds as any other. Strands of a guide tied to a chain are skinned rigidly to its joints at their
+  root, so they ride on the braid, and the simulation's targets follow them (`TargetSkin` counts
+  chain weights at full guidance).
+- **Tied at a gather** (`FindTies`). Free guides that start at a gather, or fan out from it a
+  little way off, and rise at least 3 units off the head are its tail: their strands root on their
+  own card at their start, spread across it as far as the card reaches. One traced towards the tie
+  is turned round. A gather no loose hair leaves is a bun, and makes no tie.
 
 Card guides dropped for starting far from the head keep their cards now (before, they vanished
 with the rest of the cards).
@@ -595,6 +708,29 @@ shoulder contact and downwind displacement at several control point counts.
 
 ## Results
 
+`0-19-0` ([how the hair is worn](#how-the-hair-is-worn-studystyle), `FillCards`, `FollowPaint`,
+painted curls) was
+compared with `0-18-0` on 1,052 hairstyles, headbands and hair accessories of KS Hairdos, drawn
+from five sides beside their cards. None fails; small accessories are left to the game to draw.
+
+| Measure | `0-18-0` | `0-19-0` |
+| --- | --- | --- |
+| Card pixels no hair covers, mean (95th percentile) | 7.5% (17.4%) | 4.1% (6.4%) |
+| Hair drawn where the cards have none, of the cards' pixels | 10.0% (16.1%) | 4.5% (7.8%) |
+| Card guides dropped for starting off the head, a style | 0.72 | 0.33 |
+
+The accessories (headbands, bows, flowers) keep their cards whole; they score worst on the first
+measure only because their colour is not taken for hair. Without `FollowPaint` the measures are 3.9%
+and 6.6%: hair drawn as wide as the locks painted, not as the card, leaves a little more uncovered
+and spills a third less. Conversion takes two to two and a half times as long, one at a time: 450 to
+875 ms on Irene, 560 to 1,340 ms on Naomi, 210 to 545 ms on Apachii 57, 1.7 to 3.6 s on Maree, one
+of the slowest.
+
+Painted curls are found on Ainhoa, Carlota, Cassie, Haven, Irene, Isabell, Lala, Meghan2, Noelia,
+Serqet and Somber (coils), and on Davinia, Meghan, Naomi, Simonne and Apachii Shaved (crimps). The
+sweeping locks of Apachii 57, the painted mini braids of Sparks and Close, and straight styles, give
+none.
+
 Measured with `0-16-0` (hair on the scalp grown from guides) on six real meshes against `0-15-0`
 (a clump per card guide), with the defaults. The vanilla remake meshes were exported without
 their texture (it lies in the game's archives; the owner's projects convert them so too), the
@@ -736,8 +872,8 @@ rectangles as `minU,minV,maxU,maxV`, `regions=<file>`: one `RegionChoice` byte p
 triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangle, and
 `attach=x,y,z[,radius]`, more than once for more points). Build:
   `g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands tools/hair_cards_to_strands/convert.cpp src/Features/HairStrands/CardsToStrands/CardsToStrands.cpp src/Features/HairStrands/CardsToStrands/Groom.cpp -o cards_to_strands`.
-  Its results (`.ctsr`, version 3) carry the guides made, the partings, and each strand's cell
-  and guide.
+  Its results (`.ctsr`, version 4) carry the guides made, the partings, the painted curl, and each
+  strand's cell, guide, curl strengths and curl shift.
 - `ctsio.py`: writes and reads meshes (`.ctsm`) and reads results (`.ctsr`); the formats are in its
   docstring.
 - `synth.py`: the synthetic hairstyles.
@@ -747,8 +883,10 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   `g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands tools/hair_cards_to_strands/sim_check.cpp src/Features/HairStrands/CardsToStrands/CardsToStrands.cpp -o sim_check`
   and `sim_check build/sim_reference.bin`.
 - `check.py`: builds the converter, runs every case and fails on a missed limit: loose styles
-  must keep (almost) nothing as cards, and the untextured ponytail must find its tie and grow its
-  tail from it. `--render DIR` draws each style from the side, back and top; `--compare EXE` runs
+  must keep (almost) nothing as cards, the untextured ponytail must find its tie and grow its
+  tail from it, an undercut's clipped sides and a mohawk's crest must stay cards and the undercut's
+  top strands, and tails painted with crimps, coils or waved ends must be read as painted, while
+  the straight styles must not curl. `--render DIR` draws each style from the side, back and top; `--compare EXE` runs
   another converter with the same command line beside it; `--exe EXE` checks a converter
   already built (where there is no g++, the Skyrim Hair Designer's `cards_to_strands_cli`).
 - `groom_check.cpp`: checks the `Grower` and `MakeGuides` on a sphere: within the cutoff every
@@ -797,17 +935,21 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   head mesh would give the real scalp; Hair Strands already reads it for collision.
 - Root binding is greedy and local, not HairCS's global assignment: scalp coverage follows the
   cards that reach the scalp, so a style whose cap is sparse is sparse at the roots.
+- One wave length and amplitude stand for the whole style, scaled along each strand. Hair with only
+  a little wavy paint (Soundwave, Koalashort, Lizzo) stays straight, and tight coils mixed with
+  loose waves get the average. Crimped ponytails (Cassie) read as coils.
+- Strands follow the paint of one card guide's share. A short wisp painted curling off the side of a
+  lock (Apachii 57, beside the face) is laid with the lock, and hairline slits can still show where
+  two locks part near their tips.
 - Continuation needs the feeding hair's tip within 2.5 units of the tail's start. A tie modelled
   as a solid band between them roots the tail on the band when the band is found as woven; with
   **Keep Braids and Ties as Cards** off, or a band that does not read as a ring, the tail merges
   onto the nearest lock instead.
-- Finding woven hair is a set of shape tests tuned on 51 real meshes (see Results), not a
-  learned or global method: braids lying on the head made of lobes stay strands, a crown of
-  braids meeting hanging ones can read too wide, and a mass of small rolled clumps (BG3 hair) can
-  give a few short chains. `triangleRegions`, `excludeUV` and `chainUV` correct it by hand.
-- A tie needs at least six tail card guides and its hair's painted tips within 2.5 units of
-  the tail. A cap whose texture fades out well before the tie is not gathered.
-- Chains are one per hanging part, 16 at most: a curtain of dreadlocks beyond that keeps its
-  cards still. A chain swings rigidly per segment: a braid does not twist about its own length.
+- How hair is worn is judged by rules tuned on KS and Apachii hair, not by a learned method. Known
+  misses: a thin braid in a fringe comes out loose (Apachii 21), a few short styles mix still and
+  loose patches (Zombrex, Cupcake), a half-up style's band of hair may stay loose (GoldDust,
+  Elora), and box braids painted on wide cards do not swing one by one (Close). `triangleRegions`,
+  `excludeUV` and `chainUV` correct them by hand.
+- Chains are 16 at most: in a curtain of more dreadlocks than that, neighbours swing together. A chain swings rigidly per segment: a braid does not twist about its own length.
 - The conversion has run on real meshes only through the command line; the game draws the
   kept cards and chains, untested in game so far; see [Hair Strands, Verifying changes](hair-strands.md#verifying-changes).

@@ -72,7 +72,11 @@ def check(exe, work):
     assert np.all(result["strands"]["guide"] < count)
     np.testing.assert_array_equal(result["strands"]["guide"][:count], np.arange(count))
     assert np.all(result["triangleRegions"][:len(ht)] == 0)
-    assert np.all(result["triangleRegions"][len(ht):] == 1)
+    # The clasp and the patch stay on the head; the loc lies on it at its top and swings below.
+    objectRegions = result["triangleRegions"][len(ht):]
+    loc = objectRegions[12:-2]
+    assert np.all(objectRegions[:12] == 1) and np.all(objectRegions[-2:] == 1)
+    assert np.all((loc == 1) | (loc == 2)) and np.all(loc[-64:] == 2)
     cards = result["cards"]
     source = cards["vertices"]["source"][cards["indices"]]
     np.testing.assert_array_equal(source, indices[len(ht):].ravel())

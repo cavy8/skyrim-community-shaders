@@ -30,9 +30,11 @@ namespace Strands
 		float random;    // uniform [0, 1), stable per strand
 		uint32_t guide;  // the simulated strand this one follows (itself for a guide)
 		float clumpRandom;
-		float width;  // relative: scales the style's root and tip widths (1 for converted hair; the designer's Set Thickness)
+		float width;                  // relative: scales the style's root and tip widths (1 for converted hair; the designer's Set Thickness)
+		uint32_t curl = 0xFFFFFFFFu;  // how curly the cards are painted along it (CardsToStrands::Strand::curl), four unorm8 from root to tip
+		float curlShift = 0.0f;       // added to the distance its waves and curls are drawn from (CardsToStrands::Strand::curlShift)
 	};
-	static_assert(sizeof(StrandInfo) == 20);
+	static_assert(sizeof(StrandInfo) == 28);
 
 	/** @brief Mirrors CardVertex in HairStrands/Common.hlsli: a vertex of the cards kept as cards (braids, ties, gathered hair). */
 	struct CardVertex
@@ -73,6 +75,7 @@ namespace Strands
 		uint32_t convertedTriangles = 0;
 		uint32_t totalTriangles = 0;
 		CardsToStrands::Stats conversion;  // how the card guides were bound to the scalp
+		CardsToStrands::PaintedCurl paintedCurl;
 
 		// The cards kept as cards (braids, ties, buns, the hair gathered into them), drawn in place
 		// of their part of the hair; and the chains the hanging braids among them swing on. A

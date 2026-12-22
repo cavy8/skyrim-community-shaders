@@ -55,7 +55,8 @@ namespace Strands
 
 		float previousWidthScale;
 		float previousMinWidthPerDistance;
-		float pad[2];
+		uint32_t curlAsPainted;
+		float pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(StrandDrawCB);
 	static_assert(sizeof(StrandDrawCB) == 96);
@@ -188,7 +189,7 @@ namespace Strands
 		float windStrength = 1.0f;
 		bool collision = true;
 		bool simpleCollision = false;  // simple physics: the body is bone capsules, no collision mesh is built
-		bool cardCollision = true;  // strands keep off the cards the hair keeps (braids, ties, buns)
+		bool cardCollision = true;     // strands keep off the cards the hair keeps (braids, ties, buns)
 	};
 
 	/** @brief What the editor and statistics show for one tracked hair. */

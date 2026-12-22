@@ -85,6 +85,7 @@ class Builder:
         self.positions, self.normals, self.uvs, self.indices = [], [], [], []
         self.rng = np.random.default_rng(seed)
         self.cards = []  # (name, centreline) for checks
+        self.spans = []  # (name, first triangle, end)
 
     def card(self, centre, width, strip, name, flip_v=False, double_sided=False, across_hint=None, across_steps=3):
         centre = resample(np.asarray(centre, float), 0.6)
@@ -130,6 +131,7 @@ class Builder:
                 a = base + i * across_steps + j
                 b, c, d = a + 1, a + across_steps, a + across_steps + 1
                 tris += [(a, c, b), (b, c, d)]
+        first = len(self.indices)
         self.indices.extend(tris)
         if double_sided:
             back = len(self.positions)
@@ -138,22 +140,34 @@ class Builder:
             self.normals.extend(-normals.reshape(-1, 3))
             self.indices.extend([(x - base + back, z - base + back, y - base + back) for x, y, z in tris])
         self.cards.append((name, centre))
+        self.spans.append((name, first, len(self.indices)))
 
-    def texture(self, gaps=()):
-        """Atlas: strips of painted strands along V, tapering at the tip; `gaps` strips have a transparent band."""
-        u = (np.arange(ATLAS) + 0.5) / ATLAS
-        v = (np.arange(ATLAS) + 0.5) / ATLAS
+    def texture(self, gaps=(), wave=None):
+        """Atlas: strips of painted strands along V, tapering at the tip; `gaps` strips have a transparent band.
+
+        `wave` = (strip, swing, length, card width, card length, start, scatter) paints that strip's
+        strands swinging to either side, in units on a card of that size, from the share `start` of
+        its length on; `scatter` is how far out of step its locks are (1: any phase).
+        """
+        size = 2 * ATLAS if wave else ATLAS
+        u = v = (np.arange(size) + 0.5) / size
         uu, vv = np.meshgrid(u, v)
         strip_u = (uu * STRIPS) % 1.0
+        edge = np.minimum(strip_u, 1.0 - strip_u)
+        if wave:
+            strip, swing, length, card_width, card_length, start, scatter = wave
+            phase = scatter * self.rng.random(6)[np.minimum((strip_u * 6).astype(int), 5)]
+            offset = swing / card_width * np.sin(2 * math.pi * (vv * card_length / length + phase))
+            offset *= np.clip((vv - start) / 0.05, 0.0, 1.0) if start > 0.0 else 1.0
+            strip_u = np.where(np.floor(uu * STRIPS) == strip, strip_u + offset, strip_u)
         locks = 0.5 + 0.5 * np.sin(2 * math.pi * (strip_u * 9.0 + 0.15 * np.sin(vv * 7.0)))
         alpha = np.clip(1.6 * locks - 0.15, 0.0, 1.0)
         alpha *= np.clip(vv / 0.03, 0.0, 1.0) * np.clip((1.0 - vv) / 0.18, 0.0, 1.0)
-        edge = np.minimum(strip_u, 1.0 - strip_u)
         alpha *= np.clip(edge / 0.06, 0.0, 1.0)
         for strip in gaps:
             band = (np.floor(uu * STRIPS) == strip) & (vv > 0.47) & (vv < 0.55)
             alpha[band] = 0.0
-        streaks = 0.55 + 0.45 * np.sin(2 * math.pi * (strip_u * 31.0 + 0.3 * np.sin(vv * 3.0)))
+        streaks = 0.55 + 0.45 * np.sin(2 * math.pi * (strip_u * (17.0 if wave else 31.0) + 0.3 * np.sin(vv * 3.0)))
         shade = alpha * streaks
         return (alpha * 255).astype(np.uint8), (shade * 255).astype(np.uint8)
 
@@ -169,19 +183,40 @@ def cap(b, phis, theta_back, lift=0.25, width=2.6, strip=0):
                flip_v=phi > 50)
 
 
-def layered_long(seed=1):
-    """Long hair to the shoulder blades: cap, back curtain, outer layer, under-layer, side locks, fringe, a stray piece."""
+def parted_path(side, az, lift, samples=40):
+    """From a centre parting down one side of the head: az runs from the face (0) round to the nape (180)."""
+    a = math.radians(az)
+    top = np.array([0.04 * side, math.cos(a), math.sin(a)])
+    low = np.array([side * math.sin(a), math.cos(a), -0.15])
+    points = [skull_point(top * (1.0 - w) + low * w) for w in np.linspace(0.0, 1.0, samples)]
+    return np.array([p + skull_normal(p) * lift for p in points])
+
+
+def parted_cap(b):
+    """Loose hair on the head: from a centre parting down either side, over the ears and the nape."""
+    for side in (-1, 1):
+        for k, az in enumerate(np.linspace(30.0, 175.0, 10)):
+            b.card(parted_path(side, az, 0.25), 2.6, k % 2, f"cap{side:+d}{az:.0f}", flip_v=side > 0 and k > 6)
+
+
+def layered_long(seed=1, pulled=False):
+    """Long hair to the shoulder blades: cap, back curtain, outer layer, under-layer, side locks, fringe, a stray piece.
+
+    pulled: the cap is combed back to one point behind the head, as hair under a tie is."""
     b = Builder(seed)
-    cap(b, np.linspace(-80, 80, 15), 205.0)
+    if pulled:
+        cap(b, np.linspace(-80, 80, 15), 205.0)
+    else:
+        parted_cap(b)
     # Back curtain: from the back of the head, on the cap, down to the shoulder blades.
     for psi in np.linspace(-115, 115, 12):
         d = np.array([math.sin(math.radians(psi)), -math.cos(math.radians(psi)), -0.1])
         root = skull_point(d) + skull_normal(skull_point(d)) * 0.5
         start = np.array([root, root + np.array([0.0, 0.0, -0.6]) + skull_normal(root) * 0.2])
         b.card(hang(start, 30.0, outward=1.0), 3.0, 2 + int(psi > 0), f"curtain{psi:+.0f}", double_sided=True)
-    # Outer layer: starts over the crown, 1.8 above the scalp, combed back then down.
-    for phi in np.linspace(-60, 60, 7):
-        path = scalp_path(phi, 95.0, 185.0, 1.8, 20)
+    # Outer layer: starts over the crown, 1.8 above the scalp, combed back (or to either side) then down.
+    for k, phi in enumerate(np.linspace(-60, 60, 7)):
+        path = scalp_path(phi, 95.0, 185.0, 1.8, 20) if pulled else parted_path(1 if k % 2 else -1, 100.0 + 12.0 * k, 1.8, 20)
         b.card(hang(path, 26.0, outward=1.5), 3.2, 4, f"outer{phi:+.0f}", flip_v=phi < -30)
     # Under-layer: starts below the head, just inside the curtain, nowhere near the scalp.
     for psi in np.linspace(-90, 90, 6):
@@ -208,6 +243,11 @@ def layered_long(seed=1):
     return b, alpha, shade
 
 
+def half_up(seed=1):
+    """layered_long with the hair on the head drawn to a point at the back: held there, loose below."""
+    return layered_long(seed, pulled=True)
+
+
 def ponytail(seed=2):
     """Hair combed back into a tie behind the head, and a tail hanging from the tie."""
     b = Builder(seed)
@@ -229,10 +269,18 @@ def ponytail(seed=2):
     return b, alpha, shade
 
 
+def painted_tail(wave):
+    """The ponytail with the hair of its tail painted wavy (Builder.texture: swing, length, start, scatter)."""
+    b, _, _ = ponytail()
+    swing, length, start, scatter = wave
+    alpha, shade = b.texture(wave=(3, swing, length, 1.6, 24.7, start, scatter))
+    return b, alpha, shade
+
+
 def bob(seed=3):
     """Chin-length hair: a cap and short cards round the back and sides."""
     b = Builder(seed)
-    cap(b, np.linspace(-80, 80, 15), 200.0)
+    parted_cap(b)
     for psi in np.linspace(-150, 150, 16):
         d = np.array([math.sin(math.radians(psi)), -math.cos(math.radians(psi)), 0.05])
         root = skull_point(d) + skull_normal(skull_point(d)) * 0.6
@@ -253,4 +301,43 @@ def buzz(seed=4):
     return b, alpha, shade
 
 
-STYLES = {"layered_long": layered_long, "ponytail": ponytail, "bob": bob, "buzz": buzz}
+def undercut(seed=5):
+    """Hair clipped short round the sides and the back, in rows of small cards, under a long top swept back over it."""
+    b = Builder(seed)
+    for row, elevation in enumerate((0.55, 0.4, 0.25, 0.1, -0.05)):
+        for k in range(26):
+            a = math.radians(-125.0 + 10.0 * k + 5.0 * (row % 2))
+            d = np.array([math.sin(a), -math.cos(a), elevation])
+            path = [skull_point(d - np.array([0.0, 0.0, 0.3 * w])) for w in np.linspace(0.0, 1.0, 8)]
+            b.card([p + skull_normal(p) * (0.15 + 0.35 * w) for p, w in zip(path, np.linspace(0.0, 1.0, 8))], 1.6, k % 4, f"clip{row}{k}")
+    for layer, lift in enumerate((0.4, 1.3, 2.2)):
+        for phi in np.linspace(-32, 32, 7):
+            b.card(hang(scalp_path(phi + 4.0 * layer, 50.0, 150.0, lift, 24), 7.0), 2.8, 4 + layer, f"top{layer}{phi:+.0f}")
+    alpha, shade = b.texture()
+    return b, alpha, shade
+
+
+def mohawk(seed=6):
+    """A crest standing straight off the head from the hairline to the nape, on clipped sides."""
+    b = Builder(seed)
+    for side in (-0.5, 0.0, 0.5):
+        for theta in np.linspace(35.0, 165.0, 24):
+            root = skull_point(meridian(side * 8.0, theta))
+            out = skull_normal(root)
+            path = [root + out * (0.1 + 6.0 * w) for w in np.linspace(0.0, 1.0, 12)]
+            b.card(path, 2.2, 1, f"crest{side:+.1f}{theta:.0f}", across_hint=(0.0, math.sin(math.radians(theta)), -math.cos(math.radians(theta))))
+    alpha, shade = b.texture()
+    return b, alpha, shade
+
+
+STYLES = {"layered_long": layered_long, "half_up": half_up, "ponytail": ponytail, "bob": bob, "buzz": buzz}
+
+# Ways to paint a tail's hair, checked by the waves the converter reads (painted_tail).
+PAINTED_TAILS = {  # swing, length, start, scatter
+    "crimped": (0.35, 3.0, 0.0, 0.0),
+    "coiled": (0.3, 1.7, 0.0, 1.0),
+    "waved ends": (0.35, 3.0, 0.35, 0.0),
+}
+
+# Styles whose hair is partly set in place, checked by which of their cards are kept.
+SET_STYLES = {"undercut": undercut, "mohawk": mohawk}

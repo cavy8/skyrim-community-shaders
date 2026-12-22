@@ -336,6 +336,12 @@ namespace CardsToStrands
 		// guides, and the guide it takes most after (Result::groomGuides). kNone otherwise.
 		uint32_t cell = kNone;
 		uint32_t groomGuide = kNone;
+		// How much of Result::paintedCurl the cards show where it runs, at its root, a third and two thirds
+		// along, and its tip: 0 painted straight, 1 as curly as the rest.
+		std::array<float, 4> curl{ 1.0f, 1.0f, 1.0f, 1.0f };
+		// Added to the distance from its root that its waves and curls are drawn from, in units: the
+		// strands of a coiled lock, rooted higher and lower, turn together.
+		float curlShift = 0.0f;
 
 		static constexpr uint32_t kNone = 0xFFFFFFFFu;
 	};
@@ -437,6 +443,14 @@ namespace CardsToStrands
 	{
 		std::vector<StrandPoint> points;  // root to tip
 		int32_t cardGuide = -1;           // made by MakeGuides: the card guide (Result::guides) it took its shape from
+		/** How wide the lock is at a point: across it, and how far it reaches against and along that way. */
+		struct Width
+		{
+			Vec3 across;
+			float left = 0.0f;
+			float right = 0.0f;
+		};
+		std::vector<Width> widths;  // per point; empty: the lock stays as wide as its roots
 	};
 
 	/** Points in a grid of cells, for finding those near a point. */
@@ -469,6 +483,8 @@ namespace CardsToStrands
 		std::vector<float> volume;      // kLongitudes x kLatitudes: the outermost card's height off the surface there; below 0: none
 		std::vector<Vec3> scalpPoints;  // painted hair near the scalp, projected onto it: where card-made hair may root
 		CellGrid scalpGrid;
+		std::vector<Vec3> heldPoints;  // hair worn flat on the head, projected onto the scalp: no loose hair roots through it
+		CellGrid heldGrid;
 
 		bool Empty() const { return points.empty(); }
 	};
@@ -499,6 +515,19 @@ namespace CardsToStrands
 		uint32_t groomGuides = 0;      // guides made from the card guides rooted on the scalp
 		uint32_t partings = 0;         // parting lines laid between them
 		Seeding seedingUsed = Seeding::Scalp;
+	};
+
+	/**
+	 * Waves or curls painted on the cards. The cards themselves run straight through them, and so do
+	 * the strands' points: whoever draws the strands winds them round their paths this far.
+	 */
+	struct PaintedCurl
+	{
+		float amplitude = 0.0f;  // how far the painted hair swings to either side of its card's flow, in units; 0 if it runs straight
+		float length = 0.0f;     // along the card, one wave or turn
+		bool coiled = false;     // locks curling each on its own, not a crimp all of the hair shares
+
+		explicit operator bool() const { return amplitude > 0.0f; }
 	};
 
 	struct Result
@@ -539,6 +568,7 @@ namespace CardsToStrands
 		// their chain's joints, the rest as authored.
 		std::vector<CardVertex> cardVertices;
 		std::vector<uint32_t> cardIndices;
+		PaintedCurl paintedCurl;
 		Stats stats;
 
 		uint32_t StrandCount() const { return static_cast<uint32_t>(strands.size()); }
@@ -566,7 +596,7 @@ namespace CardsToStrands
 	 * over the surface hair grows from: the points' grid, and the outermost card's height off the
 	 * surface by direction (within 3 units of it).
 	 */
-	std::shared_ptr<const CardHair> MakeCardHair(std::vector<Vec3> a_points, const HeadShape& a_surface);
+	std::shared_ptr<const CardHair> MakeCardHair(std::vector<Vec3> a_points, const HeadShape& a_surface, const std::vector<Vec3>& a_held = {});
 
 	/** @brief What hair grows from: guides, how, where (the masks) and the partings it does not blend across. */
 	struct Groom
@@ -675,6 +705,7 @@ namespace CardsToStrands
 			float length = 0.0f;
 			std::vector<Vec3> offsets;          // points from the root, evenly spaced
 			std::vector<StrandPoint> features;  // the attributes at those points
+			std::vector<Guide::Width> widths;   // and the lock's width there; empty as Guide::widths
 			bool valid = false;
 		};
 		/** A clump's (or sub-clump's) centre: a strand of the field that strands gather towards. */

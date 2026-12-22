@@ -10,7 +10,7 @@ CTSM (a hair-card mesh), little-endian:
     u32 width, u32 height, u8 alpha[w*h], u8 shade[w*h]             (coverage; 0x0 for none)
     u32 width, u32 height, u8 rg[w*h*2]                             (flow map; 0x0 for none)
 
-CTSR (the converted strands), version 3 (version 1 lacks the parts marked v2, 2 those marked v3):
+CTSR (the converted strands), version 4 (each lacks the parts marked with a later version):
     u32 magic "CTSR", u32 version, u32 pointsPerStrand, u32 strandCount, u32 guideCount
     per point: f32[3] position, f32[3] normal, f32[2] uv, f32 t, u16[4] bones, f32[4] weights
     per strand: f32 length, f32 random, u32 guide, f32 clumpRandom, u32 cardGuide, u32 scalpRooted
@@ -31,6 +31,7 @@ CTSR (the converted strands), version 3 (version 1 lacks the parts marked v2, 2 
     v3: u32 groomGuideCount; per guide: i32 cardGuide, u32 pointCount, f32[3] points[pointCount]
     v3: u32 partingCount; per parting line: u32 pointCount, f32[3] points[pointCount]
     v3: per strand: u32 cell, u32 groomGuide (0xFFFFFFFF: not grown from guides)
+    v4: f32 amplitude, f32 length, u32 coiled (CardsToStrands::PaintedCurl); per strand: f32[4] curl, f32 curlShift
 """
 
 GUIDE_KINDS = ("free", "rooted", "merged", "bridged", "continued", "dropped", "gathered", "tied")
@@ -107,7 +108,7 @@ def read_result(path):
     with open(path, "rb") as f:
         data = f.read()
     magic, version, points, strands, guides = struct.unpack_from("<5I", data, 0)
-    assert magic == 0x52535443 and version in (1, 2, 3)
+    assert magic == 0x52535443 and version in (1, 2, 3, 4)
     off = 20
     point_dtype = np.dtype([("position", "<f4", 3), ("normal", "<f4", 3), ("uv", "<f4", 2), ("t", "<f4"),
                             ("bones", "<u2", 4), ("weights", "<f4", 4)])
@@ -207,6 +208,12 @@ def read_result(path):
         off += cells.nbytes
         groom_guide_of = np.frombuffer(data, "<u4", strands, off)
         off += groom_guide_of.nbytes
+    painted_curl, curl = None, None
+    if version >= 4:
+        amplitude, length, coiled = struct.unpack_from("<2fI", data, off)
+        off += 12
+        painted_curl = {"amplitude": amplitude, "length": length, "coiled": bool(coiled)}
+        curl = np.frombuffer(data, np.dtype([("strength", "<f4", 4), ("shift", "<f4")]), strands, off)
     return {
         "pointsPerStrand": points,
         "positions": pts["position"].reshape(strands, points, 3),
@@ -231,4 +238,6 @@ def read_result(path):
         "partings": partings,
         "cells": cells,
         "groomGuideOf": groom_guide_of,
+        "paintedCurl": painted_curl,
+        "curl": curl,
     }

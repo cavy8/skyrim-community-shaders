@@ -12,7 +12,10 @@ each style and measures the strands against the known skull and the cards:
 - head: share of strand points more than 0.3 units inside the skull;
 - fidelity: distance from strand points to the nearest card (median, 95th percentile);
 - coverage: share of the painted card surface converted to strands within 0.75 units of a strand;
-- stray: strands grown on the detached piece of layered_long (must be none).
+- stray: strands grown on the detached piece of layered_long (must be none);
+- painted waves: a tail painted crimped or coiled is read as far and as often as it swings, only
+  where it does, and hair painted straight is not curled;
+- set hair: clipped sides and a standing crest are kept as cards, the long hair over them is not.
 
 Fails (exit 1) if a limit is missed. With --render DIR it also draws each style from the side,
 back and top. With --compare EXE it runs a second converter (same CLI, for example a build of
@@ -56,10 +59,14 @@ LIMITS = {
     "tie_roots": 1.5,      # tied strands root within their tie's radius and this much more
 }
 
-# Styles whose cards gather into a tie: the tie found, its tail growing from it. With the texture
-# the cap's painted hair stops too far short of the tail (more than 2.5 units) to find it: the tail
-# carries on from the cap as before.
-TIED = {("ponytail", "no texture")}
+# Styles whose cards gather into a tie: the tie found, its tail growing from it, and the hair drawn
+# to it kept as cards, but no more than that.
+TIED = {("ponytail", "default"), ("ponytail", "no texture"), ("half_up", "default")}
+MAX_HELD = 0.5
+
+# Set hair: by the start of its cards' names, the least and the most of it to keep as cards. Hair clipped
+# short and hair standing off the head hold; the long hair over them is loose.
+HELD = {"undercut": {"clip": (0.9, 1.0), "top": (0.0, 0.05)}, "mohawk": {"crest": (0.95, 1.0)}}
 
 
 def build(out_dir):
@@ -194,6 +201,8 @@ def check(m, name, label):
             problems.append("no tie found")
         if m["tie_roots"] > LIMITS["tie_roots"]:
             problems.append(f"tie roots {m['tie_roots']:.2f} past the tie > {LIMITS['tie_roots']}")
+        if not 0.05 <= m["kept"] <= MAX_HELD:
+            problems.append(f"held as cards {m['kept']:.3f}, not 0.05 to {MAX_HELD}")
     elif m["kept"] > LIMITS["kept"] or m["chains"] or m["ties"]:
         problems.append(f"loose hair kept as cards {m['kept']:.3f} (chains {m['chains']}, ties {m['ties']})")
     # Area seeding grows short fuzz on purpose; only the roots matter there.
@@ -216,6 +225,61 @@ def check(m, name, label):
     if m["stray"] > LIMITS["stray"]:
         problems.append(f"stray {m['stray']} > 0")
     return problems
+
+
+def check_set(exe, work):
+    """Which hair of each set style is kept as cards (HELD); true if all of it is as it should be."""
+    good = True
+    for name, make in synth.SET_STYLES.items():
+        builder, alpha, shade = make()
+        pos, uv, idx, nrm = builder.arrays()
+        mesh, out = os.path.join(work, f"{name}.ctsm"), os.path.join(work, f"{name}.ctsr")
+        ctsio.write_mesh(mesh, pos, uv, idx, normals=nrm, alpha=alpha, shade=shade)
+        log = subprocess.run([exe, mesh, out], capture_output=True, text=True)
+        if log.returncode != 0:
+            print(f"{name}: converter failed: {log.stderr.strip()}")
+            good = False
+            continue
+        regions = ctsio.read_result(out)["triangleRegions"]
+        for part, (least, most) in HELD[name].items():
+            kept = np.concatenate([regions[a:b] != 0 for card, a, b in builder.spans if card.startswith(part)]).mean()
+            print(f"{name} / {part}: kept as cards {kept:.3f}")
+            if not least <= kept <= most:
+                print(f"    FAIL: not {least} to {most}")
+                good = False
+    return good
+
+
+def check_painted(exe, work):
+    """The waves read from painted tails (synth.PAINTED_TAILS); true if they are as painted."""
+    good = True
+    for name, wave in synth.PAINTED_TAILS.items():
+        swing, length, start, scatter = wave
+        builder, alpha, shade = synth.painted_tail(wave)
+        pos, uv, idx, nrm = builder.arrays()
+        tag = "painted_" + name.replace(" ", "_")
+        mesh, out = os.path.join(work, f"{tag}.ctsm"), os.path.join(work, f"{tag}.ctsr")
+        ctsio.write_mesh(mesh, pos, uv, idx, normals=nrm, alpha=alpha, shade=shade)
+        log = subprocess.run([exe, mesh, out], capture_output=True, text=True)
+        if log.returncode != 0:
+            print(f"tail / {name}: converter failed: {log.stderr.strip()}")
+            good = False
+            continue
+        result = ctsio.read_result(out)
+        curl, strength = result["paintedCurl"], result["curl"]["strength"][result["strands"]["length"] > 16.0].mean(axis=0)
+        print(f"tail / {name}: swings {curl['amplitude']:.2f} over {curl['length']:.2f}, {'coils' if curl['coiled'] else 'waves'}, strength "
+              + " ".join(f"{s:.2f}" for s in strength))
+        problems = []
+        if abs(curl["amplitude"] / swing - 1.0) > 0.35 or abs(curl["length"] / length - 1.0) > 0.12:
+            problems.append(f"painted swinging {swing} over {length}")
+        if curl["coiled"] != (scatter > 0.0):
+            problems.append("coils taken for a crimp or a crimp for coils")
+        if (start > 0.0 and strength[0] > 0.3) or strength[3] < 0.7:
+            problems.append("not where it is painted")
+        if problems:
+            good = False
+            print("    FAIL: " + "; ".join(problems))
+    return good
 
 
 def main():
@@ -263,12 +327,16 @@ def main():
             if which != "new":
                 continue
             problems = check(m, name, label)
+            if result["paintedCurl"]["amplitude"] > 0.0:
+                problems.append("straight hair curled")
             if problems:
                 failed = True
                 print("    FAIL: " + "; ".join(problems))
         if args.render and runs and label == "default":
             os.makedirs(args.render, exist_ok=True)
             render(os.path.join(args.render, f"{name}.png"), name, runs, builder)
+    failed = not check_set(exe, work) or failed
+    failed = not check_painted(exe, work) or failed
     print("FAILED" if failed else "OK")
     return 1 if failed else 0
 

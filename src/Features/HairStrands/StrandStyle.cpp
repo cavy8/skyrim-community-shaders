@@ -281,6 +281,27 @@ namespace Strands
 		return style;
 	}
 
+	void ApplyPaintedCurl(StrandStyle& io_style, float a_amplitude, float a_length, bool a_coiled)
+	{
+		const auto like = MakePresetStyle(a_coiled ? HairPreset::Curly : HairPreset::Wavy);
+		const float length = std::clamp(a_length, StyleLimits::kMinPeriod, StyleLimits::kMaxPeriod);
+		if (a_coiled) {
+			io_style.curlRadius = std::min(a_amplitude, StyleLimits::kMaxCurlRadius);
+			io_style.curlLength = length;
+			io_style.curlStart = 0.05f;
+		} else {
+			io_style.waveAmplitude = std::min(a_amplitude, StyleLimits::kMaxWaveAmplitude);
+			io_style.waveLength = length;
+		}
+		io_style.vspCoeff = like.vspCoeff;
+		io_style.localConstraintStiffness = like.localConstraintStiffness;
+		io_style.localConstraintsIterations = like.localConstraintsIterations;
+		io_style.globalConstraintStiffness = like.globalConstraintStiffness;
+		io_style.globalConstraintsRange = like.globalConstraintsRange;
+		io_style.damping = like.damping;
+		io_style.gravityMagnitude = like.gravityMagnitude;
+	}
+
 	HairPreset GuessPreset(std::string_view a_headPart, std::string_view a_model, std::string_view a_shape)
 	{
 		const std::string names = ToLower(a_headPart) + '|' + ToLower(a_model) + '|' + ToLower(a_shape);

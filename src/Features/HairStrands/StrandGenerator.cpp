@@ -167,8 +167,12 @@ namespace Strands
 		for (const auto& point : result.points)
 			o_asset.points.push_back(Pack(point));
 		o_asset.strands.reserve(result.strands.size());
-		for (const auto& strand : result.strands)
-			o_asset.strands.push_back({ strand.length, strand.random, strand.guide, strand.clumpRandom, 1.0f });
+		for (const auto& strand : result.strands) {
+			uint32_t curl = 0;
+			for (size_t i = 0; i < strand.curl.size(); ++i)
+				curl |= static_cast<uint32_t>(std::lround(std::clamp(strand.curl[i], 0.0f, 1.0f) * 255.0f)) << (8 * i);
+			o_asset.strands.push_back({ strand.length, strand.random, strand.guide, strand.clumpRandom, 1.0f, curl, strand.curlShift });
+		}
 		o_asset.guideCount = result.guideCount;
 		o_asset.headBone = result.headBone;
 		o_asset.headCentre = ToFloat3(result.headCentre);
@@ -179,6 +183,7 @@ namespace Strands
 		o_asset.convertedTriangles = result.stats.convertedTriangles;
 		o_asset.totalTriangles = result.stats.totalTriangles;
 		o_asset.conversion = result.stats;
+		o_asset.paintedCurl = result.paintedCurl;
 		o_asset.cardVertices.reserve(result.cardVertices.size());
 		for (const auto& vertex : result.cardVertices)
 			o_asset.cardVertices.push_back(Pack(vertex));

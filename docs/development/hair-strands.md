@@ -296,6 +296,11 @@ spacing-dependent bend strength and motion history for procedural ribbons.
 Update the plugin and Hair Strands shaders together. The draw constants have changed
 and the new grid kernel needs to be present. Existing hairstyles and settings still load.
 
+`0-19-0` decides how each part of a hairstyle is worn (loose, held flat, woven) before converting
+it, fills cards the scalp field leaves bare, lays strands along the locks painted on the cards to
+their pointed tips, and grows waves and curls where the texture shows them. `StrandInfo` and the draw constants changed, so update the plugin and shaders together.
+See [Hair cards to strands](hair-cards-to-strands.md#hair-that-is-not-loose). Not tested in game.
+
 Earlier builds are build-verified, and the generator fixes are checked on real meshes (see
 [Verifying changes](#verifying-changes)). Work through
 [Unverified assumptions](#unverified-assumptions) first.
@@ -1074,8 +1079,11 @@ with no `match` applies to all hair.
 -   The global **Convert** setting chooses between *All hair (automatic)* and *Authored
     styles only*. With the second, hair with no entry keeps its cards. `"enabled": false`
     excludes a hair in either mode.
--   With no authored entry or sidecar, automatic conversion follows the mesh and texture
-    without imposing procedural curls, waves or twists inferred from a name.
+-   With no authored entry or sidecar, automatic conversion follows the mesh and texture. Waves
+    and curls painted on the cards are measured there and drawn at the size and strength painted
+    (see [Waves and curls painted on the cards](hair-cards-to-strands.md#waves-and-curls-painted-on-the-cards-measurecurl)),
+    with the Wavy or Curly preset's motion; none are inferred from a name. An authored entry, or
+    an edit in game, sets its own.
     Within an authored entry, `preset: auto` guesses from the head part, model and shape names.
     `afro`/`coil`/`kink`/`4c` → coily, `locs`/`dread`/`braid`/`twist`/`cornrow` → locs,
     `curl`/`ringlet` → curly, `wave`/`wavy` → wavy, anything else → straight.
@@ -1153,7 +1161,7 @@ over the file beside the NIF.
 | --- | --- |
 | Straight | defaults: light clumping, little frizz; TressFX settings as in [Settings](#settings) (VSP 0.4, local 0.5 x 3, global 0.408 over 0.4, length x 16, damping 0.107, gravity 250) |
 | Wavy | per-lock sine waves (period 4); keeps its shape a little more firmly (local 0.512, damping 0.118) |
-| Curly | helical curls (radius 0.35, period 1.6), strong clumping, so locks spiral together as ringlets; springy (VSP 0.5, local 0.523 x 4, global 0.45 over 0.5, damping 0.126, gravity 250) |
+| Curly | helical curls (radius 0.35, period 1.6; each clump winds its own way round, up to a fifth tighter or wider), strong clumping, so locks spiral together as ringlets; springy (VSP 0.5, local 0.523 x 4, global 0.45 over 0.5, damping 0.126, gravity 250) |
 | Coily | tight coils from the root (radius 0.18, period 0.45), little clumping (a cloud rather than ringlets), high volume and frizz, denser and thicker strands so the scalp does not show; holds its shape (VSP 0.7, local 0.523 x 4, global 0.6 over 0.8, damping 0.236, gravity 166.667, wind 0.4) |
 | Locs | clump pull 0.95 with twist: strands collapse into twisted ropes (locs, braids, twists); heavy (VSP 0.3, local 0.468, global over 0.3, length x 16, gravity 291.667, wind 0.6) |
 
