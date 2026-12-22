@@ -2,14 +2,14 @@
 // built every frame from its collision mesh (BodySdf.cpp) for the strand simulation. TressFX 4.1
 // builds one the same way from its collision mesh (TressFXSDFCollision.hlsl): skin the mesh, then
 // per triangle the distance to every grid cell near it, the nearest kept with an atomic minimum,
-// then per cell the signed distance to that nearest triangle. HairStrandsSkin::BodySurface
-// (Skinning.hlsli) reads the result.
+// then per cell the signed distance to that nearest triangle. HairStrandsSkin::BodyDistance and
+// BodyNormal (Skinning.hlsli) read the result.
 //
 // Where this differs from TressFX:
 //  - TressFX's grid covers the collision mesh's whole box. Here it covers only what the hair can
 //    reach, in the actor's own axes, and positions are grid cells from the skinning on.
 //  - A cell keeps its nearest triangle as (quantised distance << 20 | triangle) in one atomic
-//    minimum; Finalize works out the distance, sign, normal and motion from that triangle alone.
+//    minimum; Finalize works out the distance, sign and motion from that triangle alone.
 //  - The sign comes from the triangle's vertex normals, interpolated at the closest point, not its
 //    face normal: the collision mesh is decimated, and its small triangles turn every way. A cell
 //    nearly level with the surface there (beside an open edge: a collar, a cape's hem) counts as
@@ -83,7 +83,7 @@ StructuredBuffer<SkinnedCollisionVertex> SkinnedIn : register(t3);
 RWStructuredBuffer<SkinnedCollisionVertex> SkinnedOut : register(u0);
 RWTexture3D<uint> Cells : register(u1);
 RWTexture3D<float4> MotionOut : register(u2);   // (the surface's move over the frame x W, W)
-RWTexture3D<float4> SurfaceOut : register(u3);  // (signed distance x W, outward normal x W)
+RWTexture3D<float2> SurfaceOut : register(u3);  // (signed distance x W, W)
 
 #define BODY_SDF_EMPTY 0xFFFFFFFF
 #define BODY_SDF_TRIANGLE_BITS 20
@@ -290,14 +290,14 @@ namespace HairStrandsBody
 	}
 };
 
-// Per cell: the signed distance to its nearest triangle, the outward normal, and the surface's move
-// over the frame at the closest point; nothing (weight 0) where no triangle reached.
+// Per cell: the signed distance to its nearest triangle, and the surface's move over the frame at the
+// closest point; nothing (weight 0) where no triangle reached.
 [numthreads(4, 4, 4)] void Finalize(uint3 dispatchID : SV_DispatchThreadID) {
 	if (any(dispatchID >= GridSize))
 		return;
 	const uint key = Cells[dispatchID];
 	float4 motion = 0;
-	float4 surface = 0;
+	float2 surface = 0;
 	if (key != BODY_SDF_EMPTY) {
 		const uint4 corners = Triangles[min(key & BODY_SDF_TRIANGLE_MASK, TriangleCount - 1)];
 		const SkinnedCollisionVertex a = SkinnedIn[corners.x];
@@ -312,8 +312,6 @@ namespace HairStrandsBody
 		const float3 vertexNormal = HairStrandsBody::SafeNormalize(weights.x * a.Normal + weights.y * b.Normal + weights.z * c.Normal, faceNormal);
 		const bool solid = HairStrandsBody::InsideBand(corners.w) > 0.0;
 		const bool inside = solid && distance > 1e-4 && dot(offset, vertexNormal) < InsideCos * distance;
-		// The gradient of the signed distance: away from the surface outside, towards it inside.
-		const float3 gradient = distance > 1e-3 ? offset * ((inside ? -1.0 : 1.0) / distance) : vertexNormal;
 
 		const float3x3 toWorld = HairStrandsBody::GridToWorldAxes();
 		const float3 previous = weights.x * a.PreviousPosition + weights.y * b.PreviousPosition + weights.z * c.PreviousPosition;
@@ -322,7 +320,7 @@ namespace HairStrandsBody
 		if (!(moveLength <= MaxMotion))
 			move = 0;
 		motion = float4(move, 1.0);
-		surface = float4((inside ? -distance : distance) * CellSize, HairStrandsBody::SafeNormalize(mul(toWorld, gradient), float3(0.0, 0.0, 1.0)));
+		surface = float2((inside ? -distance : distance) * CellSize, 1.0);
 	}
 	MotionOut[dispatchID] = motion;
 	SurfaceOut[dispatchID] = surface;

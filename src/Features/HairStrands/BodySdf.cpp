@@ -970,8 +970,20 @@ namespace Strands
 		uint32_t vertexCount = 0;
 		uint32_t triangleCount = 0;
 		bool twoSided = false;
+		uint64_t probe = 0;  // Probe's hash; 0: unknown
 
 		SourceKey Key() const { return { geometry, skin, vertexCount, triangleCount }; }
+
+		// The same skinned mesh on the same bones: a clone drawn over it, as RaceMenu's overlays are.
+		bool SameSurface(const LiveSource& a_other) const
+		{
+			if (!skin || !a_other.skin || vertexCount != a_other.vertexCount || triangleCount != a_other.triangleCount)
+				return false;
+			if (skin->skinPartition != a_other.skin->skinPartition && (probe == 0 || probe != a_other.probe))
+				return false;
+			const uint32_t bones = skin->skinData->GetBoneCount();
+			return bones == a_other.skin->skinData->GetBoneCount() && std::equal(skin->bones, skin->bones + bones, a_other.skin->bones);
+		}
 	};
 
 	struct BodyCollision::ActorBody
@@ -1111,7 +1123,6 @@ namespace Strands
 		// What it wears this frame: every lit geometry under its 3D (shown), but its head parts (the
 		// hair among them) and hair worn as equipment; its head mesh for the neck.
 		std::vector<LiveSource> live;
-		Fnv fnv;
 		const auto add = [&](RE::BSGeometry* a_geometry, bool a_underHead) {
 			const auto* property = LitProperty(a_geometry);
 			if (!property || IsHairTint(property))
@@ -1140,13 +1151,16 @@ namespace Strands
 				return;
 			if (std::ranges::any_of(live, [&](const LiveSource& a_other) { return a_other.geometry == a_geometry; }))
 				return;
-			fnv.Mix(reinterpret_cast<uintptr_t>(a_geometry));
-			fnv.Mix(reinterpret_cast<uintptr_t>(source.skin));
-			fnv.Mix(source.vertexCount | (static_cast<uint64_t>(source.triangleCount) << 32) | (static_cast<uint64_t>(source.twoSided) << 63));
 			// Not the head mesh's: its vertices move with every expression.
 			if (a_geometry != a_face)
-				fnv.Mix(Probe(a_geometry, source.skin, source.vertexCount));
-			live.push_back(source);
+				source.probe = Probe(a_geometry, source.skin, source.vertexCount);
+			// One of each surface: copies would share out the mesh's triangles and coarsen its cells for
+			// nothing. The last met, the first attached (children are visited from the last), is the
+			// mesh itself rather than what is drawn over it.
+			if (const auto same = std::ranges::find_if(live, [&](const LiveSource& a_other) { return a_other.SameSurface(source); }); same != live.end())
+				*same = source;
+			else
+				live.push_back(source);
 		};
 		const RE::NiAVObject* faceNode = a_actor->GetFaceNodeSkinned();
 		struct Item
@@ -1174,6 +1188,13 @@ namespace Strands
 		}
 		if (a_face && !a_face->GetAppCulled())
 			add(a_face, false);
+		Fnv fnv;
+		for (const auto& source : live) {
+			fnv.Mix(reinterpret_cast<uintptr_t>(source.geometry));
+			fnv.Mix(reinterpret_cast<uintptr_t>(source.skin));
+			fnv.Mix(source.vertexCount | (static_cast<uint64_t>(source.triangleCount) << 32) | (static_cast<uint64_t>(source.twoSided) << 63));
+			fnv.Mix(source.probe);
+		}
 		const uint64_t signature = fnv.hash;
 
 		// A rebuild once what is worn has held still (the first at once), one at a time.
@@ -1415,7 +1436,7 @@ namespace Strands
 				fieldFrame = UINT32_MAX;
 				cells = MakeVolume(size, DXGI_FORMAT_R32_UINT, false, "HairStrands::BodyCells");
 				motion = MakeVolume(size, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "HairStrands::BodyMotion");
-				surface = MakeVolume(size, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "HairStrands::BodySurface");
+				surface = MakeVolume(size, DXGI_FORMAT_R16G16_FLOAT, true, "HairStrands::BodySurface");
 				for (int a = 0; a < 3; ++a)
 					fieldCapacity[a] = size[a];
 			}

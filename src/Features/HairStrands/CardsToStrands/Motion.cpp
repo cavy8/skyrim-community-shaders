@@ -16,6 +16,10 @@ namespace CardsToStrands
 		constexpr float kHoldDamping = 1.4f;         // of the pull: twice the damping ratio
 		constexpr float kStretchCompliance = 1e-4f;  // of the tensions' system, relative: keeps a taut strand held at both ends solvable
 		constexpr float kMaxSet = 0.35f;             // 1/unit: the most a strand's own set bends it against gravity
+		constexpr float kMaxCrease = 0.5f;           // how stiff a sharp styled bend can be: what a substep can follow, relative to the points' inertia
+		constexpr float kMinBend = 1.0f / 32.0f;     // and of a gentler one than this (squared, a point): more would drown in rounding
+		constexpr float kFacing = 0.5f;              // a segment nearer than this to the opposite of its styled direction (1 + their cosine) loses its bend
+		constexpr float kContactSlack = 0.05f;       // how much longer contacts may draw a segment
 		constexpr uint32_t kStretchIterations = 2;   // Newton iterations a substep
 		constexpr float kMaxAcceleration = 2000.0f;  // units/s^2: the most of the head's that hair feels, approached smoothly
 		constexpr float kMaxTurn = 12.0f;            // radians/s: the fastest turn of the head it can lag behind
@@ -90,22 +94,37 @@ namespace CardsToStrands
 		/**
 		 * @brief Carries a strand's frame on from one segment to the next: the least turn that takes
 		 * where the frame points the segment at rest (unit) to where it points now (unit).
-		 *
-		 * Relaxed, the frame also gives back half of the twist it has gathered against the direct
-		 * turn, so a tight curl unwinds after a large swing.
 		 */
-		Quat Transport(const Quat& a_frame, const Vec3& a_rest, const Vec3& a_now, bool a_relaxTwist = true)
+		Quat Transport(const Quat& a_frame, const Vec3& a_rest, const Vec3& a_now)
 		{
-			const Quat carried = Quat::Arc(a_frame.Rotate(a_rest), a_now) * a_frame;
-			if (!a_relaxTwist)
-				return carried;
-			const Quat direct = Quat::Arc(a_rest, a_now);
-			const float sign = direct.x * carried.x + direct.y * carried.y + direct.z * carried.z + direct.w * carried.w < 0.0f ? -1.0f : 1.0f;
-			const Vec3 v(carried.x + sign * direct.x, carried.y + sign * direct.y, carried.z + sign * direct.z);
-			const float w = carried.w + sign * direct.w;
-			const float scale = 1.0f / std::sqrt(v.LengthSquared() + w * w);
-			return { v.x * scale, v.y * scale, v.z * scale, w * scale };
+			return Quat::Arc(a_frame.Rotate(a_rest), a_now) * a_frame;
 		}
+
+		/** A 3x3 matrix of rows. */
+		struct Matrix3
+		{
+			std::array<Vec3, 3> rows;
+
+			static Matrix3 Scale(float a_s) { return { { Vec3(a_s, 0.0f, 0.0f), Vec3(0.0f, a_s, 0.0f), Vec3(0.0f, 0.0f, a_s) } }; }
+			/** @brief a_a times a_b's transpose. */
+			static Matrix3 Outer(const Vec3& a_a, const Vec3& a_b) { return { { a_b * a_a.x, a_b * a_a.y, a_b * a_a.z } }; }
+			Matrix3 operator+(const Matrix3& a_o) const { return { { rows[0] + a_o.rows[0], rows[1] + a_o.rows[1], rows[2] + a_o.rows[2] } }; }
+			Matrix3 operator-(const Matrix3& a_o) const { return { { rows[0] - a_o.rows[0], rows[1] - a_o.rows[1], rows[2] - a_o.rows[2] } }; }
+			Matrix3 operator*(float a_s) const { return { { rows[0] * a_s, rows[1] * a_s, rows[2] * a_s } }; }
+			Vec3 operator*(const Vec3& a_v) const { return { rows[0].Dot(a_v), rows[1].Dot(a_v), rows[2].Dot(a_v) }; }
+			Matrix3 operator*(const Matrix3& a_o) const
+			{
+				const auto row = [&](const Vec3& a_r) { return a_o.rows[0] * a_r.x + a_o.rows[1] * a_r.y + a_o.rows[2] * a_r.z; };
+				return { { row(rows[0]), row(rows[1]), row(rows[2]) } };
+			}
+			Matrix3 Transposed() const { return { { Vec3(rows[0].x, rows[1].x, rows[2].x), Vec3(rows[0].y, rows[1].y, rows[2].y), Vec3(rows[0].z, rows[1].z, rows[2].z) } }; }
+			/** @brief Of a symmetric positive definite matrix. */
+			Matrix3 Inverse() const
+			{
+				const Vec3 a = rows[1].Cross(rows[2]), b = rows[2].Cross(rows[0]), c = rows[0].Cross(rows[1]);
+				return Matrix3{ { a, b, c } } * (1.0f / rows[0].Dot(a));
+			}
+		};
 
 		/** @brief The turn from one pose of a bone to the next, as a rotation vector no longer than half a turn. */
 		Vec3 TurnBetween(const Affine& a_from, const Affine& a_to)
@@ -337,31 +356,43 @@ namespace CardsToStrands
 			Points<Vec3> set;          // and the moment at each bend that the strand's own set holds it up with
 			Points<float> tension;     // of segment i as styled: a force
 			Points<Vec3> pull;         // the neighbours', an acceleration
-			Points<float> d, l1, l2;   // the pentadiagonal system's factors
 
 			bool Pinned(uint32_t a_i) const { return hold[a_i] >= kPinnedHold; }
 
 			/** @brief The parts that stay the same over the step. The first point is always pinned. */
 			void Prepare(const RodForces& a_forces, float a_h)
 			{
-				const float inverseH2 = 1.0f / (a_h * a_h);
 				for (uint32_t i = 0; i + 1 < n; ++i) {
 					const Vec3 edge = to[i + 1] - to[i];
 					length[i] = std::max(edge.Length(), 1e-3f);
 					tangent[i] = SafeNormalize(edge, i > 0 ? tangent[i - 1] : Vec3(0.0f, 0.0f, -1.0f));
 				}
-				for (uint32_t i = 0; i < n; ++i) {
+				float whole = 0.0f;
+				for (uint32_t i = 0; i + 1 < n; ++i)
+					whole += length[i];
+				for (uint32_t i = 0; i < n; ++i)
 					mass[i] = 0.5f * ((i > 0 ? length[i - 1] : 0.0f) + (i + 1 < n ? length[i] : 0.0f));
+
+				// A bend between short segments, and a crease above all, is stiffer than a substep can
+				// follow as the strand turns: it would shake, or drown in rounding. It is as stiff as one
+				// can. What that leaves out matters to a short hair, which stands on the head as a
+				// cantilever: it goes into the pull to its place, as firm as the cantilever is at its tip.
+				const float bending = StrandMotion::kGravity * a_forces.stiffness * a_forces.stiffness * a_forces.stiffness;
+				Points<float> left{};  // the stiffness left out
+				bend[0] = bend[n - 1] = 0.0f;
+				for (uint32_t i = 1; i + 1 < n; ++i) {
+					const float shortest = std::min(length[i - 1], length[i]) / a_h;
+					const float most = kMaxCrease * mass[i] * shortest * shortest / std::max((tangent[i] - tangent[i - 1]).LengthSquared(), kMinBend);
+					bend[i] = std::min(bending / mass[i], most);
+					left[i] = std::max(bending - bend[i] * mass[i], 0.0f);
+				}
+				left[n - 1] = left[n - 2];
+				for (uint32_t i = 0; i < n; ++i) {
 					const float held = std::min(hold[i], kPinnedHold);
-					goal[i] = kHoldRate * kHoldRate * a_forces.hold * held / (1.0f - held);
+					goal[i] = kHoldRate * kHoldRate * a_forces.hold * held / (1.0f - held) + 8.0f * left[i] / (whole * whole * whole * whole);
 					drag[i] = a_forces.damping + kHoldDamping * std::sqrt(goal[i]);
 					inverse[i] = Pinned(i) ? 0.0f : 1.0f / (mass[i] * (1.0f + a_h * drag[i] + a_h * a_h * goal[i]));
 				}
-
-				const float bending = StrandMotion::kGravity * a_forces.stiffness * a_forces.stiffness * a_forces.stiffness;
-				bend[0] = 0.0f;
-				for (uint32_t i = 1; i < n; ++i)
-					bend[i] = i + 1 < n ? bending / (0.5f * (length[i - 1] + length[i])) : 0.0f;
 
 				// What holds the styled shape up. Its weight hangs from the fixed point before it, or
 				// between two fixed points from the lowest point up to either, and each point takes, in
@@ -375,14 +406,16 @@ namespace CardsToStrands
 				set.fill({});
 				const auto hang = [&](uint32_t a_i, uint32_t a_segment, const Vec3& a_away, float a_most) {
 					Vec3 load = below + up * (-a_forces.gravity * mass[a_i]);
-					if (a_most > 0.0f)
+					if (a_most > 0.0f) {
 						load -= set[a_i] * BendRow(a_i, a_i) + (a_i + 1 < n ? set[a_i + 1] * BendRow(a_i + 1, a_i) : Vec3{});
+						load += SetReaction(a_i) - SetReaction(a_i + 1);
+					}
 					tension[a_segment] = std::max(a_away.Dot(load), 0.0f);
 					below = a_away * tension[a_segment];
 					load -= below;
 					if (a_most > 0.0f) {
 						const float row = BendRow(a_i - 1, a_i);
-						set[a_i - 1] = row > 0.0f ? LimitLength((load - a_away * load.Dot(a_away)) / row, a_most) : Vec3{};
+						set[a_i - 1] = row > 0.0f ? LimitLength((load - a_away * load.Dot(a_away)) / row, a_most * bend[a_i - 1] * mass[a_i - 1]) : Vec3{};
 						load -= set[a_i - 1] * row;
 					}
 					support[a_i] = load / -mass[a_i];
@@ -405,29 +438,7 @@ namespace CardsToStrands
 						below = {};
 					}
 					if (last == n || i <= lowest)
-						hang(i, i - 1, tangent[i - 1], last == n ? bending * kMaxSet : 0.0f);
-				}
-
-				// Factor the implicit system: inertia, damping, the pull and bending. L is unit lower
-				// triangular with two bands; pinned points are rows of the identity.
-				for (uint32_t i = 0; i < n; ++i) {
-					float a = 1.0f, b = 0.0f, c = 0.0f;
-					if (!Pinned(i)) {
-						a = mass[i] * (inverseH2 + drag[i] / a_h + goal[i]);
-						for (uint32_t j = i > 0 ? i - 1 : 0; j <= i + 1 && j < n; ++j) {
-							const float s = BendRow(j, i);
-							a += bend[j] * s * s;
-						}
-						if (i + 1 < n && !Pinned(i + 1))
-							b = bend[i] * BendRow(i, i) * BendRow(i, i + 1) + bend[i + 1] * BendRow(i + 1, i) * BendRow(i + 1, i + 1);
-						if (i + 2 < n && !Pinned(i + 2))
-							c = bend[i + 1] * BendRow(i + 1, i) * BendRow(i + 1, i + 2);
-					}
-					const float d1 = i >= 1 ? d[i - 1] : 0.0f, d2 = i >= 2 ? d[i - 2] : 0.0f;
-					const float m1 = i >= 1 ? l1[i - 1] : 0.0f, m2 = i >= 2 ? l2[i - 2] : 0.0f;
-					d[i] = a - d1 * m1 * m1 - d2 * m2 * m2;
-					l1[i] = (b - (i >= 1 ? d1 * m1 * l2[i - 1] : 0.0f)) / d[i];
-					l2[i] = c / d[i];
+						hang(i, i - 1, tangent[i - 1], last == n ? kMaxSet : 0.0f);
 				}
 			}
 
@@ -438,6 +449,140 @@ namespace CardsToStrands
 					return 0.0f;
 				const float before = 1.0f / length[a_j - 1], after = 1.0f / length[a_j];
 				return a_i + 1 == a_j ? before : (a_i == a_j ? -(before + after) : after);
+			}
+
+			/**
+			 * @brief What the set at point a_j, turning with the segment before it, presses that
+			 * segment's end with in the styled shape (and its start with the opposite).
+			 */
+			Vec3 SetReaction(uint32_t a_j) const
+			{
+				if (a_j == 0 || a_j + 1 >= n)
+					return {};
+				return (tangent[a_j] - tangent[a_j - 1]).Cross(set[a_j]).Cross(tangent[a_j - 1]) / length[a_j - 1];
+			}
+
+			/**
+			 * @brief Bending, damping and the pull of the styled place, implicitly and all points at
+			 * once: moves x, where inertia and the other forces took the points, by what they do over
+			 * a substep of a_h from a_old. io_force is what damping and the pull do there. Every slope is
+			 * taken at a_old, which leaves a strand at rest exactly there.
+			 *
+			 * The bend wanted at a point is the styled one, turned as the segment before it is turned
+			 * from its styled direction (the least turn that does it). Its energy is |error|^2 / 2k
+			 * summed over the points, error being how far the moment there is off the one wanted, and
+			 * the force is exactly its slope: turning the segment turns the wanted bend, so a bend out
+			 * of line with the wanted one presses back on the segment. Left out, that press would be
+			 * work from nowhere, and a strand knocked out of its shape could whirl for ever. So could
+			 * one with a segment right opposite its styled direction, where the least turn may be about
+			 * any axis and jumps from one to another: the bend wanted fades to none on the way there.
+			 *
+			 * Each bend ties three points, so the system (inertia, damping, the pull, and the bends'
+			 * J^T J / k) is symmetric with 3x3 blocks two either side of the diagonal. It is built and
+			 * eliminated in one pass from the root and solved in one back.
+			 */
+			void SolveBends(const Points<Vec3>& a_old, Points<Vec3>& io_force, float a_h)
+			{
+				// Of the rows not yet eliminated, from row i: their diagonal, and what ties i + 1 to i + 2.
+				const auto own = [&](uint32_t a_i) { return Matrix3::Scale(a_i >= n || Pinned(a_i) ? 1.0f : mass[a_i] * (1.0f / (a_h * a_h) + drag[a_i] / a_h + goal[a_i])); };
+				Matrix3 diagonal[3] = { own(0), own(1), own(2) }, next[2]{};
+				// Row i's ties to the next two, times its inverse diagonal; and the last two rows' own ties.
+				Points<Matrix3> one, two;
+				Matrix3 lastOne{}, lastTwo{}, beforeTwo{};
+				for (uint32_t i = 0; i < n; ++i) {
+					Matrix3 skip{};  // what ties i to i + 2
+					if (i + 2 < n && !(Pinned(i) && Pinned(i + 1) && Pinned(i + 2))) {
+						const uint32_t j = i + 1;
+						const float k = bend[j], before = 1.0f / length[i], after = 1.0f / length[j];
+						const Vec3 first = x[j] - x[i], second = x[j + 1] - x[j], begun = a_old[j] - a_old[i];
+						const float now = std::max(begun.Length(), 0.5f * length[i]);
+						const Vec3 t = SafeNormalize(begun, tangent[i]);
+						const float facing = 1.0f + tangent[i].Dot(t), part = std::min(facing / kFacing, 1.0f);
+						const float share = part * part * (3.0f - 2.0f * part), shareSlope = 6.0f * part * (1.0f - part) / kFacing;
+						const Vec3 turned = Quat::Arc(tangent[i], t).Rotate((tangent[j] - tangent[i]) * k - set[j]);
+						const Vec3 wanted = turned * share;
+						// How the wanted bend turns with the end of the segment before it.
+						const float along = t.Dot(wanted);
+						const Vec3 twist = tangent[i].Cross(t) / std::max(facing, 1e-4f);
+						const Matrix3 turn = (Matrix3::Scale(along) - Matrix3::Outer(t, wanted) - Matrix3::Outer(t.Cross(wanted), twist) + Matrix3::Outer(turned, (tangent[i] - t * (facing - 1.0f)) * shareSlope)) * (1.0f / now);
+						const Vec3 error = (second * after - first * before) * k - wanted - turn * (first - begun);
+						const std::array<Matrix3, 3> slope{ Matrix3::Scale(k * before) + turn, Matrix3::Scale(-k * (before + after)) - turn, Matrix3::Scale(k * after) };
+						for (uint32_t a = 0; a < 3; ++a) {
+							if (Pinned(i + a))
+								continue;
+							const Matrix3 row = slope[a].Transposed() * (1.0f / k);
+							io_force[i + a] -= row * error;
+							diagonal[a] = diagonal[a] + row * slope[a];
+							if (a < 2 && !Pinned(i + a + 1))
+								next[a] = next[a] + row * slope[a + 1];
+							if (a == 0 && !Pinned(i + 2))
+								skip = row * slope[2];
+						}
+					}
+					if (i >= 1) {
+						const Matrix3 back = lastOne.Transposed();
+						diagonal[0] = diagonal[0] - back * one[i - 1];
+						next[0] = next[0] - back * two[i - 1];
+						io_force[i] -= back * io_force[i - 1];
+					}
+					if (i >= 2) {
+						const Matrix3 back = beforeTwo.Transposed();
+						diagonal[0] = diagonal[0] - back * two[i - 2];
+						io_force[i] -= back * io_force[i - 2];
+					}
+					const Matrix3 inverted = diagonal[0].Inverse();
+					one[i] = inverted * next[0];
+					two[i] = inverted * skip;
+					io_force[i] = inverted * io_force[i];
+					lastOne = next[0];
+					beforeTwo = lastTwo;
+					lastTwo = skip;
+					diagonal[0] = diagonal[1];
+					diagonal[1] = diagonal[2];
+					diagonal[2] = own(i + 3);
+					next[0] = next[1];
+					next[1] = {};
+				}
+				for (uint32_t i = n; i-- > 0;) {
+					if (i + 1 < n)
+						io_force[i] -= one[i] * io_force[i + 1];
+					if (i + 2 < n)
+						io_force[i] -= two[i] * io_force[i + 2];
+					if (!Pinned(i))
+						x[i] += io_force[i];
+				}
+			}
+
+			/**
+			 * @brief Every segment to its length, or with a_slack only those longer by more than that
+			 * share of it back to so much: the tensions of the whole rod at once.
+			 */
+			void Tighten(float a_slack)
+			{
+				Points<float> lambda, upper;
+				Points<Vec3> direction;
+				for (uint32_t iteration = 0; iteration < kStretchIterations; ++iteration) {
+					for (uint32_t i = 0; i + 1 < n; ++i) {
+						const Vec3 edge = x[i + 1] - x[i];
+						const float now = edge.Length();
+						direction[i] = now > 1e-6f ? edge / now : tangent[i];
+						float diagonal = (inverse[i] + inverse[i + 1]) * (1.0f + kStretchCompliance) + 1e-9f;
+						float right = a_slack > 0.0f ? std::max(now - length[i] * (1.0f + a_slack), 0.0f) : now - length[i];
+						if (i > 0) {
+							const float lower = -inverse[i] * direction[i - 1].Dot(direction[i]);
+							diagonal -= lower * upper[i - 1];
+							right -= lower * lambda[i - 1];
+						}
+						upper[i] = i + 2 < n ? -inverse[i + 1] * direction[i].Dot(SafeNormalize(x[i + 2] - x[i + 1], tangent[i + 1])) / diagonal : 0.0f;
+						lambda[i] = right / diagonal;
+					}
+					for (uint32_t i = n - 1; i-- > 0;) {
+						if (i + 2 < n)
+							lambda[i] -= upper[i] * lambda[i + 1];
+					}
+					for (uint32_t i = 0; i < n; ++i)
+						x[i] += ((i + 1 < n ? direction[i] * lambda[i] : Vec3{}) - (i > 0 ? direction[i - 1] * lambda[i - 1] : Vec3{})) * inverse[i];
+				}
 			}
 
 			/**
@@ -475,20 +620,14 @@ namespace CardsToStrands
 				}
 
 				Points<Vec3> old, rhs;
-				Points<float> lambda, upper;
-				Points<Vec3> direction;
 				for (uint32_t s = 0; s < a_substeps; ++s) {
 					const float end = static_cast<float>(s + 1) / static_cast<float>(a_substeps);
 					// Where inertia, gravity and the air take each point, and what is left to pull it back.
-					Quat frame;
 					Vec3 along = tangent[0];
 					for (uint32_t i = 0; i < n; ++i) {
 						const Vec3 target = Vec3::Lerp(from[i], to[i], end);
 						old[i] = x[i];
 						const Vec3 next = i + 1 < n ? SafeNormalize(x[i + 1] - x[i], tangent[i]) : along;
-						if (i > 0)
-							frame = Transport(frame, tangent[i - 1], along);
-						frames[i] = frame;
 						if (Pinned(i)) {
 							x[i] = target;
 							rhs[i] = {};
@@ -503,68 +642,36 @@ namespace CardsToStrands
 						}
 						along = next;
 					}
-					for (uint32_t j = 1; j + 1 < n; ++j) {
-						// The bend wanted: the styled one, turned as the strand is where it reaches the point.
-						const Vec3 now = (x[j + 1] - x[j]) / length[j] - (x[j] - x[j - 1]) / length[j - 1];
-						const Vec3 error = now * bend[j] - frames[j].Rotate((tangent[j] - tangent[j - 1]) * bend[j] - set[j]);
-						for (uint32_t i = j - 1; i <= j + 1; ++i) {
-							if (!Pinned(i))
-								rhs[i] -= error * BendRow(j, i);
-						}
-					}
-					for (uint32_t i = 0; i < n; ++i)
-						rhs[i] -= (i >= 1 ? rhs[i - 1] * l1[i - 1] : Vec3{}) + (i >= 2 ? rhs[i - 2] * l2[i - 2] : Vec3{});
-					for (uint32_t i = n; i-- > 0;) {
-						rhs[i] = rhs[i] / d[i] - (i + 1 < n ? rhs[i + 1] * l1[i] : Vec3{}) - (i + 2 < n ? rhs[i + 2] * l2[i] : Vec3{});
-						if (!Pinned(i))
-							x[i] += rhs[i];
-					}
+					SolveBends(old, rhs, h);
 
-					// Every segment to its length: the tensions of the whole rod at once.
-					for (uint32_t iteration = 0; iteration < kStretchIterations; ++iteration) {
-						for (uint32_t i = 0; i + 1 < n; ++i) {
-							const Vec3 edge = x[i + 1] - x[i];
-							const float now = edge.Length();
-							direction[i] = now > 1e-6f ? edge / now : tangent[i];
-							float diagonal = (inverse[i] + inverse[i + 1]) * (1.0f + kStretchCompliance) + 1e-9f;
-							float right = now - length[i];
-							if (i > 0) {
-								const float lower = -inverse[i] * direction[i - 1].Dot(direction[i]);
-								diagonal -= lower * upper[i - 1];
-								right -= lower * lambda[i - 1];
-							}
-							upper[i] = i + 2 < n ? -inverse[i + 1] * direction[i].Dot(SafeNormalize(x[i + 2] - x[i + 1], tangent[i + 1])) / diagonal : 0.0f;
-							lambda[i] = right / diagonal;
-						}
-						for (uint32_t i = n - 1; i-- > 0;) {
-							if (i + 2 < n)
-								lambda[i] -= upper[i] * lambda[i + 1];
-						}
-						for (uint32_t i = 0; i < n; ++i)
-							x[i] += ((i + 1 < n ? direction[i] * lambda[i] : Vec3{}) - (i > 0 ? direction[i - 1] * lambda[i - 1] : Vec3{})) * inverse[i];
-					}
+					Tighten(0.0f);
 
+					bool touching = false;
 					for (uint32_t i = 0; i < n; ++i) {
+						// A contact takes the point's motion into the surface from it, and friction, as much
+						// as that loads it, from its slide along. Being put back on the surface is no motion:
+						// it gives the strand no speed.
+						Vec3 moved = x[i] - old[i];
 						Contact contact;
-						if (!Pinned(i)) {
-							const Vec3 at = x[i] + origin;
-							Vec3 put = at;
+						Vec3 put = x[i] + origin;
+						if (!Pinned(i))
 							contact = a_collide(i, put, Vec3::Lerp(from[i], to[i], end) + origin, s);
-							if (contact.depth > 0.0f)
-								x[i] += put - at;
-						}
 						if (contact.depth > 0.0f) {
-							// Friction: the slide along the surface, less what the contact's load stops.
-							Vec3 slide = x[i] - old[i] - contact.surfaceMove;
-							slide -= contact.normal * slide.Dot(contact.normal);
-							x[i] -= slide * std::min(a_forces.friction * contact.depth / std::max(slide.Length(), 1e-7f), 1.0f);
+							touching = true;
+							const Vec3 relative = moved - contact.surfaceMove;
+							const float inward = std::max(-relative.Dot(contact.normal), 0.0f);
+							const Vec3 slide = relative - contact.normal * relative.Dot(contact.normal);
+							const Vec3 rubbed = slide * std::min(a_forces.friction * inward / std::max(slide.Length(), 1e-7f), 1.0f);
+							moved += contact.normal * inward - rubbed;
+							x[i] = put - origin - rubbed;
 						}
-						const float outward = std::max(v[i].Dot(contact.normal), contact.surfaceMove.Dot(contact.normal) / h);
-						v[i] = (x[i] - old[i]) / h;
-						// A contact stops a point; being put back on the surface gives it no speed of its own.
-						if (contact.depth > 0.0f)
-							v[i] -= contact.normal * std::max(v[i].Dot(contact.normal) - outward, 0.0f);
+						v[i] = moved / h;
 					}
+					// A strand hooked on something gives way to its length, before it is drawn out like
+					// elastic and let go. What resting on it stretches is the next substep's to put right:
+					// two corrections at odds here would keep the strand creeping.
+					if (touching)
+						Tighten(kContactSlack);
 				}
 			}
 
@@ -573,9 +680,6 @@ namespace CardsToStrands
 			{
 				return FromVector(a_forces.turn * (1.0f - a_forces.inertia));
 			}
-
-		private:
-			Points<Quat> frames;
 		};
 
 		/**
@@ -1057,7 +1161,7 @@ namespace CardsToStrands
 			if (j + 1 < n) {
 				const Vec3 styled = a_parent.ApplyLinear(a_chain.joints[j + 1] - a_chain.joints[j]), now = drawn[j + 1] - drawn[j];
 				if (styled.LengthSquared() > 1e-12f && now.LengthSquared() > 1e-12f)
-					turn = Transport(turn, styled.Normalized(), now.Normalized(), false);
+					turn = Transport(turn, styled.Normalized(), now.Normalized());
 			}
 			const Quat jointTurn = j < pinned ? Quat{} : turn;
 			auto& bone = o_bones[j];

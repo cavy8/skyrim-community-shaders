@@ -12,7 +12,10 @@
 //
 // The guides and the hair following them go through the same frames in both: a head that turns (in one
 // frame, too), nods, runs and stops, a camera that moves, uneven frame times, wind, shoulders and a head to collide
-// with, hair held at its end, and hair pulling its neighbours along. They must stay together.
+// with, hair held at its end, and hair pulling its neighbours along. They must stay together, but
+// for the odd strand balanced on an edge: one that a second simulator, started a ten-thousandth of a
+// unit off, parts from too. Then hair shaken over a lumpy body, in a distance field like the game's
+// (which only the shader has), must stay out of it and come to rest on it.
 // Exit code 1 on failure.
 
 #include "Motion.h"
@@ -127,6 +130,7 @@ namespace
 		kReset = 2,
 		kCollide = 4,
 		kHeadField = 8,
+		kBodyField = 16,
 		kGrid = 64
 	};
 
@@ -213,8 +217,42 @@ namespace
 			++count;
 			worst = std::max(worst, std::isfinite(a_value) ? a_value : 1e9f);
 		}
+		void Add(const Difference& a_other)
+		{
+			total += a_other.total;
+			count += a_other.count;
+			worst = std::max(worst, a_other.worst);
+		}
 		float Mean() const { return count ? static_cast<float>(total / static_cast<double>(count)) : 0.0f; }
 	};
+
+	// Hair off the back and sides of the head, waving down to the shoulders; one in eight ends held
+	// where it is, as hair tied into a bun does. Returns the strands' lengths.
+	std::vector<float> GrowHair(uint32_t a_strands, uint32_t a_points, std::mt19937& io_random, std::vector<Vec3>& o_rest, std::vector<float>& o_hold)
+	{
+		std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+		std::vector<float> lengths;
+		o_rest.clear();
+		o_hold.clear();
+		for (uint32_t s = 0; s < a_strands; ++s) {
+			const float side = (unit(io_random) * 2.0f - 1.0f) * 2.0f, length = 14.0f + 20.0f * unit(io_random), phase = 6.0f * unit(io_random), wave = unit(io_random);
+			const bool tied = s % 8 == 3;
+			float total = 0.0f;
+			for (uint32_t i = 0; i < a_points; ++i) {
+				const float d = length * static_cast<float>(i) / static_cast<float>(a_points - 1);
+				const float a = std::min(0.4f + d / 8.0f, 1.6f), down = std::max(d - 9.6f, 0.0f);
+				const Vec3 out(std::sin(side), -std::cos(side), 0.0f), across(std::cos(side), std::sin(side), 0.0f);
+				const Vec3 p = kSkull + out * (7.7f * std::sin(a) + 0.1f * down) + Vec3(0.0f, 0.0f, 7.7f * std::cos(a) - down) + across * (wave * std::sin(0.8f * d + phase) * std::min(d / 6.0f, 1.0f));
+				total += i ? (p - o_rest.back()).Length() : 0.0f;
+				o_rest.push_back(p);
+				const float held = 0.9f * std::exp(-d / 6.0f);
+				// As the shader reads it: eight bits.
+				o_hold.push_back(std::round((tied ? std::max(held, std::clamp((static_cast<float>(i) - a_points * 0.6f) / (a_points * 0.3f), 0.0f, 1.0f)) : held) * 255.0f) / 255.0f);
+			}
+			lengths.push_back(total);
+		}
+		return lengths;
+	}
 
 	bool CheckMotion(const char* a_name, ID3D11ComputeShader* a_scatter, ID3D11ComputeShader* a_simulate, ID3D11ComputeShader* a_skin, const StrandMotion& a_motion, bool a_collide, const Vec3& a_wind)
 	{
@@ -223,28 +261,12 @@ namespace
 		std::mt19937 random(7);
 		std::uniform_real_distribution<float> unit(0.0f, 1.0f);
 
-		// Hair off the back and sides of the head, waving down to the shoulders; one in eight ends
-		// held where it is, as hair tied into a bun does.
-		std::vector<Vec3> rest(static_cast<size_t>(strands) * n);
-		std::vector<float> hold(rest.size());
+		std::vector<Vec3> rest;
+		std::vector<float> hold;
+		const std::vector<float> lengths = GrowHair(strands, n, random, rest, hold);
 		std::vector<StrandInfo> info(strands);
-		for (uint32_t s = 0; s < strands; ++s) {
-			const float side = (unit(random) * 2.0f - 1.0f) * 2.0f, length = 14.0f + 20.0f * unit(random), phase = 6.0f * unit(random), wave = unit(random);
-			const bool tied = s % 8 == 3;
-			float total = 0.0f;
-			for (uint32_t i = 0; i < n; ++i) {
-				const float d = length * static_cast<float>(i) / static_cast<float>(n - 1);
-				const float a = std::min(0.4f + d / 8.0f, 1.6f), down = std::max(d - 9.6f, 0.0f);
-				const Vec3 out(std::sin(side), -std::cos(side), 0.0f), across(std::cos(side), std::sin(side), 0.0f);
-				const Vec3 p = kSkull + out * (7.7f * std::sin(a) + 0.1f * down) + Vec3(0.0f, 0.0f, 7.7f * std::cos(a) - down) + across * (wave * std::sin(0.8f * d + phase) * std::min(d / 6.0f, 1.0f));
-				rest[s * n + i] = p;
-				total += i ? (p - rest[s * n + i - 1]).Length() : 0.0f;
-				const float held = 0.9f * std::exp(-d / 6.0f);
-				// As the shader reads it: eight bits.
-				hold[s * n + i] = std::round((tied ? std::max(held, std::clamp((static_cast<float>(i) - n * 0.6f) / (n * 0.3f), 0.0f, 1.0f)) : held) * 255.0f) / 255.0f;
-			}
-			info[s] = { total, unit(random), s < guides ? s : 0u, 0.0f, 1.0f, 0, 0.0f, 0, 0 };
-		}
+		for (uint32_t s = 0; s < strands; ++s)
+			info[s] = { lengths[s], unit(random), s < guides ? s : 0u, 0.0f, 1.0f, 0, 0.0f, 0, 0 };
 		std::vector<StrandSimulator::Follower> followers(strands);
 		std::vector<RestPoint> points(rest.size());
 		for (uint32_t s = 0; s < strands; ++s) {
@@ -293,7 +315,7 @@ namespace
 
 		const HeadShape shape{ kSkull, [](const Vec3&) { return kSkullRadius; } };
 		const std::array<Capsule, 3> body{ { { { -14.0f, -2.0f, 100.0f }, { 14.0f, -2.0f, 100.0f }, 4.0f }, { { 0.0f, -2.0f, 100.0f }, { 0.0f, -1.0f, 112.0f }, 3.0f }, { { 0.0f, -4.0f, 86.0f }, { 0.0f, -2.0f, 100.0f }, 6.0f } } };
-		StrandSimulator reference;
+		StrandSimulator reference, twin;
 		SimClock clock;
 		std::vector<Vec3> targets(rest.size()), previous;
 		Affine pose = HeadPose(0.0f);
@@ -302,9 +324,8 @@ namespace
 				targets[i] = pose.Apply(rest[i]);
 		};
 		skinAll();
-		reference.Reset({ rest.begin(), rest.begin() + simulated }, { hold.begin(), hold.begin() + simulated }, n, targets.data());
-
-		Difference guideApart, strandApart;
+		std::vector<Difference> guidesApart(guides), strandsApart(strands);
+		std::vector<bool> balanced(guides);
 		float swing = 0.0f, time = 0.0f;
 		Vec3 eye = Vec3(60.0f, 100.0f, 120.0f), simEye = eye;
 		std::vector<Vec3> drawn(n);
@@ -340,10 +361,18 @@ namespace
 			noHead.surface = nullptr;
 			if (!a_collide)
 				reach.headShape = &noHead;
-			if (frame == 0)
-				reference.Reset({ rest.begin(), rest.begin() + simulated }, { hold.begin(), hold.begin() + simulated }, n, targets.data());
-			else
+			if (frame == 0) {
+				const std::vector<Vec3> guideRest(rest.begin(), rest.begin() + simulated);
+				const std::vector<float> guideHold(hold.begin(), hold.begin() + simulated);
+				reference.Reset(guideRest, guideHold, n, targets.data());
+				std::vector<Vec3> nudged(targets.begin(), targets.begin() + simulated);
+				for (uint32_t i = 0; i < simulated; ++i)
+					nudged[i].x += i % n > 1 ? 1e-4f * (2.0f * unit(random) - 1.0f) : 0.0f;
+				twin.Reset(guideRest, guideHold, n, nudged.data());
+			} else {
 				reference.Frame(reach, now, a_motion);
+				twin.Frame(reach, now, a_motion);
+			}
 
 			Constants c{};
 			c.pointCount = total;
@@ -440,23 +469,223 @@ namespace
 			milliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 
 			for (uint32_t g = 0; g < guides; ++g)
+				for (uint32_t i = 0; i < n; ++i)
+					balanced[g] = balanced[g] || (twin.Positions(g)[i] - reference.Positions(g)[i]).Length() > 0.5f;
+			for (uint32_t g = 0; g < guides; ++g)
 				for (uint32_t i = 0; i < n; ++i) {
 					const auto& p = guideState[g * n + i].position;
-					guideApart.Add((Vec3(p.x, p.y, p.z) + eye - reference.Positions(g)[i]).Length());
+					guidesApart[g].Add((Vec3(p.x, p.y, p.z) + eye - reference.Positions(g)[i]).Length());
 				}
 			for (uint32_t s = 0; s < strands; ++s) {
 				followers[s].targets = &targets[s * n];
 				reference.Follow(followers[s], reach, drawn.data());
 				for (uint32_t i = 0; i < n; ++i) {
 					const auto& p = hair[s * n + i].position;
-					strandApart.Add((Vec3(p.x, p.y, p.z) + eye - drawn[i]).Length());
+					strandsApart[s].Add((Vec3(p.x, p.y, p.z) + eye - drawn[i]).Length());
 					swing = std::max(swing, (drawn[i] - targets[s * n + i]).Length());
 				}
 			}
 		}
-		const bool ok = guideApart.Mean() < 0.03f && guideApart.worst < 1.5f && strandApart.Mean() < 0.03f && strandApart.worst < 1.5f && swing > 1.0f;
-		std::printf("%s  %-28s guides apart: mean %.5f, worst %.4f; strands: mean %.5f, worst %.4f; furthest swing %.2f units; %.1f ms a frame\n", ok ? "ok  " : "FAIL", a_name, guideApart.Mean(),
-			guideApart.worst, strandApart.Mean(), strandApart.worst, swing, milliseconds / frames);
+		Difference guideApart, strandApart;
+		for (uint32_t g = 0; g < guides; ++g)
+			if (!balanced[g])
+				guideApart.Add(guidesApart[g]);
+		for (uint32_t s = 0; s < strands; ++s)
+			if (std::ranges::none_of(followers[s].guides, [&](uint32_t a_guide) { return balanced[a_guide]; }))
+				strandApart.Add(strandsApart[s]);
+		const auto edge = static_cast<uint32_t>(std::ranges::count(balanced, true));
+		const bool ok = edge <= guides / 32 && guideApart.Mean() < 0.03f && guideApart.worst < 1.5f && strandApart.Mean() < 0.03f && strandApart.worst < 1.5f && swing > 1.0f;
+		std::printf("%s  %-28s guides apart: mean %.5f, worst %.4f; strands: mean %.5f, worst %.4f; furthest swing %.2f units; %u balanced; %.1f ms a frame\n", ok ? "ok  " : "FAIL", a_name, guideApart.Mean(),
+			guideApart.worst, strandApart.Mean(), strandApart.worst, swing, edge, milliseconds / frames);
+		return ok;
+	}
+
+	struct Volume
+	{
+		ComPtr<ID3D11Texture3D> resource;
+		ComPtr<ID3D11ShaderResourceView> srv;
+
+		Volume(const UINT (&a_size)[3], DXGI_FORMAT a_format, UINT a_texel, const void* a_data)
+		{
+			const D3D11_TEXTURE3D_DESC desc{ a_size[0], a_size[1], a_size[2], 1, a_format, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+			const D3D11_SUBRESOURCE_DATA initial{ a_data, a_size[0] * a_texel, a_size[0] * a_size[1] * a_texel };
+			Check(device->CreateTexture3D(&desc, &initial, &resource));
+			Check(device->CreateShaderResourceView(resource.Get(), nullptr, &srv));
+		}
+	};
+
+	// How far a point lies off a body in armour: a torso, a neck and shoulders under a raised collar,
+	// overlapping plates and rivets, with an edge wherever two of them meet.
+	float ArmourDistance(const Vec3& a_p)
+	{
+		const auto capsule = [&](const Vec3& a_a, const Vec3& a_b, float a_radius) {
+			const Vec3 ab = a_b - a_a;
+			return (a_p - (a_a + ab * std::clamp((a_p - a_a).Dot(ab) / ab.LengthSquared(), 0.0f, 1.0f))).Length() - a_radius;
+		};
+		float distance = std::min({ capsule({ 0, -1, 84 }, { 0, -1, 98 }, 8.0f), capsule({ 0, -2, 98 }, { 0, -1, 112 }, 3.2f), capsule({ -14, -2, 100 }, { 14, -2, 100 }, 4.2f) });
+		for (int k = 0; k < 12; ++k) {
+			const float a = 0.5236f * static_cast<float>(k), b = a + 0.5236f;
+			distance = std::min({ distance, capsule({ 6.0f * std::sin(a), -2.0f - 6.0f * std::cos(a), 105 }, { 6.0f * std::sin(b), -2.0f - 6.0f * std::cos(b), 105 }, 0.9f),
+				capsule({ 8.0f * std::sin(a), -1.0f - 8.0f * std::cos(a), 88 }, { 5.0f * std::sin(a), -1.0f - 7.0f * std::cos(a), 101 }, 1.4f) });
+		}
+		return distance;
+	}
+
+	// Hair shaken over a body in armour and then held still: it must stay out of the body and come to
+	// rest on it.
+	bool CheckBody(ID3D11ComputeShader* a_scatter, ID3D11ComputeShader* a_simulate, const StrandMotion& a_motion)
+	{
+		context->ClearState();
+		constexpr uint32_t n = 32, guides = 512, total = guides * n;
+		std::mt19937 random(11);
+		std::vector<Vec3> rest;
+		std::vector<float> hold;
+		GrowHair(guides, n, random, rest, hold);
+		std::vector<RestPoint> points(total);
+		for (uint32_t i = 0; i < total; ++i) {
+			points[i].position = F(rest[i]);
+			points[i].normal = { 0.0f, -1.0f, 0.0f };
+			points[i].weights = 255u | static_cast<uint32_t>(std::lround(hold[i] * 255.0f)) << 24;
+		}
+
+		// The field as BodySdf.cs.hlsl leaves it: values out to two cells from the surface, none past
+		// them (weight 0).
+		constexpr float cell = 1.25f;
+		constexpr UINT size[3] = { 48, 48, 48 };
+		const Vec3 corner = Vec3(-30.0f, -32.0f, 76.0f), eye(60.0f, 100.0f, 120.0f);
+		std::vector<std::array<float, 2>> surface(size[0] * size[1] * size[2]);
+		std::vector<std::array<float, 4>> still(surface.size());
+		for (UINT z = 0, at = 0; z < size[2]; ++z)
+			for (UINT y = 0; y < size[1]; ++y)
+				for (UINT x = 0; x < size[0]; ++x, ++at) {
+					const float distance = ArmourDistance(corner + Vec3(x + 0.5f, y + 0.5f, z + 0.5f) * cell);
+					if (distance < 2.0f * cell) {
+						surface[at] = { distance, 1.0f };
+						still[at] = { 0.0f, 0.0f, 0.0f, 1.0f };
+					}
+				}
+		Volume surfaceField(size, DXGI_FORMAT_R32G32_FLOAT, 8, surface.data()), moveField(size, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, still.data());
+		D3D11_SAMPLER_DESC linear{};
+		linear.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		linear.AddressU = linear.AddressV = linear.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+		linear.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		linear.MaxLOD = D3D11_FLOAT32_MAX;
+		ComPtr<ID3D11SamplerState> sampler;
+		Check(device->CreateSamplerState(&linear, &sampler));
+
+		constexpr UINT read = D3D11_BIND_SHADER_RESOURCE, both = read | D3D11_BIND_UNORDERED_ACCESS;
+		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), grid(32 * 32 * 48, 28, both);
+		Buffer state(total, sizeof(GuidePoint), both), stateBack(total, sizeof(GuidePoint), 0);
+		Buffer restBuffer(total, sizeof(RestPoint), read, points.data()), palette(6, 16, read);
+		const std::vector<float> field(64 * 64, kSkullRadius);
+		Buffer head(64 * 64, sizeof(float), read, field.data());
+		ID3D11ShaderResourceView* views[] = { restBuffer.srv.Get(), palette.srv.Get(), nullptr, nullptr, head.srv.Get(), moveField.srv.Get(), surfaceField.srv.Get() };
+
+		Constants c{};
+		c.pointCount = total;
+		c.boneCount = c.chainBoneBase = 1;
+		c.pointsPerStrand = n;
+		c.guideCount = guides;
+		c.simWeight = 1.0f;
+		c.steps = 1;
+		c.firstStep = c.stepFraction = c.displayAlpha = 1.0f;
+		c.stepTime = SimClock::kStepTime;
+		c.teleportDistance = 40.0f;
+		c.gravity = StrandMotion::kGravity * a_motion.gravity;
+		c.stiffness = a_motion.stiffness;
+		c.holdScale = a_motion.hold;
+		c.damping = a_motion.damping;
+		c.airDrag = a_motion.airDrag;
+		c.cohesion = a_motion.cohesion;
+		c.friction = a_motion.friction;
+		c.inertia = a_motion.inertia;
+		c.headFieldCentre = F(kSkull);
+		c.bodyMinClearance = 0.14f;
+		for (int a = 0; a < 3; ++a) {
+			c.body[a][a] = 1.0f / cell;
+			c.body[a][3] = (eye[a] - corner[a]) / cell;
+			c.body[3][a] = static_cast<float>(size[a]);
+			c.body[4][a] = 1.0f / static_cast<float>(size[a]);
+		}
+		c.body[3][3] = 0.35f;        // BodyMaxClearance
+		c.body[4][3] = 2.0f * cell;  // BodyTrust
+
+		const auto poseAt = [](float a_time) {
+			const float share = std::clamp((2.0f - a_time) / 0.3f, 0.0f, 1.0f), yaw = 0.8f * std::sin(7.0f * a_time) * share, pitch = 0.3f * std::sin(5.0f * a_time) * share - 0.2f;
+			const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+			Affine pose;
+			pose.rows = { { { cy, -sy * cp, sy * sp, 0.0f }, { sy, cy * cp, -cy * sp, 0.0f }, { 0.0f, sp, cp, 0.0f } } };
+			const Vec3 translate = kNeck - pose.ApplyLinear(kNeck) - Vec3(60.0f, 100.0f, 120.0f);
+			for (int r = 0; r < 3; ++r)
+				pose.rows[r][3] = translate[r];
+			return pose;
+		};
+		SimClock clock;
+		constexpr int frames = 480, last = 60;
+		std::vector<Vec3> low(total, Vec3(1e9f, 1e9f, 1e9f)), high(total, Vec3(-1e9f, -1e9f, -1e9f));
+		size_t touching = 0, inside = 0;
+		float furthest = 0.0f;
+		for (int frame = 0; frame < frames; ++frame) {
+			const Affine before = poseAt(static_cast<float>(std::max(frame - 1, 0)) / 60.0f), pose = poseAt(static_cast<float>(frame) / 60.0f);
+			c.flags = kFollow | kCollide | kHeadField | kBodyField | kGrid | (frame == 0 ? kReset : 0u);
+			const HeadTurn turn = MeasureTurn(before, pose, kSkull, clock.Advance(1.0f / 60.0f), a_motion.inertia);
+			std::ranges::copy(turn.carried, c.carriedTurn);
+			std::ranges::copy(turn.excess, c.excessTurn);
+			c.excessFrom = F(turn.excessFrom);
+			c.excessTo = F(turn.excessTo);
+			float rows[6][4];
+			for (int r = 0; r < 3; ++r)
+				for (int k = 0; k < 4; ++k) {
+					rows[r][k] = pose.rows[r][k];
+					rows[r + 3][k] = before.rows[r][k];
+				}
+			context->UpdateSubresource(palette.resource.Get(), 0, nullptr, rows, 0, 0);
+			context->UpdateSubresource(cb.resource.Get(), 0, nullptr, &c, 0, 0);
+			ID3D11ShaderResourceView* noView = nullptr;
+			constexpr UINT zero[4]{};
+			context->CSSetShaderResources(0, 7, views);
+			context->CSSetConstantBuffers(0, 1, cb.resource.GetAddressOf());
+			context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+			context->CSSetShaderResources(9, 1, &noView);
+			context->ClearUnorderedAccessViewUint(grid.uav.Get(), zero);
+			context->CSSetUnorderedAccessViews(0, 1, grid.uav.GetAddressOf(), nullptr);
+			context->CSSetShaderResources(3, 1, state.srv.GetAddressOf());
+			context->CSSetShader(a_scatter, nullptr, 0);
+			context->Dispatch((total + 63) / 64, 1, 1);
+			context->CSSetShaderResources(3, 1, &noView);
+			context->CSSetUnorderedAccessViews(0, 1, state.uav.GetAddressOf(), nullptr);
+			context->CSSetShaderResources(9, 1, grid.srv.GetAddressOf());
+			context->CSSetShader(a_simulate, nullptr, 0);
+			context->Dispatch((guides + 31) / 32, 1, 1);
+			if (frame % 20 != 0 && frame < frames - last)
+				continue;
+			const auto guideState = ReadBack<GuidePoint>(state, stateBack, total);
+			for (uint32_t i = 0; i < total; ++i) {
+				const auto& p = guideState[i].position;
+				const Vec3 at = Vec3(p.x, p.y, p.z) + eye;
+				if (i % n > 1 && hold[i] < 0.9f && ArmourDistance(pose.Apply(rest[i]) + eye) > 0.0f) {
+					const float distance = ArmourDistance(at);
+					touching += distance < 0.5f;
+					inside += distance < -0.3f;
+				}
+				furthest = std::max(furthest, (at - eye - pose.Apply(rest[i])).Length());
+				if (frame >= frames - last) {
+					low[i] = Vec3(std::min(low[i].x, at.x), std::min(low[i].y, at.y), std::min(low[i].z, at.z));
+					high[i] = Vec3(std::max(high[i].x, at.x), std::max(high[i].y, at.y), std::max(high[i].z, at.z));
+				}
+			}
+		}
+		uint32_t moving = 0;
+		float worst = 0.0f;
+		for (uint32_t g = 0; g < guides; ++g) {
+			float moved = 0.0f;
+			for (uint32_t i = 0; i < n; ++i)
+				moved = std::max(moved, (high[g * n + i] - low[g * n + i]).Length());
+			moving += moved > 0.1f;
+			worst = std::max(worst, moved);
+		}
+		const bool ok = touching > 1000 && furthest > 5.0f && inside * 1000 < touching && moving <= guides / 100;
+		std::printf("%s  at rest on armour            of %u guides %u still move, 5 s after shaking, furthest %.4f units in a second; %zu of %zu points on the body are in it; furthest swing %.2f units\n", ok ? "ok  " : "FAIL", guides, moving, worst, inside, touching, furthest);
 		return ok;
 	}
 
@@ -598,6 +827,7 @@ int main(int argc, char** argv)
 	StrandMotion all;
 	ok &= CheckMotion("cohesion", scatter.Get(), simulate.Get(), skin.Get(), all, false, {});
 	ok &= CheckMotion("cohesion, contacts and wind", scatter.Get(), simulate.Get(), skin.Get(), all, true, { 250.0f, -90.0f, 0.0f });
+	ok &= CheckBody(scatter.Get(), simulate.Get(), all);
 	const bool motion = CheckRibbon(argv[3], argv[4]);
 	std::printf("%s  motion vectors of the drawn ribbons\n", motion ? "ok  " : "FAIL");
 	ok &= motion;

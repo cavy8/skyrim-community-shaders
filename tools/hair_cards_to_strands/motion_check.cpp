@@ -11,7 +11,8 @@
 // depend on the frame rate or on the number of points; segments keep their length in every motion;
 // a lock held at both ends keeps both and swings only between them; held hair keeps its place by
 // as much as it is held; hair comes to rest after the head stops, leans back as the actor runs and
-// is not thrown by snap turns or stairs; it stays out of the head. Exit code 1 on failure.
+// is not thrown by snap turns or stairs; it stays out of the head; waves and coils, on their own or
+// lying on a shoulder, come to rest however hard they were shaken. Exit code 1 on failure.
 
 #include "Motion.h"
 
@@ -339,6 +340,44 @@ int main()
 			Expect(c.name, swing, 0.2f, c.swing);
 			Expect("  inside the head", inside, -100.0f, 0.35f);
 			Expect("  stretch", lock.stretch, 0.0f, 0.03f);
+		}
+	}
+	{
+		// Waves and coils of every tightness, shaken hard and then held still: whatever shape they are
+		// knocked into, they must run down, alone and in contact.
+		const Path shaken = [](float t) {
+			const float share = std::clamp((2.0f - t) / 0.3f, 0.0f, 1.0f);
+			return Move{ {}, 1.0f * std::sin(9.0f * t) * share, 0.6f * std::sin(6.1f * t) * share };
+		};
+		for (const bool shoulder : { false, true }) {
+			Lock lock;
+			lock.points = 32;
+			lock.motion.cohesion = 0.0f;
+			for (int k = 0; k < 96; ++k) {
+				const float side = 0.03f * static_cast<float>(k - 48), radius = 0.2f + 0.25f * static_cast<float>(k % 8), turns = 1.0f + static_cast<float>(k / 8 % 6), length = 14.0f + 7.0f * static_cast<float>(k / 48);
+				for (uint32_t i = 0; i < lock.points; ++i) {
+					const float t = static_cast<float>(i) / static_cast<float>(lock.points - 1), wide = radius * std::min(4.0f * t, 1.0f), a = 2.0f * kPi * turns * t;
+					lock.rest.push_back(Vec3(8.8f * std::sin(side) + wide * std::cos(a), -8.8f * std::cos(side) + wide * std::sin(a), 118.0f - length * t));
+				}
+			}
+			if (shoulder)
+				lock.body = { { Vec3(-20.0f, -8.0f, 101.0f), Vec3(20.0f, -8.0f, 101.0f), 4.0f } };
+			lock.Start(shaken);
+			lock.Run(shaken, 8.0f);
+			int moving = 0;
+			float fastest = 0.0f;
+			std::vector<Vec3> before(lock.sim.Positions(0), lock.sim.Positions(0) + lock.rest.size());
+			lock.Run(shaken, 1.0f);
+			for (uint32_t g = 0; g < lock.sim.GuideCount(); ++g) {
+				float moved = 0.0f;
+				for (uint32_t i = 0; i < lock.points; ++i)
+					moved = std::max(moved, (lock.sim.Positions(g)[i] - before[g * lock.points + i]).Length());
+				moving += moved > 0.1f;
+				fastest = std::max(fastest, moved);
+			}
+			std::printf("96 waves and coils, 6 s after a hard shake%s\n", shoulder ? ", on a shoulder" : "");
+			Expect("  still moving", static_cast<float>(moving), 0.0f, 0.0f);
+			Expect("  furthest one moves in a second", fastest, 0.0f, 0.1f);
 		}
 	}
 	{

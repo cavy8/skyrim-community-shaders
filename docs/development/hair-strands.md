@@ -312,7 +312,22 @@ See [Hair cards to strands](hair-cards-to-strands.md#hair-that-is-not-loose). No
     [Hair cache](#hair-cache-assetcachecpp-preparationcpp).
 -   **Flyaways and Frizz** scales the stray hairs of every automatic conversion.
 
-Update the plugin and shaders together. Not tested in game.
+Update the plugin and shaders together. In game, some strands never came to rest, most of all
+those touching the body.
+
+`0-20-1` (2026-12-22) lets hair come to rest. Four forces did work from nowhere, which kept a strand
+going once something, usually a contact, had knocked it out of its shape:
+
+-   The styled bend turned with the strand but did not press back on what turned it.
+-   Where a segment pointed right against its styled direction, the way its bend had been turned was
+    arbitrary and jumped.
+-   The body pushed along the blended normals of its mesh, not along the slope of the distance it
+    measured, and all the way out of any depth in one substep.
+-   A point deep in the body was pushed out or left alone by a limit it could cross back and forth.
+
+[Motion](#motion) describes how each works now. RaceMenu's overlays no longer count as worn meshes:
+51 meshes on one player had coarsened its collision mesh from 1.25 to 2.81-unit cells. Update the
+plugin and shaders together. Not tested in game.
 
 Earlier builds are build-verified, and the generator fixes are checked on real meshes (see
 [Verifying changes](#verifying-changes)). Work through
@@ -673,15 +688,22 @@ Each step runs 8 substeps:
 
 1.  *Predict* from inertia, gravity, the air, the neighbours' pull and the support.
 2.  *Bend.* Bending, damping and the pull of the holds are solved implicitly, all points of the
-    guide at once: a pentadiagonal system, factored once a step. Any stiffness is stable and
-    acts the same at any number of points. The bend wanted is the styled one, carried along the strand by the
-    least turn from segment to segment, giving back half the twist it gathers, so curls
-    keep their winding and unwind after a large swing.
+    guide at once: a pentadiagonal system of 3 × 3 blocks. The bend wanted at a point is the styled
+    one, turned as the segment before it has turned from its styled direction (the least turn). The
+    force is exactly the slope of the energy of missing it, the press back on that segment
+    included, so bending does no work round a loop and every strand runs down. The least turn is
+    ambiguous for a segment pointing right against its styled direction, so within 60° of there the
+    bend wanted fades to none. Bends sharper or shorter than a substep can follow are as
+    stiff as it can follow (`MaxCrease`, `MinBend`); what that leaves out goes into the pull of the styled place,
+    so a short stiff lock still stands.
 3.  *Tighten.* The tensions that put every segment back to its length are solved together, a
     tridiagonal system, two Newton iterations. Points held anywhere along the strand need nothing special.
-4.  *Contacts* with the head, the body and the kept cards: a point is put back on the surface, takes the
-    surface's motion into or off it, and slides along it against friction. A contact stops hair; it
-    never throws it, as the push-out itself is not turned into speed.
+4.  *Contacts* with the head, the body and the kept cards. A contact takes a point's motion into the
+    surface from it, and friction from its slide along, as much as that motion loads it. Being put
+    back on the surface gives it no speed, so a contact stops hair and never throws it. Segments
+    a contact draws out by more than 5% (`ContactSlack`) go back to that: a strand hooked on a collar
+    slips instead of stretching and snapping back. Smaller stretch is the next substep's to put right;
+    corrected here as well, the two would keep resting hair creeping.
 
 Hair restarts from its targets when first simulated, after more than 2 frames unsimulated, when its
 asset changes, and (per strand, on the GPU) when its root moves further in a frame than 40 units
@@ -710,7 +732,8 @@ always uses its full skinning.
     -   *Sources.* Every shown, lit geometry under the actor's 3D: skinned (body, armour, clothes,
         cloaks) and rigid (shields, weapons and quivers on their nodes). Head parts are left out
         (the hair among them), and hair-tinted geometry (wigs); the head mesh is added back for
-        its neck. Triangles wholly on the head bone or bones under it (the face, helmets, hoods)
+        its neck. Of meshes with the same vertices on the same bones only one counts: RaceMenu
+        draws each overlay as a clone of the skin, dozens of them. Triangles wholly on the head bone or bones under it (the face, helmets, hoods)
         are the head field's, and so are rigid meshes under the head bone.
     -   *Collision mesh.* Built on a worker when what is worn changes, from one copy of each
         mesh's vertices (or their GPU buffer read back). Vertices within 1.25-unit cells are
@@ -729,8 +752,8 @@ always uses its full skinning.
     -   *Field.* For every simulated actor, every frame, three dispatches: the collision mesh
         skinned with its sources' bones this frame and last; each triangle splatted into the
         cells within 2 cells of it, and into the cells up to its inside band straight behind it
-        (within 45°); then per cell, from its nearest triangle, the signed distance, the outward
-        normal and the surface's move over the frame. The grid is in the actor's own axes,
+        (within 45°); then per cell, from its nearest triangle, the signed distance and the
+        surface's move over the frame. The grid is in the actor's own axes,
         1.25 units a cell at its scale, snapped so cells stay fixed on the actor. It covers what
         the hair can reach (its furthest strand point from the skull centre, stretched 20%, plus
         2 units) where the body is. Every hair of an actor shares its field.
@@ -753,12 +776,17 @@ always uses its full skinning.
         open ray counted as 15 units of solid, and the air above the iron cuirass's
         downward-facing collar rim read 7.5 units inside it.
     -   *Collision.* A point nearer the surface than its clearance (or inside) is put back along the
-        normal. The clearance is how far its target lies, between 0.14 and 0.35 units, so a styled
+        slope of the filtered distance itself (`BodyNormal`, four samples about the point). Along
+        the mesh's normals, which differ from that slope wherever two surfaces meet, a strand could
+        gain by going round in a loop. In the simulation a point that came nearer this substep is put
+        back by as much, and one that was too near already climbs out at 10 units/s (`ClimbSpeed`):
+        the field jumps where the nearest surface changes, and a point put out of such a depth at
+        once would load the strand like a spring. The clearance is how far its target lies, between 0.14 and 0.35 units, so a styled
         shape resting on the body rests as styled, and one styled into armour lies on the armour,
-        however deep its target lies. A point more than 2.5 units deeper than its target (or the
-        surface) is left alone: the field is more often wrong there (past a thin part, beyond its
-        near side's reach) than the point is that deep, and pushing it out would throw it through
-        the part.
+        however deep its target lies. Deep inside, the field is more often wrong (past a thin part,
+        beyond its near side's reach, over an open neck) than the point is that deep, and pushing it
+        out would throw it through the part: the push fades from 1 unit deep to none at 2.5
+        (`BodyBelief`). At a sharp limit points would be pushed out and let go by turns.
     -   *Steps between frames.* The field is the body at the frame's end. A substep part-way through
         the frame takes the point ahead by the surface's move over the rest of the frame,
         collides it there, and takes it back. The actor's root carries the point first (its move
@@ -1082,11 +1110,15 @@ permutation bit.
         gives the same hair at 30 to 144 fps, with uneven frames and at 10 or 32 points; hair held
         at both ends moves only between them; running, stopping, stairs, sprints, snap turns and
         head shakes stay within reach, out of the head and unstretched; hair on a shoulder stays
-        on it without shaking; cohesion keeps neighbours together.
+        on it without shaking; 96 waves and coils shaken hard all come to rest, on their own and on a
+        shoulder; cohesion keeps neighbours together.
     -   `chain_check.cpp` does the same for hanging braids.
     -   `gpu_check.cpp` runs `GuideGrid`, `StrandSim`, `StrandSkin` and `StrandLighting`'s vertex shader
         on D3D11 WARP through the same frames as the C++ solver, with and without cohesion,
-        contacts and wind, and compares guides, followers and motion vectors.
+        contacts and wind, and compares guides, followers and motion vectors. A strand a second C++
+        solver, started 0.0001 units off, parts from too is balanced on an edge and not compared.
+        Only the shader collides with the body's field: there, 512 guides shaken over a made-up
+        body in plate armour must stay out of it and come to rest on it.
 -   Cache, built the same way: `cache_check.cpp` (stored and fitted hair against converting it),
     `nif_check.cpp` (`HairNif` against meshes exported from the game's files, and how many NPC heads
     a cache made from hair parts serves) and `prepare_check.cpp` (a whole preparation run on files on disk).
@@ -1181,7 +1213,8 @@ Check these first in game:
     overlays). A hair not listed there keeps its cards.
 -   The previous-frame convention (relative to `previousPosAdjust`) matches the game's
     skinned motion vectors. A mismatch would show as ghosting on moving hair with TAA or DLSS.
--   Motion (`0-20-0`) is checked against its C++ reference on a software device, never in game.
+-   Motion (`0-20-1`) is checked against its C++ reference and over real bodies and armour on a
+    software device, not in game.
     Standing still, hair should lie exactly as styled. Walking, long hair sways with a second or
     so to come to rest; a camera snap turns it with the head; jumping off something high lifts it.
     Hair that trembles at rest points at a contact (the body field against the styled shape);
@@ -1203,7 +1236,8 @@ Check these first in game:
     tip), not at the pass.
 -   Body collision (`0-5-0`): the player's log should say `body collision from N meshes: V
     vertices, T triangles (… cells)` a moment after loading and after every change of what is
-    worn (debug level for other actors). Cells over 1.25 units mean the outfit was over the
+    worn (debug level for other actors). N is the body, hands, feet, head and what is worn over them;
+    dozens mean clones are not recognised (`SameSurface`). Cells over 1.25 units mean the outfit was over the
     triangle budget; `K over the budget left out` means it still was, and meshes are missing. `no body collision (…)` names why the bone capsules are
     used instead, and `body collision skips …` (debug) a mesh that could not be read. The
     statistics show `Body collision: N characters, T triangles, F fields a frame`, and RenderDoc a

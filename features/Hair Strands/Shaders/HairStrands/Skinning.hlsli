@@ -81,7 +81,7 @@ cbuffer SkinCB : register(b0)
 	float3 BodyGridSize;     // cells per axis
 	float BodyMaxClearance;  // units: how far off the body a point is kept (less where its target lies closer)
 	float3 BodyTexel;        // 1 / the field textures' cells per axis
-	float BodyTrust;         // units: how much deeper than its target (or the surface) a point is believed to be
+	float BodyTrust;         // units: a point this deep in the body is not believed to be in it
 	// A camera-relative point's move with the actor's root over the frame (last frame's root pose to
 	// this frame's); 0 without last frame's.
 	float4 BodyRootMove[3];
@@ -98,11 +98,11 @@ StructuredBuffer<HairStrands::StrandInfo> Strands : register(t2);
 // its outermost surface; 0 where the head has none (the neck opening).
 StructuredBuffer<float> HeadField : register(t4);
 // The body's distance field, built this frame from what the actor wears (BodySdf.cs.hlsl): per cell
-// (the surface's move over the frame x W, W) and (signed distance in units x W, outward normal x W).
+// (the surface's move over the frame x W, W) and (signed distance in units x W, W).
 // W is 1 where the field has a value and 0 elsewhere, so filtered values divided by the filtered W
 // are averages of the cells that have one.
 Texture3D<float4> BodyMotion : register(t5);
-Texture3D<float4> BodySurface : register(t6);
+Texture3D<float2> BodySurface : register(t6);
 SamplerState BodySampler : register(s0);  // linear, clamped
 
 namespace HairStrandsSkin
@@ -291,25 +291,39 @@ namespace HairStrandsSkin
 		return mul(float3x4(BodyToGrid[0], BodyToGrid[1], BodyToGrid[2]), float4(a_p, 1.0));
 	}
 
-	// The body's surface near camera-relative point a_p: the signed distance (units, negative inside),
-	// the outward normal and the surface's move over the frame. False where the field has no value.
-	bool SampleBody(float3 a_p, out float o_distance, out float3 o_normal, out float3 o_move)
+	// How far camera-relative point a_p lies off the body (units, negative inside). False where the
+	// field has no value.
+	bool BodyDistance(float3 a_p, out float o_distance)
 	{
 		o_distance = 0;
-		o_normal = 0;
-		o_move = 0;
 		const float3 cell = BodyCell(a_p);
 		if (any(cell < 0.5) || any(cell > BodyGridSize - 0.5))
 			return false;
-		const float3 uvw = cell * BodyTexel;
-		const float4 motion = BodyMotion.SampleLevel(BodySampler, uvw, 0);
-		if (!(motion.w > MinBodyWeight))
+		const float2 surface = BodySurface.SampleLevel(BodySampler, cell * BodyTexel, 0);
+		if (!(surface.y > MinBodyWeight))
 			return false;
-		const float4 surface = BodySurface.SampleLevel(BodySampler, uvw, 0);
-		o_move = motion.xyz / motion.w;
-		o_distance = surface.x / motion.w;
-		o_normal = SafeNormalize(surface.yzw, 0);
-		return any(o_normal != 0);
+		o_distance = surface.x / surface.y;
+		return true;
+	}
+
+	// The way off the body at camera-relative point a_p, a_distance off it (BodyDistance): the slope
+	// of that very distance (0 where it has none). Hair pushed any other way, along a normal of the
+	// mesh say, could gain by going round in a loop what it does not lose anywhere on it, and never
+	// come to rest.
+	float3 BodyNormal(float3 a_p, float a_distance)
+	{
+		const float3 cell = BodyCell(a_p);
+		float3 slope = 0;
+		[unroll] for (uint k = 0; k < 4; ++k)
+		{
+			// The corners of a tetrahedron a quarter of a cell about the point.
+			const float3 corner = float3(k == 0 || k == 3 ? 1 : -1, k == 1 || k == 3 ? 1 : -1, k == 2 || k == 3 ? 1 : -1);
+			const float2 surface = BodySurface.SampleLevel(BodySampler, (cell + corner * 0.25) * BodyTexel, 0);
+			if (surface.y > MinBodyWeight)
+				slope += corner * (surface.x / surface.y - a_distance);
+		}
+		// The grid's axes are the actor's, scaled evenly.
+		return SafeNormalize(mul(slope, float3x3(BodyToGrid[0].xyz, BodyToGrid[1].xyz, BodyToGrid[2].xyz)), 0);
 	}
 
 	// How far the surface near camera-relative point a_p, as it is a_f of the way through the frame,
@@ -327,33 +341,33 @@ namespace HairStrandsSkin
 		return motion.w > MinBodyWeight ? motion.xyz / motion.w : root;
 	}
 
-	// For a point whose target is a_target: x, how far off the body it is kept, as far as its target
-	// lies (its styled shape rests where it is styled) but no less than BodyMinClearance and no more
-	// than BodyMaxClearance (a target inside the body or what it wears rests BodyMinClearance outside
-	// it); y, the deepest it is believed to lie, BodyTrust below its target or the surface. Deeper,
-	// the field is wrong (past a thin part, beyond the reach of its near side) more often than the
-	// point is that deep, and pushing it out would throw it through the part.
-	float2 BodyLimits(float3 a_target)
+	// How far off the body a point whose target is a_target is kept: as far as its target lies (its
+	// styled shape rests where it is styled) but no less than BodyMinClearance and no more than
+	// BodyMaxClearance (a target inside the body or what it wears rests BodyMinClearance outside it).
+	float BodyClearance(float3 a_target)
 	{
 		float distance;
-		float3 normal, move;
-		if (!SampleBody(a_target, distance, normal, move))
-			return float2(BodyMaxClearance, -BodyTrust);
-		return float2(clamp(distance, BodyMinClearance, BodyMaxClearance), min(distance, 0.0) - BodyTrust);
+		return BodyDistance(a_target, distance) ? clamp(distance, BodyMinClearance, BodyMaxClearance) : BodyMaxClearance;
 	}
 
-	// Keeps camera-relative point io_p a_limits.x off the body (BodyLimits): a point closer (or inside, but no deeper than a_limits.y) is put back
-	// along the surface's normal. The field is this frame's; a_ahead is the surface's move from the
-	// point's time to the frame's end (from BodyMove). Returns true on contact, with the distance read
-	// there, the normal and the surface's move over the frame.
-	bool CollideBody(inout float3 io_p, float3 a_ahead, float2 a_limits, out float o_distance, out float3 o_normal, out float3 o_move)
+	// How far a point is believed to lie a_distance off the body, 0 to 1. Deep inside, the field is
+	// wrong (past a thin part, beyond the reach of its near side, over an open neck) more often than
+	// the point is that deep, and pushing it out would throw it through the part. Belief fades with
+	// the depth, to nothing at BodyTrust: a point where it stopped at once would be pushed out and
+	// let go by turns.
+	float BodyBelief(float a_distance)
 	{
-		if (!SampleBody(io_p + a_ahead, o_distance, o_normal, o_move))
-			return false;
-		if (!(o_distance < a_limits.x) || o_distance < a_limits.y)
-			return false;
-		io_p += o_normal * (a_limits.x - o_distance);
-		return true;
+		return smoothstep(-BodyTrust, -0.4 * BodyTrust, a_distance);
+	}
+
+	// Keeps camera-relative point io_p a_clearance off the body (BodyClearance) as far as it is
+	// believed to be nearer: back along BodyNormal. The field is this frame's; a_ahead is the
+	// surface's move from the point's time to the frame's end (from BodyMove).
+	void CollideBody(inout float3 io_p, float3 a_ahead, float a_clearance)
+	{
+		float distance;
+		if (BodyDistance(io_p + a_ahead, distance) && distance < a_clearance)
+			io_p += BodyNormal(io_p + a_ahead, distance) * ((a_clearance - distance) * BodyBelief(distance));
 	}
 }
 

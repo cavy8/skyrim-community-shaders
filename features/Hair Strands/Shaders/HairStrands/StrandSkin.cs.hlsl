@@ -136,13 +136,11 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			if (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) {
 				// Last frame's position goes against last frame's surface: this frame's, taken back by its
 				// move over the frame.
-				const float2 limits = HairStrandsSkin::BodyLimits(target);
-				float surfaceDistance;
-				float3 normal, move;
-				HairStrandsSkin::CollideBody(followed, (float3)0, limits, surfaceDistance, normal, move);
+				const float bodyClearance = HairStrandsSkin::BodyClearance(target);
+				HairStrandsSkin::CollideBody(followed, (float3)0, bodyClearance);
 				if (!history) {
 					float3 previousHere = followedPrevious + PreviousToCurrent;
-					HairStrandsSkin::CollideBody(previousHere, HairStrandsSkin::BodyMove(previousHere, 0.0), limits, surfaceDistance, normal, move);
+					HairStrandsSkin::CollideBody(previousHere, HairStrandsSkin::BodyMove(previousHere, 0.0), bodyClearance);
 					followedPrevious = previousHere - PreviousToCurrent;
 				}
 			}
