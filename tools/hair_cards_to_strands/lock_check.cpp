@@ -230,11 +230,11 @@ int main(int argc, char** argv)
 			float swung = 0.0f;
 			for (size_t i = vertices; i < lastVertex; ++i) {
 				const auto& vertex = moving.vertices[i];
-				ok = ok && vertex.mover >= firstMover && vertex.mover < endMover && vertex.nextMover >= firstMover && vertex.nextMover < endMover && vertex.share >= 0.0f && vertex.share <= 1.0f;
+				ok = ok && vertex.mover >= firstMover && vertex.mover < endMover && vertex.nextMover >= firstMover && vertex.nextMover < endMover && true;
 				if (vertex.mover >= moving.movers.size() || vertex.nextMover >= moving.movers.size() || !v[i].Carried())
 					continue;
 				const float3 own = Swung(hair, { v[i].position, v[i].bones01, v[i].bones23, v[i].weights, v[i].guides, v[i].along, v[i].follow }, v[i].position);
-				misses.push_back((float3::Lerp(Swung(hair, moving.movers[vertex.mover], v[i].position), Swung(hair, moving.movers[vertex.nextMover], v[i].position), vertex.share) - own).Length());
+				misses.push_back((float3::Lerp(Swung(hair, moving.movers[vertex.mover], v[i].position), Swung(hair, moving.movers[vertex.nextMover], v[i].position), vertex.Share()) - own).Length());
 				swung = std::max(swung, (own - v[i].position).Length());
 			}
 			std::ranges::sort(misses);

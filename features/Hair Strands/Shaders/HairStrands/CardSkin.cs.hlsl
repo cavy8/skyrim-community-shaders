@@ -27,6 +27,9 @@ static const uint BodySteps = 3;  // it is pushed there in
 // How near the head (skin units) a card styled in the body is left there, and how little it has moved then (units).
 static const float TuckedHeight = 5.0;
 static const float TuckedMove = 0.5;
+// How far from where it is styled hair has moved when it starts to part into its depth, and when it has (units).
+static const float PartFrom = 0.3;
+static const float PartAll = 5.0;
 // Of its height over the head, what a card keeps however hard it is pressed there: most of the first
 // HeadClose (skin units), as the scalp drawn lies a little off the surface that is known of it, and
 // less of the rest, but some: cards that lie on one another there must go on doing so.
@@ -143,6 +146,7 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 	float3 now = mul(current, position);
 	float3 before = mul(previous, position);
 	float3x3 turn = (float3x3)current, previousTurn = (float3x3)previous;
+	float parted = 0.0;
 
 	if ((mover.Follow[0] & 0xFF) != 0 && SimWeight > 0.0) {
 		float3x4 targetCurrent, targetPrevious;
@@ -178,6 +182,7 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 			height = HeadHeight(target, HairStrandsSkin::LoadHeadFrame(0), unused);
 			share *= lerp(ScalpShare, 1.0, smoothstep(0.0, ScalpFree, height));
 		}
+		parted = smoothstep(PartFrom, PartAll, length(moved) * share);
 		now = KeepOut(target + moved * share, target, height, false);
 		[branch] if (id >= HistoryPoints)
 			before = KeepOut(previousTarget + moved * share, previousTarget, height, true);
@@ -197,5 +202,7 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 		result.Rows[row] = here[row];
 		result.PreviousRows[row] = there[row];
 	}
+	result.PreviousParted = id < HistoryPoints ? Moved[id].Parted : parted;
+	result.Parted = parted;
 	Moved[id] = result;
 }

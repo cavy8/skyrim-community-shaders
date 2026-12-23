@@ -40,12 +40,19 @@ namespace Strands
 		constexpr float kRunSteps = 256.0f;      // and along it
 		constexpr float kAcrossSpan = 32.0f;     // units across after which it starts again (a lock never does)
 		constexpr uint32_t kNone = 0xFFFFFFFFu;
-		constexpr uint32_t kMostStrays = 1800;  // on a whole head
-		constexpr float kStrayEvery = 4.0f;     // units of lock there are to one, at least
+		constexpr uint32_t kMostStrays = 3000;  // on a whole head
+		constexpr float kStrayEvery = 2.5f;     // units of lock there are to one, at least
 		constexpr float kStrayShortest = 2.0f;  // units
 		constexpr float kStrayLongest = 16.0f;
-		constexpr float kStrayOff = 0.9f;     // units: how far off its lock the end of the furthest is
-		constexpr float kStrayReach = 0.35f;  // units along a lock over which its middle is taken
+		constexpr float kStrayOff = 0.9f;       // units: how far off its lock the end of the furthest is
+		constexpr float kStrayReach = 0.35f;    // units along a lock over which its middle is taken
+		constexpr float kLockDepth = 0.65f;     // units: how far off its card the furthest lock lies (LockPlace::depth)
+		constexpr float kLockTilt = 0.7f;       // and how steeply it is turned about its middle: units off the card per unit across
+		constexpr float kLockAside = 0.9f;      // how far it goes aside, over the locks next to it, for each unit off the card at most
+		constexpr float kStrayTexture = 0.15f;  // units to either side of it whose colour a single hair has: along one line of texels it would be dashed by the gaps painted there
+		constexpr float kStrayAside = 0.8f;     // the same for a single hair
+		constexpr float kDepthRamp = 4.0f;      // units from where the hair on a sheet starts before it leaves the card all the way
+		constexpr float kDepthRun = 7.0f;       // units along a lock over which its depth and tilt change
 
 		uint32_t Mix(uint32_t a_x)
 		{
@@ -56,6 +63,14 @@ namespace Strands
 			return a_x ^ (a_x >> 16);
 		}
 		float Hash01(uint32_t a_a, uint32_t a_b) { return static_cast<float>(Mix(a_a * 0x9E3779B9u + Mix(a_b)) >> 8) * (1.0f / 16777216.0f); }
+
+		/** A value of -1 to 1 that wanders along a_run. */
+		float Wander(uint32_t a_seed, float a_run)
+		{
+			const float at = std::floor(a_run), f = a_run - at;
+			const auto k = static_cast<uint32_t>(static_cast<int>(at));
+			return 2.0f * std::lerp(Hash01(a_seed, k), Hash01(a_seed, k + 1), f * f * (3.0f - 2.0f * f)) - 1.0f;
+		}
 
 		float3 Normalized(const float3& a_v)
 		{
@@ -173,6 +188,9 @@ namespace Strands
 					return;
 				Weld();
 				Measure();
+				asset.cardOutward.resize(placeOf.size());
+				for (size_t v = 0; v < placeOf.size(); ++v)
+					asset.cardOutward[v] = Outward(static_cast<uint32_t>(v), placeOf[v]);
 				for (const auto& [w, tolerance] : { std::pair{ kLockWidth, kTolerance }, std::pair{ kWideLockWidth, kWideTolerance } }) {
 					width = w;
 					LockSet set{ static_cast<uint32_t>(asset.cardVertices.size()), static_cast<uint32_t>(asset.cardIndices.size()) };
@@ -200,7 +218,9 @@ namespace Strands
 			struct Point
 			{
 				float3 position;
+				float3 aside;  // across the hair, in the card
 				float run = 0.0f;
+				float across = 0.0f;
 				float held = 0.0f;  // 1 on what is not cut (a braid, a band, hair that stays), with which it must go
 				uint64_t lock = 0;
 				uint32_t vertex = 0;  // one of those made there
@@ -247,6 +267,9 @@ namespace Strands
 					placeOf[v] = place;
 				}
 			}
+
+			/** Which way is off the head at a place, square to the card there. */
+			float3 Outward(uint32_t a_vertex, uint32_t a_place) const { return outward[a_place].LengthSquared() > 0.5f ? outward[a_place] : Normalized(asset.cardVertices[a_vertex].normal); }
 
 			/** How far across and along the hair every place lies. Both sides of a card, and cards modelled twice, are one. */
 			void Measure()
@@ -313,6 +336,24 @@ namespace Strands
 						}
 					}
 				}
+				// And so is out: along x across is the normal, which faces off the head over most of the sheet or is turned to.
+				// Below the skull that is off the neck.
+				std::unordered_map<uint32_t, float> faces;
+				outward.assign(positions.size(), float3());
+				sideways.assign(positions.size(), float3());
+				for (const auto& t : triangles) {
+					const float3 normal = t.along.Cross(t.across) * t.area, middle = (positions[t.place[0]] + positions[t.place[1]] + positions[t.place[2]]) / 3.0f;
+					float3 off = middle - asset.headCentre;
+					off.z = std::max(off.z, 0.0f);
+					faces[sheet[t.place[0]]] += normal.Dot(Normalized(off));
+					for (const uint32_t p : t.place) {
+						outward[p] += normal;
+						sideways[p] += t.across * t.area;
+					}
+				}
+				for (size_t i = 0; i < outward.size(); ++i)
+					if (sheet[i] != kNone)
+						outward[i] = Normalized(outward[i]) * (faces[sheet[i]] < 0.0f ? -1.0f : 1.0f);
 				across = Fit(
 					triangles, positions.size(), kAlongFlow, [](const Triangle& a_t) -> const float3& { return a_t.across; }, [](const Triangle& a_t) -> const float3& { return a_t.along; });
 				run = Fit(
@@ -469,6 +510,9 @@ namespace Strands
 						Point point;
 						point.position = vertex.position;
 						point.run = std::lerp(run[p], run[q], f);
+						point.across = a_corner.lo == a_corner.hi ? snapped[p] : a_corner.across;
+						point.aside = Normalized(float3::Lerp(sideways[p], sideways[q], f));
+						point.place.outward = Normalized(float3::Lerp(Outward(a_corner.lo, p), Outward(a_corner.hi, q), f));
 						point.held = std::lerp(Free(a) ? 0.0f : 1.0f, Free(b) ? 0.0f : 1.0f, f);
 						point.lock = (static_cast<uint64_t>(a_sheet) << 32) | static_cast<uint32_t>(a_lock);
 						point.follow.hold = 0.0f;
@@ -482,7 +526,7 @@ namespace Strands
 					cutVertices.emplace_back(it->second, known->second);
 				}
 				asset.cardVertices.push_back(vertex);
-				asset.lockPlaces.push_back({ it->second, it->second, 0.0f });
+				asset.lockPlaces.push_back({ it->second, it->second, 0.0f, 0.0f, Normalized(float3::Lerp(Outward(a_corner.lo, p), Outward(a_corner.hi, q), f)) });
 				if (const int cut = p == q ? cutOf[p] : a_corner.cut; cut != kNoCut) {
 					const auto [lo, hi] = std::minmax(p, q);
 					const auto [at, first] = crossingAt.try_emplace(std::tuple{ lo, hi, p == q ? 0 : cut }, static_cast<uint32_t>(crossings.size()));
@@ -546,6 +590,7 @@ namespace Strands
 				for (const auto& [vertex, point] : cutVertices)
 					points[point].vertex = vertex;
 				Place();
+				Deepen(bound);
 				for (const auto& [vertex, point] : cutVertices)
 					asset.lockPlaces[firstPlace + vertex - firstVertex] = points[point].place;
 			}
@@ -596,7 +641,33 @@ namespace Strands
 						                                   &own;
 						after = after ? after : before;
 						const float apart = after->run - before->run;
-						own.place = { before->vertex, after->vertex, apart > 1e-4f ? (own.run - before->run) / apart : 0.0f };
+						own.place.vertex = before->vertex;
+						own.place.next = after->vertex;
+						own.place.share = apart > 1e-4f ? (own.run - before->run) / apart : 0.0f;
+					}
+				}
+			}
+
+			/** Gives every lock a depth and a tilt of its own (LockPlace::depth): none where it is rooted, held or not cut. */
+			void Deepen(const std::vector<Follow>& a_bound)
+			{
+				for (size_t i = 0, last = 0; i < order.size(); i = last) {
+					float least = FLT_MAX, most = -FLT_MAX;
+					while (last < order.size() && points[order[last]].lock == points[order[i]].lock) {
+						least = std::min(least, points[order[last]].across);
+						most = std::max(most, points[order[last]].across);
+						++last;
+					}
+					const uint64_t lock = points[order[i]].lock;
+					const uint32_t seed = Mix(static_cast<uint32_t>(lock >> 32) * 0x9E3779B9u + Mix(static_cast<uint32_t>(lock) + 17u));
+					const float phase = 64.0f * Hash01(seed, 3);
+					for (size_t k = i; k < last; ++k) {
+						Point& own = points[order[k]];
+						const float t = std::clamp(own.run / kDepthRamp, 0.0f, 1.0f);
+						const float free = t * t * (3.0f - 2.0f * t) * (1.0f - own.held) * (1.0f - std::clamp(a_bound[order[k]].hold, 0.0f, 1.0f));
+						const float along = phase + own.run / kDepthRun;
+						own.place.depth = free * (kLockDepth * Wander(seed, along) + kLockTilt * Wander(seed + 1u, along) * (own.across - 0.5f * (least + most)));
+						own.place.outward = Normalized(own.place.outward + own.aside * (kLockAside * Wander(seed + 2u, along)));
 					}
 				}
 			}
@@ -726,7 +797,8 @@ namespace Strands
 				for (size_t v = firstPlace; v < asset.lockPlaces.size(); ++v) {
 					auto& place = asset.lockPlaces[v];
 					const auto to = [&](uint32_t a_v) { return now[a_v - firstVertex]; };
-					place = { to(place.vertex), to(place.next), place.share };
+					place.vertex = to(place.vertex);
+					place.next = to(place.next);
 				}
 				asset.cardIndices.resize(io_set.firstIndex);
 				for (const auto* list : lists)
@@ -812,15 +884,21 @@ namespace Strands
 				std::ranges::sort(hairs, {}, &Hair::order);
 				for (const auto& hair : hairs) {
 					const auto base = static_cast<uint32_t>(asset.cardVertices.size());
-					for (uint32_t k = 0; k < StrandAssetData::kStrayPoints; ++k)
+					for (uint32_t k = 0; k < StrandAssetData::kStrayPoints; ++k) {
+						const auto &from = hair.points[k > 0 ? k - 1 : 0], &to = hair.points[std::min(k + 1, StrandAssetData::kStrayPoints - 1)];
+						const float share = kStrayTexture / std::max((to.position - from.position).Length(), 1e-3f);
+						const float u = (from.v - to.v) * share, v = (to.u - from.u) * share;
 						for (const uint32_t side : { 2u << 24, 6u << 24 }) {
 							auto& vertex = asset.cardVertices.emplace_back(hair.points[k]);
 							vertex.hair = (vertex.hair & 0xFFFFFFu) | side;
+							vertex.u += side == 2u << 24 ? -u : u;
+							vertex.v += side == 2u << 24 ? -v : v;
 							asset.lockPlaces.push_back(hair.places[k]);
 						}
-					// Seen from either side, whatever the hair's material culls.
+					}
+					// The shader draws the two sides apart square to the view, so its front is always seen.
 					for (uint32_t k = 0; k + 1 < StrandAssetData::kStrayPoints; ++k)
-						for (const uint32_t corner : { 0u, 1u, 2u, 2u, 1u, 3u, 0u, 2u, 1u, 2u, 3u, 1u })
+						for (const uint32_t corner : { 0u, 2u, 1u, 2u, 3u, 1u })
 							asset.cardIndices.push_back(base + 2 * k + corner);
 				}
 				return static_cast<uint32_t>(hairs.size());
@@ -884,6 +962,8 @@ namespace Strands
 					const float3 along = Normalized(place[std::min(k + 1, count - 1)] - place[k > 0 ? k - 1 : 0]);
 					const float3 side = along.Cross(out[k]);
 					const float gone = off * std::pow(t, 1.4f);
+					o_hair.places[k].outward = Normalized(out[k] + side * (kStrayAside * aside));
+					o_hair.places[k].depth = 1.5f * gone + 0.1f * t;
 					drawn[k] = place[k] + out[k] * (0.02f + gone + 0.12f * off * t * std::sin(turns * t + phase)) + side * (gone * aside + 0.15f * off * t * std::cos(turns * t + phase));
 				}
 				const uint32_t shade = 1 + Mix(a_seed + 991u) % 255;
@@ -978,6 +1058,8 @@ namespace Strands
 			std::vector<float3> positions;
 			std::vector<uint32_t> sheet;
 			std::vector<float> across, run, snapped;
+			std::vector<float3> outward;   // off the head, of every place; 0 where that is not known
+			std::vector<float3> sideways;  // across the hair there, of any length
 			std::vector<Corner> rest;
 			std::unordered_map<uint64_t, uint32_t> made, pointOf;
 			std::vector<Point> points;

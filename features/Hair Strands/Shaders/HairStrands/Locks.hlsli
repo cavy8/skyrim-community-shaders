@@ -26,6 +26,7 @@ namespace HairStrandsLocks
 		float Slope;  // of the surface, across
 		float Lift;   // of the fibre, off the surface
 		float Edge;   // -1 to 1: hair or gap, where the texture is neither
+		float Cover;  // scales the texture's alpha
 	};
 
 	float Random(int2 a_cell)
@@ -55,13 +56,15 @@ namespace HairStrandsLocks
 		return float2(lerp(a, b, f * f * (3.0 - 2.0 * f)), (b - a) * 6.0 * f * (1.0 - f) * 0.67);
 	}
 
-	// a_place: units across and along the hair. a_seed: the lock's, 0 where no hairs are drawn.
-	Hairs Draw(float2 a_place, float a_seed)
+	// a_place: units across and along the hair. a_look: the lock's seed, 0 where no hairs are drawn; what its alpha
+	// and its colour are scaled by.
+	Hairs Draw(float2 a_place, float3 a_look)
 	{
-		Hairs hairs = { 1.0, 0.0, 0.0, 0.0 };
+		const float seed = a_look.x;
+		Hairs hairs = { a_look.z, 0.0, 0.0, 0.0, a_look.y };
 		// How many of each width go in a pixel.
 		const float pixel = length(float2(ddx(a_place.x), ddy(a_place.x)));
-		[branch] if (a_seed > 0.0)
+		[branch] if (seed > 0.0)
 		{
 			float2 sum = 0.0;
 			[unroll] for (int k = 0; k < 3; ++k)
@@ -70,7 +73,7 @@ namespace HairStrandsLocks
 				if (shown > 0.0)
 					sum += shown * OfWidth(a_place.x / HairWidth[k], a_place.y / HairLength[k], k);
 			}
-			hairs.Shade = 1.0 + ShadeRange * sum.x + LockShadeRange * (a_seed - 0.5);
+			hairs.Shade *= 1.0 + ShadeRange * sum.x + LockShadeRange * (seed - 0.5);
 			hairs.Slope = SlopeRange * sum.y;
 			hairs.Lift = LiftRange * sum.x;
 			hairs.Edge = sum.x;
@@ -81,6 +84,7 @@ namespace HairStrandsLocks
 	// The texture's alpha with its soft edges parted into hairs. Where it is full or empty it stays so.
 	float Coverage(float a_alpha, Hairs a_hairs)
 	{
+		a_alpha = saturate(a_alpha * a_hairs.Cover);
 		return saturate(a_alpha + EdgeRange * a_hairs.Edge * 4.0 * a_alpha * (1.0 - a_alpha));
 	}
 }

@@ -47,13 +47,13 @@ namespace CardsToStrands
 		static constexpr float kGravity = 686.0f;
 
 		float gravity = 1.0f;       // share of Earth's
-		float stiffness = 5.0f;     // units: how long a piece stands out against gravity before it bends over
-		float hold = 1.0f;          // scales how firmly the hair keeps its place on the head (StrandPoint::hold)
-		float damping = 3.0f;       // 1/s: how fast motion relative to the head dies out (hair rubbing on hair)
+		float stiffness = 4.0f;     // units: how long a piece stands out against gravity before it bends over
+		float hold = 0.8f;          // scales how firmly the hair keeps its place on the head (StrandPoint::hold)
+		float damping = 2.5f;       // 1/s: how fast motion relative to the head dies out (hair rubbing on hair)
 		float airDrag = 0.8f;       // 1/s: how fast it takes on the air's speed
-		float cohesion = 0.5f;      // 0 to 1: how much hair styled side by side moves as one
+		float cohesion = 0.3f;      // 0 to 1: how much hair styled side by side moves as one
 		float friction = 0.5f;      // against the head, the body and kept hair
-		float inertia = 0.7f;       // 0 to 1: share of the head's accelerations and turns it lags behind
+		float inertia = 0.75f;      // 0 to 1: share of the head's accelerations and turns it lags behind
 		float windResponse = 1.0f;  // scales the wind's speed
 	};
 

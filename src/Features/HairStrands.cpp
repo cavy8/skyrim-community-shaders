@@ -8,6 +8,30 @@
 
 #define I18N_KEY_PREFIX "feature.hair_strands."
 
+namespace Strands
+{
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+		StyleScales,
+		fullness,
+		spread,
+		flyaways,
+		frizz,
+		width,
+		curl,
+		stiffness,
+		hold,
+		cohesion,
+		damping,
+		inertia,
+		gravity,
+		friction,
+		airDrag,
+		windResponse,
+		braidStiffness,
+		braidDamping,
+		braidInertia)
+}
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HairStrands::Settings,
 	Enable,
@@ -17,7 +41,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	OtherLook,
 	StrandDistance,
 	LockPixels,
-	FlyawayScale,
 	MaxActors,
 	DensityScale,
 	LodStart,
@@ -35,7 +58,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CardCollision,
 	Cache,
 	Prepare,
-	CacheLimit);
+	CacheLimit,
+	AutoScales);
 
 namespace
 {
@@ -56,7 +80,7 @@ namespace
 	constexpr uint kPhysicsSimple = 1;
 	constexpr uint kPhysicsAdvanced = 2;
 	constexpr float kMaxWindStrength = 3.0f;
-	constexpr float kMaxFlyawayScale = 3.0f;
+	constexpr float kMaxAutoScale = 3.0f;
 	constexpr uint kPrepareNothing = 0;
 	constexpr uint kPrepareWorn = 1;
 	constexpr uint kPrepareAll = 2;
@@ -194,7 +218,7 @@ Strands::RenderSettings HairStrands::MakeRenderSettings() const
 	result.strandDistance = settings.StrandDistance;
 	result.lockPixels = settings.LockPixels;
 	result.useCache = settings.Cache;
-	result.flyawayScale = settings.FlyawayScale;
+	result.scales = settings.AutoScales;
 	result.maxActors = settings.MaxActors;
 	result.densityScale = settings.DensityScale;
 	result.lodStart = settings.LodStart;
@@ -239,7 +263,7 @@ void HairStrands::StartPreparation()
 	if (const std::array looks{ settings.PlayerLook, settings.FollowerLook, settings.OtherLook }; std::ranges::find(looks, static_cast<uint>(Strands::ActorLook::Auto)) == looks.end())
 		look = std::ranges::find(looks, static_cast<uint>(Strands::ActorLook::Generated)) == looks.end() ? Strands::HairLook::Strands : Strands::HairLook::Generated;
 	run.resolve = [this, look, automatic = settings.AutoConvert](const Strands::HairKey& a_key) -> std::optional<Strands::StrandStyle> {
-		auto resolved = library.Resolve(a_key, 1.0f);
+		auto resolved = library.Resolve(a_key);
 		// Hair with an asset file is loaded from it.
 		if (!resolved.style.enabled || !resolved.style.asset.empty() || !(resolved.authored || automatic))
 			return std::nullopt;
@@ -336,11 +360,8 @@ void HairStrands::DrawSettings()
 	lookCombo(T(TKEY("look_followers"), "Followers"), settings.FollowerLook);
 	lookCombo(T(TKEY("look_others"), "Everyone Else"), settings.OtherLook);
 
-	if (ImGui::SliderFloat(T(TKEY("flyaway_scale"), "Flyaways and Frizz"), &settings.FlyawayScale, 0.0f, kMaxFlyawayScale, "%.2fx", ImGuiSliderFlags_AlwaysClamp) && renderer)
-		renderer->InvalidateStyles();
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("flyaway_scale_tooltip"), "Stray hairs on every hairstyle converted automatically, against the hair type's\ndefault. 0: none. Hairstyles with a style of their own keep the values saved with it."));
-	}
+	ImGui::SeparatorText(T(TKEY("automatic"), "Automatic Hairstyles"));
+	DrawAutomaticSettings();
 
 	ImGui::SeparatorText(T(TKEY("performance"), "Performance"));
 	DrawPerformanceSettings();
@@ -356,6 +377,53 @@ void HairStrands::DrawSettings()
 
 	ImGui::SeparatorText(T(TKEY("editor"), "Hairstyle Editor"));
 	DrawEditor();
+}
+
+void HairStrands::DrawAutomaticSettings()
+{
+	ImGui::TextWrapped("%s", T(TKEY("automatic_help"), "Multipliers on what automatic conversion gives each hairstyle. Hairstyles with a style of their own (saved in the editor below, or shipped with a mod) keep their values."));
+	bool changed = false;
+	const auto slider = [&](const char* a_label, float& io_scale, const char* a_tooltip) {
+		changed |= ImGui::SliderFloat(a_label, &io_scale, 0.0f, kMaxAutoScale, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", a_tooltip);
+	};
+	auto& scales = settings.AutoScales;
+	ImGui::PushID("automatic");
+	if (ImGui::TreeNodeEx(T(TKEY("automatic_strands"), "Strands"), ImGuiTreeNodeFlags_DefaultOpen)) {
+		slider(T(TKEY("scale_fullness"), "Fullness"), scales.fullness, T(TKEY("scale_fullness_tooltip"), "How thick the hair is that shows between the strands of the Strands look, where they\npart. 0: gaps show what lies behind the hair."));
+		slider(T(TKEY("scale_spread"), "Depth"), scales.spread, T(TKEY("scale_spread_tooltip"), "How far strands leave the flat cards they are cut from: a little as styled, more as the\nhair moves. 0: they stay in the plane of their card."));
+		slider(T(TKEY("scale_flyaways"), "Flyaways"), scales.flyaways, T(TKEY("scale_flyaways_tooltip"), "Stray single hairs. More of them show on hair that is moving."));
+		slider(T(TKEY("scale_frizz"), "Frizz"), scales.frizz, T(TKEY("scale_frizz_tooltip"), "Wandering of generated strands, strongest at the tips."));
+		slider(T(TKEY("scale_width"), "Strand Width"), scales.width, T(TKEY("scale_width_tooltip"), "Of generated strands."));
+		slider(T(TKEY("scale_curl"), "Curl Size"), scales.curl, T(TKEY("scale_curl_tooltip"), "Of the waves and curls of generated strands."));
+		ImGui::TreePop();
+	}
+	if (ImGui::TreeNodeEx(T(TKEY("automatic_motion"), "Motion"), ImGuiTreeNodeFlags_DefaultOpen)) {
+		slider(T(TKEY("scale_stiffness"), "Stiffness"), scales.stiffness, T(TKEY("scale_stiffness_tooltip"), "How far hair stands out against gravity before it bends over. Lower is limper."));
+		slider(T(TKEY("scale_hold"), "Hold"), scales.hold, T(TKEY("scale_hold_tooltip"), "How firmly hair on the head keeps its place. Tied hair stays put whatever this is."));
+		slider(T(TKEY("scale_cohesion"), "Cohesion"), scales.cohesion, T(TKEY("scale_cohesion_tooltip"), "How much hair styled side by side moves as one. Lower lets strands part and swing on\ntheir own."));
+		slider(T(TKEY("scale_damping"), "Damping"), scales.damping, T(TKEY("scale_damping_tooltip"), "How fast swinging dies out. Lower swings and bounces longer."));
+		slider(T(TKEY("scale_inertia"), "Inertia"), scales.inertia, T(TKEY("scale_inertia_tooltip"), "How far hair lags behind the head."));
+		slider(T(TKEY("scale_gravity"), "Gravity"), scales.gravity, T(TKEY("scale_gravity_tooltip"), "Pulls hair back into place faster."));
+		slider(T(TKEY("scale_friction"), "Friction"), scales.friction, T(TKEY("scale_friction_tooltip"), "Against the head, the body and kept hair."));
+		slider(T(TKEY("scale_air_drag"), "Air Drag"), scales.airDrag, T(TKEY("scale_air_drag_tooltip"), "How much hair streams behind at a run, and the wind's grip on it."));
+		slider(T(TKEY("scale_wind"), "Wind Response"), scales.windResponse, T(TKEY("scale_wind_tooltip"), "How much the weather's wind moves it."));
+		ImGui::TreePop();
+	}
+	if (ImGui::TreeNodeEx(T(TKEY("automatic_braids"), "Hanging Braids"))) {
+		slider(T(TKEY("scale_braid_stiffness"), "Braid Stiffness"), scales.braidStiffness, T(TKEY("scale_braid_stiffness_tooltip"), "Of braids and ponytails that swing as ropes."));
+		slider(T(TKEY("scale_braid_damping"), "Braid Damping"), scales.braidDamping, T(TKEY("scale_braid_damping_tooltip"), "How fast a braid's swinging dies out."));
+		slider(T(TKEY("scale_braid_inertia"), "Braid Inertia"), scales.braidInertia, T(TKEY("scale_braid_inertia_tooltip"), "How far a braid lags behind the head."));
+		ImGui::TreePop();
+	}
+	if (Util::Button(T(TKEY("automatic_reset"), "Reset Multipliers"))) {
+		scales = {};
+		changed = true;
+	}
+	ImGui::PopID();
+	if (changed && renderer)
+		renderer->InvalidateStyles();
 }
 
 void HairStrands::DrawPerformanceSettings()
@@ -627,6 +695,10 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 		tooltip(T(TKEY("style_frizz_tooltip"), "Random wandering of strands, strongest at the tips, in units."));
 		changed |= ImGui::SliderFloat(T(TKEY("style_flyaways"), "Flyaways"), &a_style.flyaways, 0.0f, 0.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		tooltip(T(TKEY("style_flyaways_tooltip"), "Fraction of strands that stray from the style."));
+		changed |= ImGui::SliderFloat(T(TKEY("style_fullness"), "Fullness"), &a_style.fullness, 0.0f, L::kMaxFullness, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		tooltip(T(TKEY("scale_fullness_tooltip"), "How thick the hair is that shows between the strands of the Strands look, where they\npart. 0: gaps show what lies behind the hair."));
+		changed |= ImGui::SliderFloat(T(TKEY("style_spread"), "Depth"), &a_style.spread, 0.0f, L::kMaxSpread, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		tooltip(T(TKEY("scale_spread_tooltip"), "How far strands leave the flat cards they are cut from: a little as styled, more as the\nhair moves. 0: they stay in the plane of their card."));
 		ImGui::TreePop();
 	}
 
@@ -948,11 +1020,18 @@ void HairStrands::LoadSettings(json& o_json)
 	settings.PhysicsDistance = std::clamp(settings.PhysicsDistance, 0.0f, kMaxPhysicsDistance);
 	settings.PhysicsBones = std::clamp(settings.PhysicsBones, 0.0f, 1.0f);
 	settings.WindStrength = std::clamp(settings.WindStrength, 0.0f, kMaxWindStrength);
-	settings.FlyawayScale = std::clamp(settings.FlyawayScale, 0.0f, kMaxFlyawayScale);
+	// Before 0-24-0 one multiplier scaled the stray hairs.
+	if (o_json.is_object() && !o_json.contains("AutoScales") && o_json.contains("FlyawayScale") && o_json["FlyawayScale"].is_number())
+		settings.AutoScales.flyaways = settings.AutoScales.frizz = o_json["FlyawayScale"].get<float>();
+	{
+		auto& scales = settings.AutoScales;
+		for (float* scale : { &scales.fullness, &scales.spread, &scales.flyaways, &scales.frizz, &scales.width, &scales.curl, &scales.stiffness, &scales.hold, &scales.cohesion, &scales.damping, &scales.inertia, &scales.gravity, &scales.friction, &scales.airDrag, &scales.windResponse, &scales.braidStiffness, &scales.braidDamping, &scales.braidInertia })
+			*scale = std::clamp(*scale, 0.0f, kMaxAutoScale);
+	}
 	settings.Prepare = std::min(settings.Prepare, kPrepareAll);
 	settings.CacheLimit = std::clamp(settings.CacheLimit, kMinCacheLimit, kMaxCacheLimit);
 	if (renderer) {
-		renderer->ForgetInstances();
+		renderer->InvalidateStyles();
 		if (!settings.Enable)
 			renderer->Reset();
 	}
@@ -962,7 +1041,7 @@ void HairStrands::RestoreDefaultSettings()
 {
 	settings = {};
 	if (renderer)
-		renderer->ForgetInstances();
+		renderer->InvalidateStyles();
 }
 
 #undef I18N_KEY_PREFIX

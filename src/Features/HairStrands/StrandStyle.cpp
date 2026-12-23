@@ -192,6 +192,8 @@ namespace Strands
 		a_style.curlStart = std::clamp(a_style.curlStart, 0.0f, 1.0f);
 		a_style.frizz = std::clamp(a_style.frizz, 0.0f, 1.0f);
 		a_style.flyaways = std::clamp(a_style.flyaways, 0.0f, 0.5f);
+		a_style.fullness = std::clamp(a_style.fullness, 0.0f, StyleLimits::kMaxFullness);
+		a_style.spread = std::clamp(a_style.spread, 0.0f, StyleLimits::kMaxSpread);
 
 		a_style.gravity = std::clamp(a_style.gravity, 0.0f, StyleLimits::kMaxGravity);
 		a_style.stiffness = std::clamp(a_style.stiffness, 0.0f, StyleLimits::kMaxStiffness);
@@ -221,6 +223,31 @@ namespace Strands
 		}
 	}
 
+	void ScaleStyle(StrandStyle& io_style, const StyleScales& a_scales)
+	{
+		io_style.fullness *= a_scales.fullness;
+		io_style.spread *= a_scales.spread;
+		io_style.flyaways *= a_scales.flyaways;
+		io_style.frizz *= a_scales.frizz;
+		io_style.rootWidth *= a_scales.width;
+		io_style.tipWidth *= a_scales.width;
+		io_style.waveAmplitude *= a_scales.curl;
+		io_style.curlRadius *= a_scales.curl;
+		io_style.stiffness *= a_scales.stiffness;
+		io_style.hold *= a_scales.hold;
+		io_style.cohesion *= a_scales.cohesion;
+		io_style.damping *= a_scales.damping;
+		io_style.inertia *= a_scales.inertia;
+		io_style.gravity *= a_scales.gravity;
+		io_style.friction *= a_scales.friction;
+		io_style.airDrag *= a_scales.airDrag;
+		io_style.windResponse *= a_scales.windResponse;
+		io_style.braidStiffness *= a_scales.braidStiffness;
+		io_style.braidDamping *= a_scales.braidDamping;
+		io_style.braidInertia *= a_scales.braidInertia;
+		Sanitize(io_style);
+	}
+
 	StrandStyle MakePresetStyle(HairPreset a_preset)
 	{
 		StrandStyle style{};
@@ -233,8 +260,8 @@ namespace Strands
 			style.volume = 0.25f;
 			style.frizz = 0.04f;
 			style.flyaways = 0.015f;
-			style.stiffness = 5.5f;
-			style.damping = 3.3f;
+			style.stiffness = 4.5f;
+			style.damping = 2.8f;
 			break;
 		case HairPreset::Curly:
 			style.density = 14.0f;
@@ -248,10 +275,10 @@ namespace Strands
 			style.frizz = 0.08f;
 			style.flyaways = 0.02f;
 			// Curls are springy: they keep their shape and bounce rather than swing.
-			style.stiffness = 6.5f;
-			style.damping = 4.0f;
-			style.cohesion = 0.6f;
-			style.inertia = 0.6f;
+			style.stiffness = 5.5f;
+			style.damping = 3.4f;
+			style.cohesion = 0.45f;
+			style.inertia = 0.7f;
 			break;
 		case HairPreset::Coily:
 			// Afro-textured hair: tight coils that start at the root, almost no clumping
@@ -305,9 +332,11 @@ namespace Strands
 		return style;
 	}
 
-	void ApplyPaintedCurl(StrandStyle& io_style, float a_amplitude, float a_length, bool a_coiled)
+	void ApplyPaintedCurl(StrandStyle& io_style, float a_amplitude, float a_length, bool a_coiled, const StyleScales& a_scales)
 	{
-		const auto like = MakePresetStyle(a_coiled ? HairPreset::Curly : HairPreset::Wavy);
+		auto like = MakePresetStyle(a_coiled ? HairPreset::Curly : HairPreset::Wavy);
+		ScaleStyle(like, a_scales);
+		a_amplitude *= a_scales.curl;
 		const float length = std::clamp(a_length, StyleLimits::kMinPeriod, StyleLimits::kMaxPeriod);
 		if (a_coiled) {
 			io_style.curlRadius = std::min(a_amplitude, StyleLimits::kMaxCurlRadius);
@@ -380,6 +409,8 @@ namespace Strands
 		o_json["curlStart"] = a_style.curlStart;
 		o_json["frizz"] = a_style.frizz;
 		o_json["flyaways"] = a_style.flyaways;
+		o_json["fullness"] = a_style.fullness;
+		o_json["spread"] = a_style.spread;
 		o_json["simulate"] = a_style.simulate;
 		// In objects of their own: earlier versions' motion settings were other quantities, some under
 		// the same names, and are ignored.
@@ -460,6 +491,8 @@ namespace Strands
 		ReadFloat(a_json, "curlStart", style.curlStart);
 		ReadFloat(a_json, "frizz", style.frizz);
 		ReadFloat(a_json, "flyaways", style.flyaways);
+		ReadFloat(a_json, "fullness", style.fullness);
+		ReadFloat(a_json, "spread", style.spread);
 
 		if (auto it = a_json.find("simulate"); it != a_json.end() && it->is_boolean())
 			style.simulate = it->get<bool>();
@@ -623,13 +656,11 @@ namespace Strands
 		++generation;
 	}
 
-	ResolvedStyle StyleLibrary::Resolve(const HairKey& a_key, float a_flyawayScale) const
+	ResolvedStyle StyleLibrary::Resolve(const HairKey& a_key) const
 	{
 		if (const auto entry = Find(a_key))
 			return { StyleFromJson(entry->style, GuessPreset(a_key.headPart, a_key.model, a_key.shape)), true, entry->sourceFile };
 		ResolvedStyle result{ MakePresetStyle(HairPreset::Auto), false, {} };
-		result.style.frizz *= a_flyawayScale;
-		result.style.flyaways *= a_flyawayScale;
 		// No style entry: a designer export beside the nif (hair.nif -> hair.skhair) is used as is.
 		if (!a_key.model.empty()) {
 			auto sidecar = std::filesystem::path("meshes") / a_key.model;

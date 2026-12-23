@@ -86,6 +86,8 @@ namespace Strands
 		uint32_t vertex = 0;
 		uint32_t next = 0;
 		float share = 0.0f;  // of next
+		float depth = 0.0f;  // units off the card it is cut from, along outward, where the hair has parted all the way (a single hair: further off its lock)
+		float3 outward;      // which way that is: away from the head, square to the card, and for what has a depth somewhat aside. The same on both sides of a card
 	};
 
 	/** @brief One cutting of a hair's cards into locks (CutLocks): its part of the asset's card vertices and indices. */
@@ -133,8 +135,9 @@ namespace Strands
 		std::vector<HairOrnament> ornaments;  // after the hair's own cards in both; not in the cache or a .skhair file
 		std::vector<LockSet> lockSets;        // the same cards cut into locks (CutLocks), the finest first, after the ornaments in both; nor are they in the cache or a file
 		std::vector<LockPlace> lockPlaces;    // of each vertex from the first set's on
+		std::vector<float3> cardOutward;      // LockPlace::outward of the hair's own cards; empty without locks
 		static constexpr uint32_t kStrayPoints = 10;
-		static constexpr uint32_t kStrayIndices = (kStrayPoints - 1) * 12;
+		static constexpr uint32_t kStrayIndices = (kStrayPoints - 1) * 6;
 		std::vector<CardsToStrands::ChainCurve> chains;
 		uint32_t chainBoneBase = 0;
 		uint32_t chainBoneCount = 0;

@@ -51,6 +51,13 @@ cbuffer CardDraw : register(b7)
 	// The material's UV offset (xy) and scale (zw): the depth prepass's Utility shader binds
 	// another b1, without the Lighting shader's TexcoordOffset.
 	float4 CardTexcoordOffset;
+	float RestSpread;  // how much of its depth (CardVertex::ShareDepth) hair has that lies as styled
+	float FullSpread;  // and hair that has moved far from there
+	float UnderDepth;  // units: how far under the locks this is drawn, to fill where they part; 0: these are the locks
+	float RestStrays;  // the share of the single hairs drawn that is seen on hair that lies as styled
+	float Cover;       // scales the texture's alpha
+	float Shade;       // and its colour
+	float2 CardPad2;
 };
 
 StructuredBuffer<HairStrands::CardVertex> CardVertices : register(t0);
@@ -58,6 +65,11 @@ StructuredBuffer<HairStrands::MovedCard> Movers : register(t1);
 
 // Half the width of a single hair at its root (units).
 static const float StrayHalfWidth = 0.012;
+// Some are wisps of several hairs: this share of them, and up to this much wider.
+static const float WispShare = 0.45;
+static const float WispWidth = 6.0;
+// They are hair themselves: what is painted where they left the card only says where they end.
+static const float StrayCover = 3.0;
 
 VS_OUTPUT main(uint vertexID : SV_VertexID)
 {
@@ -67,21 +79,41 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 	const HairStrands::MovedCard mover = Movers[vertex.Mover], nextMover = Movers[vertex.NextMover];
 
 	// Exact, so that every permutation puts a vertex at the same depth.
-	precise const float4 row0 = lerp(mover.Rows[0], nextMover.Rows[0], vertex.Share);
-	precise const float4 row1 = lerp(mover.Rows[1], nextMover.Rows[1], vertex.Share);
-	precise const float4 row2 = lerp(mover.Rows[2], nextMover.Rows[2], vertex.Share);
-	const float4 rest = float4(vertex.Position, 1.0);
+	precise const float share = (vertex.ShareDepth & 0xFFFF) / 65535.0;
+	precise const float4 row0 = lerp(mover.Rows[0], nextMover.Rows[0], share);
+	precise const float4 row1 = lerp(mover.Rows[1], nextMover.Rows[1], share);
+	precise const float4 row2 = lerp(mover.Rows[2], nextMover.Rows[2], share);
+	precise float4 rest = float4(vertex.Position, 1.0);
+	precise float4 previousRest = rest;
+#	if defined(HAIR_LOCKS)
+	// Locks leave the plane of their card, a little as styled and more the further they have moved; what fills
+	// in under them keeps under them.
+	precise const float parted = lerp(mover.Parted, nextMover.Parted, share);
+	{
+		precise const float3 outward = HairStrands::UnpackDirection(vertex.Outward);
+		precise const float depth = ((int)vertex.ShareDepth >> 16) / 32767.0 * 2.0;
+		precise const float under = UnderDepth * (0.35 + 0.65 * parted);
+		rest.xyz += outward * (depth * lerp(RestSpread, FullSpread, parted) - under);
+		const float previousParted = lerp(mover.PreviousParted, nextMover.PreviousParted, share);
+		previousRest.xyz += outward * (depth * lerp(RestSpread, FullSpread, previousParted) - UnderDepth * (0.35 + 0.65 * previousParted));
+	}
+#	endif
 	precise float3 position = float3(dot(row0, rest), dot(row1, rest), dot(row2, rest)) + EyeDelta;
-	float3 previousPosition = PreviousEyeDelta + float3(dot(lerp(mover.PreviousRows[0], nextMover.PreviousRows[0], vertex.Share), rest),
-													 dot(lerp(mover.PreviousRows[1], nextMover.PreviousRows[1], vertex.Share), rest), dot(lerp(mover.PreviousRows[2], nextMover.PreviousRows[2], vertex.Share), rest));
+	float3 previousPosition = PreviousEyeDelta + float3(dot(lerp(mover.PreviousRows[0], nextMover.PreviousRows[0], share), previousRest),
+													 dot(lerp(mover.PreviousRows[1], nextMover.PreviousRows[1], share), previousRest), dot(lerp(mover.PreviousRows[2], nextMover.PreviousRows[2], share), previousRest));
 	precise const float3x3 turn = float3x3(row0.xyz, row1.xyz, row2.xyz);
 #	if defined(HAIR_LOCKS)
-	// A single hair is a line: it is given its width here, square to the view. No thinner than a pixel.
+	// A single hair is a line: it is given its width here, square to the view. No thinner than a pixel. Some
+	// are seen only on hair that has moved.
+	float hairAside = 0.0;
 	if (vertex.Hair & (2u << 24)) {
 		const float along = (vertex.Place >> 16) / 256.0;
+		precise const float wisp = 1.0 + (WispWidth - 1.0) * saturate((frac((vertex.Place & 0xFFFF) * 0.6180340) - (1.0 - WispShare)) / WispShare);
 		precise const float3 across = cross(mul(turn, HairStrands::UnpackDirection(vertex.Bitangent)), position);
-		precise const float halfWidth = max(StrayHalfWidth * (1.0 - along * along), StrayPixel * length(position));
-		precise const float3 aside = across * (((vertex.Hair & (4u << 24)) ? halfWidth : -halfWidth) * rsqrt(max(dot(across, across), 1e-6)));
+		precise const float halfWidth = max(StrayHalfWidth * wisp * (1.0 - along * along), StrayPixel * length(position));
+		precise const float seen = saturate((lerp(RestStrays, 1.0, parted) * 1.1 - (vertex.Place & 0xFFFF) / 65535.0) * 10.0);
+		precise const float3 aside = across * (((vertex.Hair & (4u << 24)) ? halfWidth : -halfWidth) * seen * rsqrt(max(dot(across, across), 1e-6)));
+		hairAside = (vertex.Hair & (4u << 24)) ? halfWidth : -halfWidth;
 		position += aside;
 		previousPosition += aside;
 	}
@@ -102,9 +134,12 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 #	endif
 
 #	if defined(HAIR_LOCKS)
-	vsout.HairPlace.xy = float2((vertex.Place & 0xFFFF) / 1024.0 - 1.0, (vertex.Place >> 16) / 256.0);
+	vsout.HairPlace.xy = float2((vertex.Place & 0xFFFF) / 1024.0 - 1.0 + hairAside, (vertex.Place >> 16) / 256.0);
 	vsout.HairPlace.zw = float2((int)(vertex.Hair << 24) >> 24, (int)(vertex.Hair << 16) >> 24) / 127.0;
-	vsout.HairSeed = ((vertex.Hair >> 16) & 0xFF) / 255.0;
+	vsout.HairSeed = float3(((vertex.Hair >> 16) & 0xFF) / 255.0, (vertex.Hair & (2u << 24)) ? StrayCover : Cover, Shade);
+	// Only hair that parts wants filling in: a triangle with a corner that is no number is not drawn.
+	if (UnderDepth > 0.0 && !(vertex.Hair & (1u << 24)))
+		vsout.Position = asfloat(0x7FC00000u);
 #	endif
 
 	vsout.WorldPosition = worldPosition;

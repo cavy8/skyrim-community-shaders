@@ -35,8 +35,10 @@ namespace Strands
 	{
 		float4 rows[3];
 		float4 previousRows[3];
+		float parted;
+		float previousParted;
 	};
-	static_assert(sizeof(MovedCard) == 96);
+	static_assert(sizeof(MovedCard) == 104);
 
 	/** @brief Mirrors cbuffer StrandDraw (b7) in HairStrands/StrandLighting.hlsl. */
 	struct alignas(16) StrandDrawCB
@@ -78,9 +80,16 @@ namespace Strands
 		float3 previousEyeDelta;
 		float pad1;
 		float4 texcoordOffset;  // the material's UV offset (xy) and scale (zw)
+		float restSpread;       // how much of its depth (LockPlace::depth) hair has that lies as styled
+		float fullSpread;       // and hair that has moved far from there
+		float underDepth;       // units: how far under the locks this is drawn, to fill where they part; 0: these are the locks
+		float restStrays;       // the share of the single hairs drawn that is seen on hair that lies as styled
+		float cover;            // scales the texture's alpha
+		float shade;            // and its colour
+		float2 pad2;
 	};
 	STATIC_ASSERT_ALIGNAS_16(CardDrawCB);
-	static_assert(sizeof(CardDrawCB) == 48);
+	static_assert(sizeof(CardDrawCB) == 80);
 
 	/** @brief Mirrors GuidePoint in HairStrands/Common.hlsli: one simulated guide point (GPU only). */
 	struct GuidePoint
@@ -220,7 +229,7 @@ namespace Strands
 		float strandDistance = 1050.0f;  // past this others' hair is drawn as cards, and generated strands are thinned out
 		float lockPixels = 1.5f;         // fine locks narrower than this on screen give way to wide ones
 		bool useCache = true;            // look conversions up in the asset cache, and add new ones
-		float flyawayScale = 1.0f;       // scales the frizz and flyaways of hair without a style of its own
+		StyleScales scales;              // of hair without a style of its own
 		uint32_t maxActors = 16;
 		float densityScale = 1.0f;
 		float lodStart = 140.0f;
@@ -330,8 +339,6 @@ namespace Strands
 		void InvalidateStyles();
 		/** @brief Frees all GPU and CPU state (feature turned off). */
 		void Reset();
-		/** @brief Forgets which geometry is hair so it is classified again (keeps generated assets). */
-		void ForgetInstances();
 
 		std::vector<InstanceView> GetInstances() const;
 		RenderStats GetStats() const { return stats; }
@@ -402,7 +409,12 @@ namespace Strands
 		/** @brief Whether a card variant is compiled, without requesting it. */
 		bool HasCardVariant(uint32_t a_pixelDescriptor, bool a_locks);
 		/**
-		 * @brief Decides, once a rendered frame, whether a carried hair is drawn as strands (its locks) or as cards:
+		 * @brief Gives hair whose new look is ready that look. In the first of a rendered frame's hair passes, so that
+		 * all of them draw the same (BeginFrame runs between the depth prepass and the rest).
+		 */
+		void TakeNewLooks();
+		/**
+		 * @brief Decides, once a rendered frame, whether a hair is drawn as strands cut from its cards (its locks) or not:
 		 * by whose it is, its style and its distance, and only once the shaders for it are there.
 		 */
 		void SettleLook(Instance& a_instance);
@@ -538,7 +550,8 @@ namespace Strands
 		std::optional<uint32_t> currentCardsOnly;       // only the cards currentInstance keeps beside its strands, in this lighting permutation
 		Instance* currentShape = nullptr;
 		ShaderVariant* currentVariant = nullptr;
-		bool currentDepthOnly = false;  // a Utility pass: the strands' depth, if it writes depth
+		bool currentDepthOnly = false;        // a Utility pass: the strands' depth, if it writes depth
+		uint32_t newLooksFrame = UINT32_MAX;  // RenderFrame() of the last TakeNewLooks
 		bool cardsHidden = false;
 		REX::W32::D3D11_VIEWPORT savedViewport{};
 		bool loggedViewportMiss = false;

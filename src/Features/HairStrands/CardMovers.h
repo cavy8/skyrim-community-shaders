@@ -16,11 +16,15 @@ namespace Strands
 		uint32_t colour = 0;  // CardVertex::colour, hair and place
 		uint32_t hair = 0;
 		uint32_t place = 0;
-		uint32_t mover = 0;      // it goes with this mover...
-		uint32_t nextMover = 0;  // ...and this one,
-		float share = 0.0f;      // by this much
+		uint32_t mover = 0;       // it goes with this mover...
+		uint32_t nextMover = 0;   // ...and this one,
+		uint32_t shareDepth = 0;  // by this much (unorm16); and LockPlace::depth (snorm16 of kMostDepth)
+		uint32_t outward = 0;     // LockPlace::outward, PackDirection
+
+		static constexpr float kMostDepth = 2.0f;  // units
+		float Share() const { return static_cast<float>(shareDepth & 0xFFFFu) / 65535.0f; }
 	};
-	static_assert(sizeof(DrawnCardVertex) == 56);
+	static_assert(sizeof(DrawnCardVertex) == 60);
 
 	/** @brief Mirrors CardMover in HairStrands/Common.hlsli: a place on the hair whose motion is worked out (CardSkin.cs.hlsl). */
 	struct CardMover

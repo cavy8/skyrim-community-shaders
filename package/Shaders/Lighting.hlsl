@@ -100,7 +100,7 @@ struct RasterOutput
 	// Hair Strands: how far across and along the hair (xy), and which way it runs (zw: along TBN's first two
 	// columns). Right after TexCoord0, where CardDepth.hlsl reads them.
 	float4 HairPlace: TEXCOORD15;
-	nointerpolation float HairSeed: TEXCOORD16;
+	nointerpolation float3 HairSeed: TEXCOORD16;
 #endif
 
 #if defined(WORLD_MAP)

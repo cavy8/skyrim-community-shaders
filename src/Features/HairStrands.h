@@ -28,7 +28,6 @@ struct HairStrands : Feature
 		uint OtherLook = 4;
 		float StrandDistance = 1050.0f;  // units, as all distances: past this, hair that is not the player's is drawn as cards
 		float LockPixels = 1.5f;         // the finest locks are given up for wider ones where they would be narrower than this
-		float FlyawayScale = 1.0f;       // of hair converted without a style of its own
 		uint MaxActors = 16;
 		float DensityScale = 1.0f;
 		float LodStart = 140.0f;
@@ -45,8 +44,9 @@ struct HairStrands : Feature
 		bool BodyCollision = true;
 		bool CardCollision = true;
 		bool Cache = true;
-		uint Prepare = 1;        // ahead of time: 0 nothing, 1 the hair characters have, 2 all hair
-		uint CacheLimit = 4096;  // MB on disk
+		uint Prepare = 1;                 // ahead of time: 0 nothing, 1 the hair characters have, 2 all hair
+		uint CacheLimit = 4096;           // MB on disk
+		Strands::StyleScales AutoScales;  // of hair converted without a style of its own
 	};
 
 	virtual inline std::string GetName() override { return "Hair Strands"; }
@@ -127,6 +127,8 @@ private:
 	};
 
 	Strands::RenderSettings MakeRenderSettings() const;
+	/** @brief Draws the multipliers of the styles made automatically. */
+	void DrawAutomaticSettings();
 	void DrawPerformanceSettings();
 	void DrawPhysicsSettings();
 	void DrawCacheSettings();

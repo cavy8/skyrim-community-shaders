@@ -30,6 +30,12 @@ namespace Strands
 		constexpr float kFineLockWidth = 0.3f;             // units, as CutLocks makes the finest
 		constexpr float kStrayHalfWidth = 0.012f;          // units, as CardLighting.hlsl has it
 		constexpr float kAllFlyaways = 0.03f;              // the style's flyaways at which every single hair is drawn
+		constexpr float kMovedStrays = 3.0f;               // how many times the single hairs of hair at rest are seen on hair that has moved far
+		constexpr float kRestSpread = 0.4f;                // of the locks' depth, what hair has that lies as styled
+		constexpr float kUnderDepth = 0.4f;                // units: how far under parted locks the hair lies that fills in
+		constexpr float kUnderShade = 0.8f;                // it is in the shade of them
+		constexpr float kUnderPixels = 2.5f;               // of a unit, times lockPixels / 1.5: hair drawn no larger is not filled in,
+		constexpr float kUnderAllPixels = 4.0f;            // and all of it is where it is this large
 		constexpr float kPaintedCurlCoherence = 0.95f;     // painted locks curl as one, their strands a little apart
 		constexpr float kHiddenViewportOrigin = 30000.0f;  // past any render target, even scaled by dynamic resolution
 		constexpr float kHiddenViewportSize = 1024.0f;     // big enough to read the dynamic resolution scale back from
@@ -1022,6 +1028,8 @@ namespace Strands
 		bool locks = false;               // ...and its shaders are compiled
 		uint32_t strays = 0;              // how many of its single hairs are drawn
 		float strayPixel = 0.0f;          // CardDrawCB
+		float restStrays = 1.0f;
+		float under = 0.0f;  // how thick it is filled in under its locks with the next coarser cut of it (StrandStyle::fullness); 0: not at all
 
 		// This frame's draw parameters.
 		bool drawThisFrame = false;
@@ -1116,18 +1124,6 @@ namespace Strands
 		currentCardsOnly.reset();
 		currentShape = nullptr;
 		stats = {};
-	}
-
-	void StrandRenderer::ForgetInstances()
-	{
-		shapeSignatures.clear();
-		instances.clear();
-		ornamentHosts.clear();
-		currentPass = nullptr;
-		currentInstance = nullptr;
-		currentOrnament = nullptr;
-		currentCardsOnly.reset();
-		currentShape = nullptr;
 	}
 
 	void StrandRenderer::ClearShaders()
@@ -1486,11 +1482,6 @@ namespace Strands
 			++running;
 		}
 
-		// Hair whose new look is ready takes it here: all of a frame's passes draw the same.
-		for (auto& [geometry, instance] : instances)
-			if (instance->nextAsset && instance->nextAsset->state == Asset::State::Ready)
-				instance->asset = std::move(instance->nextAsset);
-
 		// Forget hair not drawn for a while (actors unloaded), and assets nobody uses.
 		std::erase_if(instances, [&](const auto& item) { return frame - item.second->lastSeenFrame > kInstanceEvictFrames; });
 		std::erase_if(ornamentHosts, [&](const auto& item) { return !instances.contains(item.second.hair); });
@@ -1710,7 +1701,9 @@ namespace Strands
 		a_instance.edited = false;
 		a_instance.paintedCurlFrom = 0;
 
-		auto resolved = library.Resolve(a_instance.key, settings.flyawayScale);
+		auto resolved = library.Resolve(a_instance.key);
+		if (!resolved.authored)
+			ScaleStyle(resolved.style, settings.scales);
 		a_instance.style = std::move(resolved.style);
 		a_instance.authored = resolved.authored;
 		a_instance.source = std::move(resolved.source);
@@ -1958,6 +1951,15 @@ namespace Strands
 		return it != cardVariants[a_locks].end() && it->second->Ready();
 	}
 
+	void StrandRenderer::TakeNewLooks()
+	{
+		if (std::exchange(newLooksFrame, RenderFrame()) == RenderFrame())
+			return;
+		for (auto& [geometry, instance] : instances)
+			if (instance->nextAsset && instance->nextAsset->state == Asset::State::Ready)
+				instance->asset = std::move(instance->nextAsset);
+	}
+
 	void StrandRenderer::SettleLook(Instance& a_instance)
 	{
 		if (a_instance.lookFrame == RenderFrame())
@@ -1968,6 +1970,8 @@ namespace Strands
 		a_instance.locks = a_instance.wantsLocks && HasCardVariant(a_instance.strandDescriptor, true) && GetCardDepthShader(true);
 		const float fine = settings.lockPixels * (a_instance.lockSet == 0 ? 1.0f : kLodHysteresis);
 		a_instance.lockSet = a_instance.asset->lockSets.size() > 1 && a_instance.pixelsPerUnit > 0.0f && a_instance.pixelsPerUnit * kFineLockWidth < fine ? 1 : 0;
+		const float large = settings.lockPixels / 1.5f;
+		a_instance.under = a_instance.locks ? a_instance.style.fullness * Smoothstep(kUnderPixels * large, kUnderAllPixels * large, a_instance.pixelsPerUnit) : 0.0f;
 	}
 
 	bool StrandRenderer::Simulates(const Instance& a_instance) const
@@ -2087,7 +2091,10 @@ namespace Strands
 			// Single hairs thinner than a pixel are drawn that wide, and as many fewer of them.
 			a_instance.strayPixel = 0.5f * kStrayPixels / pixelsPerUnitAtOne;
 			const float thin = std::min(kStrayHalfWidth / std::max(a_instance.strayPixel * a_instance.distance, 1e-6f), 1.0f);
-			a_instance.strays = static_cast<uint32_t>(std::lround(static_cast<float>(asset.lockSets.empty() ? 0 : asset.lockSets[a_instance.lockSet].strayCount) * std::clamp(style.flyaways / kAllFlyaways, 0.0f, 1.0f) * thin));
+			const float all = asset.lockSets.empty() ? 0.0f : static_cast<float>(asset.lockSets[a_instance.lockSet].strayCount) * thin;
+			const float rest = all * std::clamp(style.flyaways / kAllFlyaways, 0.0f, 1.0f), moved = std::min(rest * kMovedStrays, all);
+			a_instance.strays = static_cast<uint32_t>(std::lround(moved));
+			a_instance.restStrays = moved > 0.0f ? rest / moved : 1.0f;
 			return true;
 		}
 		const float thinned = std::min(settings.strandDistance, settings.lodEnd);
@@ -2272,8 +2279,8 @@ namespace Strands
 			a_instance.historyPoints = cb.pointCount;
 		}
 		if (a_instance.movedCards) {
-			// The cards and what is worn on them, or what is worn and the locks.
-			const uint32_t part = a_instance.locks ? 1 + a_instance.lockSet : 0;
+			// The cards and what is worn on them, or what is worn, the locks and what fills in under them.
+			const uint32_t part = !a_instance.locks ? 0 : 1 + 2 * a_instance.lockSet + (a_instance.under > 0.0f ? 1 : 0);
 			const bool cardHistory = haveHistory && a_instance.cardHistory && a_instance.cardHistoryPart == part;
 			ID3D11UnorderedAccessView* cardUAV = a_instance.movedCards->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &cardUAV, nullptr);
@@ -2292,8 +2299,12 @@ namespace Strands
 			const auto& locks = asset.lockFirstMovers;
 			const uint32_t cardsEnd = locks.empty() ? asset.moverCount : locks.front();
 			if (a_instance.locks) {
-				move(asset.ornamentFirstMover, cardsEnd);
-				move(locks[a_instance.lockSet], a_instance.lockSet + 1 < locks.size() ? locks[a_instance.lockSet + 1] : asset.moverCount);
+				const auto moveSet = [&](size_t a_set) { move(locks[a_set], a_set + 1 < locks.size() ? locks[a_set + 1] : asset.moverCount); };
+				const size_t next = a_instance.lockSet + 1;
+				move(a_instance.under > 0.0f && next == locks.size() ? 0 : asset.ornamentFirstMover, cardsEnd);
+				moveSet(a_instance.lockSet);
+				if (a_instance.under > 0.0f && next < locks.size())
+					moveSet(next);
 			} else {
 				move(0, cardsEnd);
 			}
@@ -3144,7 +3155,10 @@ namespace Strands
 		cb.previousEyeDelta = a_instance.skinPreviousEye - ToFloat3(shadowState.previousPosAdjust.getEye());
 		cb.texcoordOffset = drawn.texcoordOffset;
 		cb.strayPixel = a_instance.strayPixel;
-		cardCB->Update(cb);
+		cb.fullSpread = a_instance.style.spread;
+		cb.restSpread = kRestSpread * a_instance.style.spread;
+		cb.restStrays = a_instance.restStrays;
+		cb.cover = cb.shade = 1.0f;
 
 		globals::profiler->BeginPass(a_depthOnly ? "HairStrands::CardsDepth" : "HairStrands::CardsLighting");
 
@@ -3186,12 +3200,26 @@ namespace Strands
 		if (a_viewport)
 			context->RSSetViewports(1, a_viewport);
 
-		const uint32_t indexCount = a_ornament ? a_ornament->indexCount : locks ? locks->indexCount + a_instance.strays * StrandAssetData::kStrayIndices :
-		                                                                          asset.cardIndexCount;
-		context->DrawIndexed(indexCount, a_ornament ? a_ornament->firstIndex : locks ? locks->firstIndex :
-																					   0,
-			0);
-		cardTrianglesThisFrame += indexCount / 3;
+		const auto draw = [&](uint32_t a_count, uint32_t a_first) {
+			cardCB->Update(cb);
+			context->DrawIndexed(a_count, a_first, 0);
+			cardTrianglesThisFrame += a_count / 3;
+		};
+		if (locks) {
+			// What fills in under the locks first, as they may blend over it: the next coarser cut, or the cards whole.
+			if (a_instance.under > 0.0f) {
+				CardDrawCB own = cb;
+				cb.underDepth = kUnderDepth;
+				cb.cover = a_instance.under;
+				cb.shade = kUnderShade;
+				const size_t next = a_instance.lockSet + 1;
+				next < asset.lockSets.size() ? draw(asset.lockSets[next].indexCount, asset.lockSets[next].firstIndex) : draw(asset.cardIndexCount, 0);
+				cb = own;
+			}
+			draw(locks->indexCount + a_instance.strays * StrandAssetData::kStrayIndices, locks->firstIndex);
+		} else {
+			draw(a_ornament ? a_ornament->indexCount : asset.cardIndexCount, a_ornament ? a_ornament->firstIndex : 0);
+		}
 		if (a_depthOnly) {
 			drawn.cardDepthDescriptor = descriptor;
 			drawn.cardDepthFrame = RenderFrame();
@@ -3231,6 +3259,7 @@ namespace Strands
 		auto* skin = geometry->GetGeometryRuntimeData().skinInstance.get();
 		if (!skin || !skin->skinPartition || !skin->skinData)
 			return;
+		TakeNewLooks();
 		// Pixel descriptors carry no Skinned bit (the skin instance above is the test). Model-space
 		// normal permutations shade from a normal map the strands cannot follow: keep their cards.
 		const uint32_t descriptor = state->modifiedPixelDescriptor;
@@ -3319,7 +3348,7 @@ namespace Strands
 			instance->paintedCurlFrom = instance->asset->serial;
 			if (const auto& curl = instance->asset->paintedCurl)
 				for (auto* style : { &instance->style, &instance->chosen })
-					ApplyPaintedCurl(*style, curl.amplitude, curl.length, curl.coiled);
+					ApplyPaintedCurl(*style, curl.amplitude, curl.length, curl.coiled, settings.scales);
 		}
 		if (instance->asset->carried) {
 			// Nothing in it moves: as cards it is what the game draws.
@@ -3428,6 +3457,7 @@ namespace Strands
 		// Once per rendered frame, in whichever of the hair's passes comes first.
 		if (a_instance.lastSkinnedFrame != RenderFrame()) {
 			a_instance.lastSkinnedFrame = RenderFrame();
+			SettleLook(a_instance);
 			a_instance.drawThisFrame = EnsureInstanceBuffers(a_instance) && UpdateLod(a_instance, a_geometry);
 			// Only hair drawn and simulated reads its actor's head mesh and worn meshes.
 			const auto& asset = *a_instance.asset;
@@ -3481,6 +3511,7 @@ namespace Strands
 		auto* skin = geometry->GetGeometryRuntimeData().skinInstance.get();
 		if (it == instances.end() || !skin || !skin->skinPartition || !skin->skinData || it->second->skinInstance != skin || it->second->vertexCount != skin->skinPartition->vertexCount)
 			return;
+		TakeNewLooks();
 		Instance& instance = *it->second;
 
 		if (SetupOrnament(a_pass, instance, geometry, true))

@@ -32,7 +32,8 @@ namespace HairStrands
 		uint Place;  // where it lies on the hair, units: across (6.10 bits, from -1) and along (8.8 bits)
 		uint Mover;
 		uint NextMover;
-		float Share;  // of NextMover
+		uint ShareDepth;  // of NextMover (unorm16); how far off its card it lies where the hair has parted all the way (snorm16 of 2 units)
+		uint Outward;     // and which way that is
 	};
 
 	// A place on the cards drawn whose motion is worked out for the vertices about it: on kept cards (braids,
@@ -53,6 +54,8 @@ namespace HairStrands
 	{
 		float4 Rows[3];
 		float4 PreviousRows[3];  // last frame's, relative to its camera
+		float Parted;            // 0 where the hair lies as styled, to 1 where it has moved far from that
+		float PreviousParted;
 	};
 
 	// Unit vectors as two snorm16 on an octahedron unfolded to a square.

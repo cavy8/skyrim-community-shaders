@@ -123,17 +123,20 @@ namespace Strands
 		float curlStart = 0.1f;   // fraction of the strand before curls reach full radius
 		float frizz = 0.02f;
 		float flyaways = 0.01f;  // fraction of strands that stray from the style
+		// Cards cut into locks (CutLocks).
+		float fullness = 1.0f;  // how thick the hair is that fills in under the locks; 0: none
+		float spread = 1.0f;    // how far locks leave the plane of the card they are cut from
 
 		// Motion: CardsToStrands::StrandMotion, which the simulation reads every frame.
 		bool simulate = true;
 		float gravity = 1.0f;       // share of Earth's
-		float stiffness = 5.0f;     // units: how long a piece stands out against gravity before it bends over
-		float hold = 1.0f;          // how firmly hair on the head keeps its place
-		float damping = 3.0f;       // 1/s: how fast motion relative to the head dies out
+		float stiffness = 4.0f;     // units: how long a piece stands out against gravity before it bends over
+		float hold = 0.8f;          // how firmly hair on the head keeps its place
+		float damping = 2.5f;       // 1/s: how fast motion relative to the head dies out
 		float airDrag = 0.8f;       // 1/s: how fast it takes on the air's speed
-		float cohesion = 0.5f;      // 0 to 1: how much hair styled side by side moves as one
+		float cohesion = 0.3f;      // 0 to 1: how much hair styled side by side moves as one
 		float friction = 0.5f;      // against the head, the body and kept hair
-		float inertia = 0.7f;       // 0 to 1: share of the head's accelerations and turns it lags behind
+		float inertia = 0.75f;      // 0 to 1: share of the head's accelerations and turns it lags behind
 		float windResponse = 1.0f;  // how much the weather's wind moves the hair
 
 		// Motion of braids hanging on chains (CardsToStrands::ChainSettings), in the same units.
@@ -173,6 +176,8 @@ namespace Strands
 		inline constexpr float kMinPeriod = 0.2f;
 		inline constexpr float kMaxPeriod = 20.0f;
 		inline constexpr float kMaxCurlRadius = 1.5f;
+		inline constexpr float kMaxFullness = 2.0f;
+		inline constexpr float kMaxSpread = 3.0f;
 		inline constexpr float kMaxGravity = 2.0f;
 		inline constexpr float kMaxStiffness = 40.0f;
 		inline constexpr float kMaxHold = 10.0f;
@@ -186,14 +191,42 @@ namespace Strands
 	/** @brief Clamps every field to StyleLimits so a malformed style file cannot break generation. */
 	void Sanitize(StrandStyle& a_style);
 
+	/** @brief What the fields of the same names of every automatic style are multiplied by. None is a generation field, so a change shows at once. */
+	struct StyleScales
+	{
+		float fullness = 1.0f;
+		float spread = 1.0f;
+		float flyaways = 1.0f;
+		float frizz = 1.0f;
+		float width = 1.0f;  // rootWidth and tipWidth
+		float curl = 1.0f;   // waveAmplitude and curlRadius
+		float stiffness = 1.0f;
+		float hold = 1.0f;
+		float cohesion = 1.0f;
+		float damping = 1.0f;
+		float inertia = 1.0f;
+		float gravity = 1.0f;
+		float friction = 1.0f;
+		float airDrag = 1.0f;
+		float windResponse = 1.0f;
+		float braidStiffness = 1.0f;
+		float braidDamping = 1.0f;
+		float braidInertia = 1.0f;
+
+		bool operator==(const StyleScales&) const = default;
+	};
+
+	/** @brief Multiplies a style by a_scales and clamps it to StyleLimits. */
+	void ScaleStyle(StrandStyle& io_style, const StyleScales& a_scales);
+
 	/** @brief Returns the defaults of a preset (Auto returns Straight's). */
 	StrandStyle MakePresetStyle(HairPreset a_preset);
 
 	/**
 	 * @brief Gives a style the waves or curls its cards are painted with (CardsToStrands::PaintedCurl),
-	 * and the motion of hair that wavy or curly. Leaves every generation field as it is.
+	 * and the motion of hair that wavy or curly, scaled as the style already is. Leaves every generation field as it is.
 	 */
-	void ApplyPaintedCurl(StrandStyle& io_style, float a_amplitude, float a_length, bool a_coiled);
+	void ApplyPaintedCurl(StrandStyle& io_style, float a_amplitude, float a_length, bool a_coiled, const StyleScales& a_scales);
 
 	/** @brief Guesses a preset from the hair's editor ID, model path and shape name. */
 	HairPreset GuessPreset(std::string_view a_headPart, std::string_view a_model, std::string_view a_shape);
@@ -281,10 +314,9 @@ namespace Strands
 
 		/**
 		 * @brief The style of a hair shape: its authored entry's, else the asset file beside its nif, else the
-		 * automatic one.
-		 * @param a_flyawayScale Scales the frizz and flyaways of an automatic style.
+		 * automatic one (unscaled: see ScaleStyle).
 		 */
-		ResolvedStyle Resolve(const HairKey& a_key, float a_flyawayScale) const;
+		ResolvedStyle Resolve(const HairKey& a_key) const;
 
 		/**
 		 * @brief Saves a resolved style for exactly this hair (head part, model and shape) to

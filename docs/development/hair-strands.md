@@ -339,7 +339,6 @@ See [Hair cards to strands](hair-cards-to-strands.md#hair-that-is-not-loose). No
     [How the hair is worn](hair-cards-to-strands.md#how-the-hair-is-worn-studystyle).
 -   Conversions are kept on disk and made ahead of time. See
     [Hair cache](#hair-cache-assetcachecpp-preparationcpp).
--   **Flyaways and Frizz** scales the stray hairs of every automatic conversion.
 
 Update the plugin and shaders together. In game, some strands never came to rest, most of all
 those touching the body.
@@ -1010,9 +1009,13 @@ they are:
     as one flat lock and does not shear. Two locks side by side take after the same guides, each in
     somewhat other proportions (`kOwnWay`): that is what parts them when the hair swings. Where a lock meets
     hair that is not cut it goes as that does, or a crack would open beside every braid.
-4.  **Single hairs.** Up to 1,800 hairs follow the locks' middles and leave them towards the tips, as
-    camera-facing slivers of the lock's own texture. They are shuffled, so any first part of them is an even
-    thinning: how many are drawn follows from their width on screen, `flyaways` and the flyaway slider.
+4.  **Depth.** Each lock has a place of its own above or below its sheet, a tilt and a drift to the side, all
+    growing from nothing at the root (`Deepen`). A sheet's outward side is the same on all of its cards.
+5.  **Single hairs.** Up to 3,000 hairs follow the locks' middles and leave them towards the tips, to the
+    side and out of the sheet, as camera-facing slivers coloured by a lock's width of texture (one line
+    of texels would cross the gaps painted between hairs and come out dashed). They are shuffled, so any first
+    part of them is an even thinning: how many are drawn follows from their width on screen and `flyaways`.
+    Close up nearly half of them are drawn several hairs wide, as wisps.
 
 `HAIR_LOCKS` variants of `CardLighting.hlsl` and `CardDepth.hlsl` draw them. A texel of a hair texture is
 wider than several hairs, so up close the cards look smeared; `HairStrandsLocks::Draw` draws hairs of three
@@ -1021,6 +1024,20 @@ of line (the fibre direction the highlight uses), and parting the texture's soft
 before it is finer than a pixel and their mean is the texture itself, so the colour does not change with
 distance and the change to cards at `StrandDistance` has nothing to show. Both shaders must shape
 alpha alike.
+
+Locks cut from a flat card would still look like a flat card with slits in it, most of all once they
+part. Two things prevent that:
+
+-   *Parting.* `CardSkin.cs.hlsl` works out for every mover how far the hair has gone from its style
+    (`MovedCard::Parted`, 0 to 1). At rest the locks take 0.4 of their depth, so that the hair stays as its
+    artist made it; hair on the move takes all of it, and up to three times the single hairs. `spread` scales the depth.
+-   *Filling.* Under the locks the next coarser cut of the same hair is drawn (the wide set under the fine one,
+    the whole cards under the wide one), slightly deeper and darker. It parts along fewer lines, so
+    a gap between locks shows hair, not the skin or what lies behind. `fullness` sets how thick it is. Hair drawn
+    small on screen goes without: its gaps are finer than a pixel.
+
+A hair's new look or strands are taken before its first draw of the frame (`TakeNewLooks`, `SettleLook`), never
+between the game's depth prepass and the lit draw, which would use the buffers of one with the counts of the other.
 
 The vertex and index buffers of an asset hold, in order: the cards, worn ornaments, then for the fine and the
 wide set each the locks and the single hairs. The movers are in the same order, and `CardSkin.cs.hlsl` works out only
@@ -1097,18 +1114,23 @@ Per style, under `motion` in style files; the defaults are straight hair's.
 | Setting | Default | What it is |
 | --- | --- | --- |
 | `gravity` | 1 | share of Earth's |
-| `stiffness` | 5 units | how long a piece stands out against gravity before it bends over |
-| `hold` | 1 | scales how firmly hair on the head keeps its place |
-| `damping` | 3 /s | how fast motion relative to the head dies out |
+| `stiffness` | 4 units | how long a piece stands out against gravity before it bends over |
+| `hold` | 0.8 | scales how firmly hair on the head keeps its place |
+| `damping` | 2.5 /s | how fast motion relative to the head dies out |
 | `airDrag` | 0.8 /s | how fast hair takes on the air's speed |
-| `cohesion` | 0.5 | how much hair styled side by side moves as one |
+| `cohesion` | 0.3 | how much hair styled side by side moves as one |
 | `friction` | 0.5 | against the head, the body and kept hair |
-| `inertia` | 0.7 | share of the head's accelerations and turns the hair lags behind |
+| `inertia` | 0.75 | share of the head's accelerations and turns the hair lags behind |
 | `windResponse` | 1 | scales the wind |
 
 `braidMotion` holds a hanging braid's `gravity` (1), `stiffness` (9), `damping` (3) and `inertia`
 (0.5). Styles saved before `0-20-0` hold TressFX's settings, which mean nothing to this solver: they
 take their hair type's motion.
+
+**Automatic Hairstyles** in the menu (`AutoScales` in the settings, `Strands::StyleScales`) multiplies these,
+`braidMotion`'s and the render fields of every style that comes from automatic conversion, by 0 to 3. Each
+result is clamped as a style's own value is. Styles from a style file, the editor or the designer are left as they
+are. Nothing is converted again, so a change shows at once.
 
 State per instance: `HairStrands::GuideState`, 112 bytes per guide point. Per actor with body
 collision: its collision mesh (32 bytes a vertex, 16 a triangle: about 1.5 MB at the
@@ -1192,7 +1214,7 @@ with no `match` applies to all hair.
     `layerJitter` being for tied hair, see
     [Hair cards to strands](hair-cards-to-strands.md#inputs)), render (`rootWidth`,
     `tipWidth`, `waveAmplitude`, `waveLength`, `curlRadius`, `curlLength`, `curlStart`, `frizz`,
-    `flyaways`) and motion (`simulate`, and the `motion` and `braidMotion` objects; see
+    `flyaways`, and for the Strands look `fullness` and `spread`, "Depth" in the editor) and motion (`simulate`, and the `motion` and `braidMotion` objects; see
     [Settings](#settings)), and `look` (`auto`, `cards`, `strands`, `generated`), which characters set to Auto
     follow. Tooltips in the editor explain each field. Units are Skyrim units,
     about 1.4 cm. Motion fields apply live. Motion fields written before `0-20-0` are not read.
@@ -1248,8 +1270,8 @@ over the file beside the NIF.
 | Preset | What it changes |
 | --- | --- |
 | Straight | defaults: light clumping, little frizz; motion as in [Settings](#settings) |
-| Wavy | per-lock sine waves (period 4); keeps its shape a little more firmly (stiffness 5.5, damping 3.3) |
-| Curly | helical curls (radius 0.35, period 1.6; each clump winds its own way round, up to a fifth tighter or wider), strong clumping, so locks spiral together as ringlets; springy (stiffness 6.5, damping 4, cohesion 0.6, inertia 0.6) |
+| Wavy | per-lock sine waves (period 4); keeps its shape a little more firmly (stiffness 4.5, damping 2.8) |
+| Curly | helical curls (radius 0.35, period 1.6; each clump winds its own way round, up to a fifth tighter or wider), strong clumping, so locks spiral together as ringlets; springy (stiffness 5.5, damping 3.4, cohesion 0.45, inertia 0.7) |
 | Coily | tight coils from the root (radius 0.18, period 0.45), little clumping (a cloud rather than ringlets), high volume and frizz, denser and thicker strands so the scalp does not show; holds its shape (stiffness 10, hold 4, damping 8, air drag 0.5, cohesion 0.8, inertia 0.35, wind 0.4) |
 | Locs | clump pull 0.95 with twist: strands collapse into twisted ropes (locs, braids, twists); heavy, each swinging on its own (stiffness 8, damping 2.5, air drag 0.35, cohesion 0.2, wind 0.7) |
 

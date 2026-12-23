@@ -71,10 +71,13 @@ namespace Strands
 			vertex.colour = card.colour;
 			vertex.hair = card.hair;
 			vertex.place = card.place;
-			const LockPlace place = i >= locks ? a_asset.lockPlaces[i - locks] : LockPlace{ i, i, 0.0f };
+			const LockPlace place = i >= locks ? a_asset.lockPlaces[i - locks] : LockPlace{ i, i };
 			vertex.mover = moverOf(place.vertex);
 			vertex.nextMover = place.next == place.vertex ? vertex.mover : moverOf(place.next);
-			vertex.share = place.share;
+			const auto depth = static_cast<int16_t>(std::lround(std::clamp(place.depth / DrawnCardVertex::kMostDepth, -1.0f, 1.0f) * 32767.0f));
+			vertex.shareDepth = static_cast<uint32_t>(std::lround(std::clamp(place.share, 0.0f, 1.0f) * 65535.0f)) | static_cast<uint32_t>(static_cast<uint16_t>(depth)) << 16;
+			vertex.outward = PackDirection(i >= locks ? place.outward : i < a_asset.cardOutward.size() ? a_asset.cardOutward[i] :
+																										 card.normal);
 		}
 		if (ornaments == count)
 			mesh.ornamentFirstMover = static_cast<uint32_t>(mesh.movers.size());
