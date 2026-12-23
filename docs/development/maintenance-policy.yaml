@@ -102,7 +102,6 @@ features:
       - features/Hair Strands/
       - docs/development/hair-strands.md
       - docs/development/hair-cards-to-strands.md
-      - tools/hair_strands_sim_check.py
       - tools/hair_cards_to_strands/
     note: >-
       Owner request 2026-09-28: moves hair card meshes with simulated strands, or draws GPU-skinned strands in their place, inside the
@@ -112,7 +111,7 @@ features:
       double-sided TBN flip: re-check the hair_strands hunks after a Bottle sync that touches them.
       Registered before Tree Instancing, whose BSLightingShader SetupGeometry hook must wrap it.
       Not in .github/configs/shader-validation.yaml: compile
-      StrandLighting.hlsl and CardLighting.hlsl (VS and PS), CardSkin.cs.hlsl, StrandSkin.cs.hlsl, StrandSim.cs.hlsl, GuideGrid.cs.hlsl and BodySdf.cs.hlsl
+      StrandLighting.hlsl and CardLighting.hlsl (VS and PS, with and without HAIR_LOCKS), CardDepth.hlsl, CardSkin.cs.hlsl, StrandSkin.cs.hlsl, StrandSim.cs.hlsl, GuideGrid.cs.hlsl and BodySdf.cs.hlsl
       (entry points SkinVertices, Splat, Finalize) by hand with fxc after shader edits. See
       docs/development/hair-strands.md.
 
@@ -122,7 +121,7 @@ shared_integrations:
   package/Shaders/Lighting.hlsl:
     hair_strands:
       source: personal
-      anchor: "HAIR_STRANDS blocks: non-landscape base colour/normal sample (card colour without alpha, flat normal), double-sided TBN flip (unflipped TBN for ribbons), hairT (fibre tangent already follows card flow)"
+      anchor: "HAIR_STRANDS blocks: non-landscape base colour/normal sample (card colour without alpha, flat normal), double-sided TBN flip (unflipped TBN for ribbons), hairT (fibre tangent already follows card flow); HAIR_LOCKS blocks: VS_OUTPUT HairPlace/HairSeed, base colour/alpha/normal and hairT shaped by the single hairs of Locks.hlsli"
       match: ["defined(HAIR_STRANDS)", "Hair Strands:"]
   src/Feature.cpp:
     local_features:

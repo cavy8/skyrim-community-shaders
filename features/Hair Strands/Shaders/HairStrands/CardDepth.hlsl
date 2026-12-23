@@ -10,11 +10,18 @@
 // without the mip bias did that, as a blurrier mip keeps the gaps between painted strands.
 
 #include "Common/SharedData.hlsli"
+#if defined(HAIR_LOCKS)
+#	include "HairStrands/Locks.hlsli"
+#endif
 
 struct PS_INPUT
 {
 	float4 Position: SV_POSITION0;
 	float2 TexCoord0: TEXCOORD0;
+#if defined(HAIR_LOCKS)
+	float4 HairPlace: TEXCOORD15;
+	nointerpolation float HairSeed: TEXCOORD16;
+#endif
 };
 
 SamplerState SampBaseSampler : register(s0);
@@ -36,7 +43,11 @@ cbuffer AlphaTestRefCB : register(b11)
 
 void main(PS_INPUT input)
 {
-	const float alpha = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord0, SharedData::MipBias).w;
+	float alpha = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord0, SharedData::MipBias).w;
+#if defined(HAIR_LOCKS)
+	// A hair's breadth less than Lighting.hlsl's, which must keep all that is kept here.
+	alpha = HairStrandsLocks::Coverage(alpha, HairStrandsLocks::Draw(input.HairPlace.xy, input.HairSeed)) - 1.0 / 512.0;
+#endif
 	if (alpha - AlphaTestRef.x < 0 || alpha - AlphaTestRefRS < 0)
 		discard;
 }

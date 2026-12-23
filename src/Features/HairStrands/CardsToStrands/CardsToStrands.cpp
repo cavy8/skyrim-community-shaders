@@ -8381,6 +8381,12 @@ namespace CardsToStrands
 			const bool area = io_result.stats.seedingUsed == Seeding::Area;
 			if (io_result.strands.empty() || io_result.guideCount == 0 || points < 3 || (area && std::ranges::all_of(ropeOf, [](uint32_t a_s) { return a_s == Strand::kNone; }))) {
 				// Hair too short to swing: its cards, going with their bones.
+				for (uint32_t t = 0, at = 0; t < tris.size() && at < indices.size(); ++t)
+					if (std::ranges::all_of(tris[t].v, [&](uint32_t v) { return v < mesh.positions.size(); }))
+						for (int k = 0; k < 3; ++k, ++at)
+							vertices[indices[at]].flow += tris[t].flow * tris[t].area;
+				for (auto& vertex : vertices)
+					vertex.flow = vertex.flow.Normalized();
 				trim();
 				return;
 			}
@@ -8477,8 +8483,13 @@ namespace CardsToStrands
 			};
 
 			// Cards are modelled in long quads. Each edge longer than kCarryEdge is halved, whatever
-			// triangle asks, so triangles sharing it stay joined.
+			// triangle asks, so triangles sharing it stay joined. The far side of a card is often a copy of it
+			// wound the other way round: both must be divided alike, or they come through each other.
 			{
+				const auto before = [](const Vec3& a_a, const Vec3& a_b) {
+					return a_a.x != a_b.x ? a_a.x < a_b.x : a_a.y != a_b.y ? a_a.y < a_b.y :
+					                                                         a_a.z < a_b.z;
+				};
 				std::unordered_map<uint64_t, uint32_t> middles;
 				const auto middle = [&](uint32_t a_i, uint32_t a_j) -> int32_t {
 					if ((vertices[a_i].position - vertices[a_j].position).LengthSquared() <= kCarryEdge * kCarryEdge)
@@ -8541,8 +8552,15 @@ namespace CardsToStrands
 								// The edge from c to a stays whole.
 								const uint32_t ab = at(k), bc = at((k + 1) % 3);
 								stack.push_back({ ab, b, bc });
-								stack.push_back({ a, ab, bc });
-								stack.push_back({ a, bc, c });
+								const Vec3 &pa = vertices[a].position, &pc = vertices[c].position;
+								const float fromA = (pa - vertices[bc].position).LengthSquared(), fromC = (pc - vertices[ab].position).LengthSquared();
+								if (fromA != fromC ? fromA < fromC : before(pa, pc)) {
+									stack.push_back({ a, ab, bc });
+									stack.push_back({ a, bc, c });
+								} else {
+									stack.push_back({ a, ab, c });
+									stack.push_back({ ab, bc, c });
+								}
 								break;
 							}
 						}
@@ -9000,6 +9018,10 @@ namespace CardsToStrands
 				own->weight = 0.4f * whole.weight;
 				place.guides.push_back({ whole.guide, 0.3f * whole.weight, std::max(whole.along - off, 0.0f) });
 				place.guides.push_back({ whole.guide, 0.3f * whole.weight, std::min(whole.along + off, last) });
+			}
+			for (uint32_t v = 0; v < vertices.size(); ++v) {
+				vertices[v].flow = flow[v].Normalized();
+				vertices[v].loose = !kept[v] && rope[v] == Strand::kNone;
 			}
 			for (uint32_t v = 0; v < vertices.size(); ++v) {
 				const auto& place = places[placeOf[v]];

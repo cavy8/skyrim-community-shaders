@@ -10,7 +10,7 @@ namespace Strands
 	namespace
 	{
 		constexpr std::array<std::string_view, static_cast<size_t>(HairPreset::Count)> kPresetNames{ "auto", "straight", "wavy", "curly", "coily", "locs" };
-		constexpr std::array<std::string_view, static_cast<size_t>(HairLook::Count)> kLookNames = { "cards", "strands" };
+		constexpr std::array<std::string_view, static_cast<size_t>(HairLook::Count)> kLookNames = { "cards", "strands", "generated" };
 		constexpr std::array<std::string_view, static_cast<size_t>(SeedMode::Count)> kSeedNames{ "auto", "roots", "area" };
 		constexpr std::array<std::string_view, static_cast<size_t>(FlowAxis::Count)> kFlowNames{ "auto", "v", "-v", "u", "-u" };
 
@@ -91,7 +91,8 @@ namespace Strands
 	uint64_t StrandStyle::GenerationHash() const
 	{
 		uint64_t hash = 0xCBF29CE484222325ull;
-		Hash(hash, look);
+		// Cards, whole or cut into locks, come from one conversion.
+		Hash(hash, look == HairLook::Generated);
 		Hash(hash, seeding);
 		Hash(hash, flowAxis);
 		Hash(hash, density);
@@ -617,7 +618,7 @@ namespace Strands
 		++generation;
 	}
 
-	ResolvedStyle StyleLibrary::Resolve(const HairKey& a_key, HairLook a_look, float a_flyawayScale) const
+	ResolvedStyle StyleLibrary::Resolve(const HairKey& a_key, float a_flyawayScale) const
 	{
 		if (const auto entry = Find(a_key))
 			return { StyleFromJson(entry->style, GuessPreset(a_key.headPart, a_key.model, a_key.shape)), true, entry->sourceFile };
@@ -635,8 +636,6 @@ namespace Strands
 				result.source = result.style.asset;
 			}
 		}
-		if (!result.authored)
-			result.style.look = a_look;
 		return result;
 	}
 

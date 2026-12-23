@@ -1,6 +1,5 @@
 #include "AssetCache.h"
 
-#include <atomic>
 #include <bit>
 #include <cstring>
 #include <fstream>
@@ -11,16 +10,19 @@
 #pragma push_macro("NTDDI_VERSION")
 #undef NTDDI_VERSION
 #define NTDDI_VERSION 0x06020000
+#include <ShlObj.h>
 #include <compressapi.h>
 #pragma pop_macro("NTDDI_VERSION")
 #pragma comment(lib, "Cabinet.lib")
+#pragma comment(lib, "Ole32.lib")
+#pragma comment(lib, "Shell32.lib")
 
 namespace Strands
 {
 	namespace
 	{
-		constexpr char kMagic[8] = { 'C', 'S', 'H', 'A', 'I', 'R', '3', '\0' };
-		constexpr size_t kCardSkinWords = 12;  // a CardVertex's bones, guides and colour
+		constexpr char kMagic[8] = { 'C', 'S', 'H', 'A', 'I', 'R', '4', '\0' };
+		constexpr size_t kCardSkinWords = 13;  // a CardVertex's bones, guides and colour
 		constexpr const char* kExtension = ".hair";
 		constexpr uint32_t kMaxEntries = 8;                  // on one topology: heads too unlike one another to fit one from another
 		constexpr uint64_t kMaxSectionBytes = 256ull << 20;  // guards against reading a damaged file's sizes
@@ -333,7 +335,7 @@ namespace Strands
 			std::vector<std::array<uint32_t, kCardSkinWords>> cardSkin;
 			cardSkin.reserve(a_asset.cardVertices.size());
 			for (const auto& v : a_asset.cardVertices)
-				cardSkin.push_back({ v.bones01, v.bones23, v.weights, v.guides[0], v.guides[1], v.guides[2], v.along[0], v.along[1], v.along[2], v.follow[0], v.follow[1], v.colour });
+				cardSkin.push_back({ v.bones01, v.bones23, v.weights, v.guides[0], v.guides[1], v.guides[2], v.along[0], v.along[1], v.along[2], v.follow[0], v.follow[1], v.colour, v.hair });
 			out.Planes(cardSkin);
 			out.Number(static_cast<int64_t>(a_asset.cardIndices.size()));
 			int64_t index = 0;
@@ -430,6 +432,7 @@ namespace Strands
 				std::copy_n(cardSkin[i].begin() + 6, 3, v.along.begin());
 				std::copy_n(cardSkin[i].begin() + 9, 2, v.follow.begin());
 				v.colour = cardSkin[i][11];
+				v.hair = cardSkin[i][12];
 				for (size_t k = 0; v.Carried() && k < CardsToStrands::CardVertex::kGuides; ++k)
 					if (v.Guide(k) >= o_asset.guideCount)
 						return false;
@@ -765,17 +768,8 @@ namespace Strands
 	bool AssetCache::Store(const HairMeshData& a_mesh, const CacheKey& a_key, const StrandAssetData& a_asset) const
 	{
 		static_assert(std::is_trivially_copyable_v<CardsToStrands::Stats> && std::is_trivially_copyable_v<CardsToStrands::PaintedCurl> && std::is_trivially_copyable_v<StrandInfo>);
-		std::error_code ec;
-		uint32_t index = 0;
-		for (; index < kMaxEntries; ++index) {
-			// A file that does not open (cut short, or from another format) is written over.
-			const auto path = EntryPath(a_key, index);
-			if (!std::filesystem::exists(path, ec) || !Entry{}.Open(path, a_key, static_cast<uint32_t>(a_mesh.positions.size())))
-				break;
-		}
-		if (index == kMaxEntries)
+		if (directory.empty())
 			return false;
-
 		const auto mesh = PackSource(a_mesh), asset = PackAsset(a_asset);
 		std::vector<uint8_t> meshPacked, assetPacked;
 		if (!Compress(mesh, meshPacked) || !Compress(asset, assetPacked))
@@ -789,28 +783,60 @@ namespace Strands
 		header.assetPacked = assetPacked.size();
 		header.check = Hash(assetPacked, Hash(meshPacked, 0));
 
-		std::filesystem::create_directories(directory, ec);
-		static std::atomic<uint32_t> written = 0;
-		const auto path = EntryPath(a_key, index);
-		const auto temporary = directory / std::format("{}.{}.tmp", path.filename().string(), ++written);
-		{
-			std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-			file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-			file.write(reinterpret_cast<const char*>(meshPacked.data()), static_cast<std::streamsize>(meshPacked.size()));
-			file.write(reinterpret_cast<const char*>(assetPacked.data()), static_cast<std::streamsize>(assetPacked.size()));
-			file.close();
-			if (!file) {
-				std::filesystem::remove(temporary, ec);
-				return false;
-			}
+		const std::scoped_lock lock(writeMutex);
+		std::error_code ec;
+		uint32_t index = 0;
+		for (; index < kMaxEntries; ++index) {
+			// A file that does not open (cut short, or from another format) is written over.
+			const auto path = EntryPath(a_key, index);
+			if (!std::filesystem::exists(path, ec) || !Entry{}.Open(path, a_key, static_cast<uint32_t>(a_mesh.positions.size())))
+				break;
 		}
-		std::filesystem::rename(temporary, path, ec);
-		if (ec) {
-			std::error_code ignored;
-			std::filesystem::remove(temporary, ignored);
+		if (index == kMaxEntries)
+			return false;
+
+		std::filesystem::create_directories(directory, ec);
+		const auto path = EntryPath(a_key, index);
+		std::ofstream file(path, std::ios::binary | std::ios::trunc);
+		constexpr Header kUnfinished{};
+		file.write(reinterpret_cast<const char*>(&kUnfinished), sizeof(kUnfinished));
+		file.write(reinterpret_cast<const char*>(meshPacked.data()), static_cast<std::streamsize>(meshPacked.size()));
+		file.write(reinterpret_cast<const char*>(assetPacked.data()), static_cast<std::streamsize>(assetPacked.size()));
+		file.flush();
+		file.seekp(0);
+		file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+		file.close();
+		if (!file) {
+			std::filesystem::remove(path, ec);
 			return false;
 		}
 		return true;
+	}
+
+	std::filesystem::path AssetCache::DefaultDirectory()
+	{
+		wchar_t* folder = nullptr;
+		std::filesystem::path path;
+		if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder)))
+			path = std::filesystem::path(folder) / "CommunityShaders" / "HairStrands" / "Cache" / std::format("v{}", CardsToStrands::kConverterVersion);
+		CoTaskMemFree(folder);
+		return path;
+	}
+
+	void AssetCache::DropOldVersions() const
+	{
+		const auto isVersion = [](const std::string& a_name) {
+			return a_name.size() > 1 && a_name.front() == 'v' && std::ranges::all_of(a_name.substr(1), [](unsigned char c) { return std::isdigit(c) != 0; });
+		};
+		if (!isVersion(directory.filename().string()))
+			return;
+		std::vector<std::filesystem::path> old;
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it(directory.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+			if (it->path().filename() != directory.filename() && isVersion(it->path().filename().string()))
+				old.push_back(it->path());
+		for (const auto& path : old)
+			std::filesystem::remove_all(path, ec);
 	}
 
 	AssetCache::Usage AssetCache::Measure() const
@@ -873,7 +899,7 @@ namespace Strands
 		std::vector<std::filesystem::path> files;
 		std::error_code ec;
 		for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
-			if (it->path().extension() == kExtension || it->path().extension() == ".tmp")
+			if (it->path().extension() == kExtension)
 				files.push_back(it->path());
 		for (const auto& file : files)
 			std::filesystem::remove(file, ec);

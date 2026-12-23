@@ -682,7 +682,10 @@ takes no other part in binding.
 
 ### Carried cards (`CarryCards`)
 
-With `Settings::carryCards` no strand is meant to be seen: the strands say how the cards move.
+With `Settings::carryCards` no strand is meant to be seen: the strands say how the cards move. Hair Strands
+cuts the result into locks for its Strands look
+([Locks and single hairs](hair-strands.md#locks-and-single-hairs-hairlockscpp-lockshlsli)), along the direction
+of the hair each vertex is given here (`flow`) and only where it is `loose`.
 
 - **Mesh.** Every triangle is kept, in the mesh's order. Edges of hair that can move are halved until
   none is longer than 1.5 units. Vertices at one position are one *place*, so sheets welded in the
@@ -909,8 +912,8 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   docstring.
 - `synth.py`: the synthetic hairstyles.
 - `motion_check.cpp`, `chain_check.cpp` and `gpu_check.cpp`: the motion of strands and braids, and the
-  shaders against it; `carry_check.cpp` and `ornament_check.cpp`: the cards carried by strands, and
-  what is worn on them; `cache_check.cpp`, `nif_check.cpp` and `prepare_check.cpp`: the hair cache. What
+  shaders against it; `carry_check.cpp`, `lock_check.cpp` and `ornament_check.cpp`: the cards carried by
+  strands, the locks cut from them, and what is worn on them; `cache_check.cpp`, `nif_check.cpp` and `prepare_check.cpp`: the hair cache. What
   each checks is in [Hair Strands, Verifying changes](hair-strands.md#verifying-changes), and how to
   build it at the top of its file. `offline.h` and `shim/` stand in for the plugin's headers.
 - `check.py`: builds the converter, runs every case and fails on a missed limit: loose styles
@@ -983,5 +986,3 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   Elora), and box braids painted on wide cards do not swing one by one (Close). `triangleRegions`,
   `excludeUV` and `chainUV` correct them by hand.
 - Chains are 16 at most: in a curtain of more dreadlocks than that, neighbours swing together. A chain swings rigidly per segment: a braid does not twist about its own length.
-- The conversion has run on real meshes only through the command line; the game draws the
-  kept cards and chains, untested in game so far; see [Hair Strands, Verifying changes](hair-strands.md#verifying-changes).

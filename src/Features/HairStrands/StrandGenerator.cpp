@@ -93,7 +93,7 @@ namespace Strands
 			for (const auto& r : a_style.chainUV)
 				settings.chainUV.push_back({ r.minU, r.minV, r.maxU, r.maxV });
 			settings.keepWoven = a_style.keepWoven;
-			settings.carryCards = a_style.look == HairLook::Cards;
+			settings.carryCards = a_style.look != HairLook::Generated;
 			return settings;
 		}
 
@@ -123,6 +123,15 @@ namespace Strands
 			vertex.bones23 = a_vertex.bones[2] | (static_cast<uint32_t>(a_vertex.bones[3]) << 16);
 			vertex.weights = PackWeights(a_vertex.weights);
 			vertex.colour = std::bit_cast<uint32_t>(a_vertex.colour);
+			{
+				// The flow as so much of the tangent and so much of the bitangent, which need not be square to each other.
+				const float tt = a_vertex.tangent.LengthSquared(), bb = a_vertex.bitangent.LengthSquared(), tb = a_vertex.tangent.Dot(a_vertex.bitangent);
+				const float ft = a_vertex.flow.Dot(a_vertex.tangent), fb = a_vertex.flow.Dot(a_vertex.bitangent), det = tt * bb - tb * tb;
+				float a = det > 1e-6f ? (ft * bb - fb * tb) / det : 0.0f, b = det > 1e-6f ? (fb * tt - ft * tb) / det : 0.0f;
+				if (const float most = std::max(std::abs(a), std::abs(b)); most > 1e-6f)
+					vertex.hair = static_cast<uint8_t>(static_cast<int8_t>(std::lround(a / most * 127.0f))) | static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(std::lround(b / most * 127.0f)))) << 8;
+				vertex.hair |= a_vertex.loose ? 1u << 24 : 0u;
+			}
 			if (a_vertex.Carried()) {
 				const auto unorm8 = [](float a_value) { return static_cast<uint32_t>(std::lround(std::clamp(a_value, 0.0f, 1.0f) * 255.0f)); };
 				vertex.follow = { 0, (unorm8(a_vertex.share) << 16) | (unorm8(a_vertex.hold) << 24) };
@@ -227,7 +236,7 @@ namespace Strands
 		for (const auto& vertex : result.cardVertices)
 			o_asset.cardVertices.push_back(Pack(vertex));
 		o_asset.cardIndices = std::move(result.cardIndices);
-		o_asset.carried = a_style.look == HairLook::Cards;
+		o_asset.carried = a_style.look != HairLook::Generated;
 		o_asset.chains = std::move(result.chains);
 		o_asset.chainBoneBase = result.chainBoneBase;
 		o_asset.chainBoneCount = result.chainBoneCount;

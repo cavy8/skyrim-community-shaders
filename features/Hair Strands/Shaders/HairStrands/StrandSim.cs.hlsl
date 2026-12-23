@@ -150,11 +150,11 @@ namespace HairStrandsSim
 		const float3 across = HairStrandsSkin::SafeNormalize(float3(-along.y, along.x, 0.0), float3(1, 0, 0));
 		const float turn = 6.28318530718 / WindPeriod * WindTime;
 		const float s = dot(a_rest, along), side = dot(a_rest, across), z = a_rest.z;
-		const float swell = sin(66.0 * turn) * sin(26.0 * turn + 1.0);
-		const float gust = sin(0.09 * s - 214.0 * turn + 0.05 * z) + 0.5 * sin(0.21 * s - 470.0 * turn + 0.13 * side);
-		const float sway = sin(0.11 * side + 0.07 * s - 178.0 * turn) + 0.5 * sin(0.19 * z - 394.0 * turn);
-		const float lift = sin(0.13 * s - 302.0 * turn + 2.0);
-		return along * (speed * (0.75 + 0.25 * swell + 0.25 * gust)) + across * (speed * 0.25 * sway) + float3(0, 0, speed * 0.12 * lift);
+		const float swell = sin(26.0 * turn) * sin(10.0 * turn + 1.0);
+		const float gust = sin(0.05 * s - 46.0 * turn + 0.03 * z) + 0.5 * sin(0.11 * s - 98.0 * turn + 0.07 * side);
+		const float sway = sin(0.06 * side + 0.04 * s - 38.0 * turn) + 0.5 * sin(0.1 * z - 82.0 * turn);
+		const float lift = sin(0.07 * s - 62.0 * turn + 2.0);
+		return along * (speed * (0.8 + 0.25 * swell + 0.12 * gust)) + across * (speed * 0.1 * sway) + float3(0, 0, speed * 0.05 * lift);
 	}
 
 	// What the guides styled round a point pull it with: to where they are off their places, and

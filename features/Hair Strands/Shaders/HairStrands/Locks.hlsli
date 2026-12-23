@@ -1,0 +1,88 @@
+#ifndef __HAIR_STRANDS_LOCKS_HLSLI__
+#define __HAIR_STRANDS_LOCKS_HLSLI__
+
+// Single hairs on the cards of a hair drawn as strands (HAIR_LOCKS). A card texture has a few hundred
+// texels across a lock's worth of hair; up close its hairs are a blur. Each vertex says how far across
+// and how far along the hair it lies (CutLocks), and the hairs are drawn from that: three widths of them,
+// each wandering lighter and darker, higher and lower along its length, and each gone before it is too fine
+// for a pixel. Their mean is the texture as it is, so the hair keeps its colour from near to far.
+//
+// Lighting.hlsl and CardDepth.hlsl both shape the alpha with this: they must agree on it.
+
+namespace HairStrandsLocks
+{
+	static const float3 HairWidth = float3(0.13, 0.05, 0.02);  // units
+	static const float3 HairLength = float3(3.5, 2.5, 1.8);    // over which one changes, units
+	static const float3 HairShare = float3(0.45, 0.35, 0.3);
+	static const float ShadeRange = 0.4;      // how much lighter or darker one is
+	static const float LockShadeRange = 0.1;  // and a whole lock
+	static const float SlopeRange = 0.4;      // how far one leans across the hair
+	static const float LiftRange = 0.14;      // and out of line along it
+	static const float EdgeRange = 0.45;      // how far the texture's soft edges are parted into hairs
+
+	struct Hairs
+	{
+		float Shade;  // of the colour
+		float Slope;  // of the surface, across
+		float Lift;   // of the fibre, off the surface
+		float Edge;   // -1 to 1: hair or gap, where the texture is neither
+	};
+
+	float Random(int2 a_cell)
+	{
+		uint h = (uint)a_cell.x * 0x9E3779B9u ^ (uint)a_cell.y * 0x85EBCA6Bu;
+		h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
+		h = (h ^ (h >> 12)) * 0x297A2D39u;
+		return ((h ^ (h >> 15)) & 0xFFFF) / 32767.5 - 1.0;
+	}
+
+	// One hair's height at a place along it.
+	float Along(int a_hair, float a_run, int a_kind)
+	{
+		const float run = a_run + (Random(int2(a_hair, a_kind + 7919)) + 1.0) * 32.0;
+		const float j = floor(run);
+		const float f = run - j;
+		return lerp(Random(int2(a_hair * 4 + a_kind, (int)j)), Random(int2(a_hair * 4 + a_kind, (int)j + 1)), f * f * (3.0 - 2.0 * f));
+	}
+
+	// Height (x) and slope (y) of the hairs of one width.
+	float2 OfWidth(float a_across, float a_run, int a_kind)
+	{
+		const float i = floor(a_across);
+		const float f = a_across - i;
+		const float a = Along((int)i, a_run, a_kind);
+		const float b = Along((int)i + 1, a_run, a_kind);
+		return float2(lerp(a, b, f * f * (3.0 - 2.0 * f)), (b - a) * 6.0 * f * (1.0 - f) * 0.67);
+	}
+
+	// a_place: units across and along the hair. a_seed: the lock's, 0 where no hairs are drawn.
+	Hairs Draw(float2 a_place, float a_seed)
+	{
+		Hairs hairs = { 1.0, 0.0, 0.0, 0.0 };
+		// How many of each width go in a pixel.
+		const float pixel = length(float2(ddx(a_place.x), ddy(a_place.x)));
+		[branch] if (a_seed > 0.0)
+		{
+			float2 sum = 0.0;
+			[unroll] for (int k = 0; k < 3; ++k)
+			{
+				const float shown = HairShare[k] * (1.0 - smoothstep(0.25, 0.7, pixel / HairWidth[k]));
+				if (shown > 0.0)
+					sum += shown * OfWidth(a_place.x / HairWidth[k], a_place.y / HairLength[k], k);
+			}
+			hairs.Shade = 1.0 + ShadeRange * sum.x + LockShadeRange * (a_seed - 0.5);
+			hairs.Slope = SlopeRange * sum.y;
+			hairs.Lift = LiftRange * sum.x;
+			hairs.Edge = sum.x;
+		}
+		return hairs;
+	}
+
+	// The texture's alpha with its soft edges parted into hairs. Where it is full or empty it stays so.
+	float Coverage(float a_alpha, Hairs a_hairs)
+	{
+		return saturate(a_alpha + EdgeRange * a_hairs.Edge * 4.0 * a_alpha * (1.0 - a_alpha));
+	}
+}
+
+#endif  // __HAIR_STRANDS_LOCKS_HLSLI__

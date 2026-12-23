@@ -112,7 +112,7 @@ namespace
 		float damping, airDrag, cohesion, friction;
 		float carriedTurn[4], excessTurn[4];
 		Float3 excessFrom;
-		float excessPad0;
+		uint32_t firstPoint;
 		Float3 excessTo;
 		float excessPad1;
 		Float3 wind;

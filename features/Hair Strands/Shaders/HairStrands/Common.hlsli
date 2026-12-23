@@ -35,6 +35,8 @@ namespace HairStrands
 		uint Along[3];   // where along each it is, in points, 5.11 bits each
 		uint Follow[2];  // how much of each, six unorm8 (0: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
 		uint Color;      // RGBA8
+		uint Hair;       // the way the hair on it runs along Tangent and Bitangent (snorm8 each), then the unorm8 of its lock (0: no single hairs are drawn on it), then flags: 2 on a single hair, 4 its other side
+		uint Place;      // where it lies on the hair, units: across (6.10 bits, from -1) and along (8.8 bits)
 	};
 
 	// A card vertex as drawn (CardSkin.cs.hlsl).

@@ -76,8 +76,8 @@ namespace Strands
 	/** @brief Mirrors cbuffer CardDraw (b7) in HairStrands/CardLighting.hlsl. */
 	struct alignas(16) CardDrawCB
 	{
-		float3 eyeDelta;  // skinning camera to this pass's camera
-		float pad0;
+		float3 eyeDelta;   // skinning camera to this pass's camera
+		float strayPixel;  // half the least width a single hair is drawn with, per unit of distance
 		float3 previousEyeDelta;
 		float pad1;
 		float4 texcoordOffset;  // the material's UV offset (xy) and scale (zw)
@@ -156,7 +156,7 @@ namespace Strands
 		float4 carriedTurn;
 		float4 excessTurn;
 		float3 excessFrom;
-		float excessPad0;
+		uint32_t firstPoint;  // of the card vertices skinned
 		float3 excessTo;
 		float excessPad1;
 
@@ -184,14 +184,33 @@ namespace Strands
 	STATIC_ASSERT_ALIGNAS_16(SkinCB);
 	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 128);
 
+	/** @brief Whose hair it is: each has a look of its own. */
+	enum class ActorGroup : uint32_t
+	{
+		Player,
+		Follower,
+		Other,
+		Count
+	};
+
+	/** @brief How the hair of a group is drawn. */
+	enum class ActorLook : uint32_t
+	{
+		Game,       // as the game has it: not converted
+		Cards,      // its cards, moved by simulated strands
+		Strands,    // the same cut into locks and drawn as single hairs
+		Generated,  // ribbons generated along the cards, in place of them (HairLook::Generated)
+		Count
+	};
+
 	/** @brief Global options the renderer reads every frame (owned by the HairStrands feature). */
 	struct RenderSettings
 	{
 		bool autoConvert = true;
-		HairLook look = HairLook::Cards;  // of hair without a style of its own
-		bool useCache = true;             // look conversions up in the asset cache, and add new ones
-		float flyawayScale = 1.0f;        // scales the frizz and flyaways of hair without a style of its own
-		bool playerOnly = false;
+		std::array<ActorLook, static_cast<size_t>(ActorGroup::Count)> look{ ActorLook::Strands, ActorLook::Strands, ActorLook::Strands };
+		float strandDistance = 500.0f;  // past this others' hair is drawn as cards
+		bool useCache = true;           // look conversions up in the asset cache, and add new ones
+		float flyawayScale = 1.0f;      // scales the frizz and flyaways of hair without a style of its own
 		uint32_t maxActors = 6;
 		float densityScale = 1.0f;
 		float lodStart = 150.0f;
@@ -204,7 +223,7 @@ namespace Strands
 
 		bool physics = true;
 		float physicsDistance = 400.0f;  // simulation fades out over the last quarter of this
-		float smpGuidance = 0.35f;       // how much bone (SMP) motion, beyond the head's, moves the targets
+		float physicsBones = 0.0f;       // how much the bones a physics mod gives hair move it: else they go with the head
 		float windStrength = 1.0f;
 		bool collision = true;
 		bool simpleCollision = false;  // simple physics: the body is bone capsules, no collision mesh is built
@@ -350,6 +369,8 @@ namespace Strands
 		static bool DrawsStrands(const Instance& a_instance);
 		/** @brief The shape that converts a_hosted's hair (the first of its group, same actor, same mesh counts), if seen. */
 		Instance* FindGroupHost(const Instance& a_hosted) const;
+		/** @brief True while the hair a layer or a hosted shape goes with is being drawn too. */
+		bool HasMainHair(const Instance& a_instance) const;
 		/** @brief True if a_hosted's host drew strands this frame or the last. */
 		bool HostDrawsStrands(const Instance& a_hosted) const;
 		void HideCards(RE::BSRenderPass* a_pass);
@@ -362,11 +383,20 @@ namespace Strands
 		ShaderVariant* FindVariant(uint32_t a_pixelDescriptor);
 		/**
 		 * @brief The shaders that draw the cards a hair keeps (CardLighting.hlsl) in a lighting
-		 * permutation, compiling them on first request; null until ready.
+		 * permutation, compiling them on first request; null until ready. a_locks: drawn as strands (HAIR_LOCKS).
 		 */
-		ShaderVariant* GetCardVariant(uint32_t a_pixelDescriptor);
+		ShaderVariant* GetCardVariant(uint32_t a_pixelDescriptor, bool a_locks);
 		/** @brief The kept cards' depth prepass pixel shader (CardDepth.hlsl), compiling it on first request; null until ready. */
-		ID3D11PixelShader* GetCardDepthShader();
+		ID3D11PixelShader* GetCardDepthShader(bool a_locks);
+		/** @brief Whether a card variant is compiled, without requesting it. */
+		bool HasCardVariant(uint32_t a_pixelDescriptor, bool a_locks);
+		/**
+		 * @brief Decides, once a rendered frame, whether a carried hair is drawn as strands (its locks) or as cards:
+		 * by whose it is, its style and its distance, and only once the shaders for it are there.
+		 */
+		void SettleLook(Instance& a_instance);
+		/** @brief True if the guides of a_instance are simulated this frame, given their shader. */
+		bool Simulates(const Instance& a_instance) const;
 		/**
 		 * @brief Steps the chains a hair's hanging braids swing on, on the strands' clock, and
 		 * appends their joints to this frame's palette rows as bones after the skin instance's.
@@ -456,8 +486,8 @@ namespace Strands
 
 		std::mutex variantMutex;
 		std::unordered_map<uint32_t, std::shared_ptr<ShaderVariant>> variants;
-		std::unordered_map<uint32_t, std::shared_ptr<ShaderVariant>> cardVariants;
-		std::shared_ptr<ShaderVariant> cardDepth;  // pixel shader only
+		std::array<std::unordered_map<uint32_t, std::shared_ptr<ShaderVariant>>, 2> cardVariants;  // [1]: with HAIR_LOCKS
+		std::array<std::shared_ptr<ShaderVariant>, 2> cardDepth;                                   // pixel shader only
 
 		std::mutex computeShaderMutex;
 		ComputeShader skinShader;

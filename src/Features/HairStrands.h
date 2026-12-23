@@ -22,9 +22,12 @@ struct HairStrands : Feature
 	{
 		bool Enable = true;
 		bool AutoConvert = true;
-		uint Look = 0;              // Strands::HairLook of hair converted automatically
-		float FlyawayScale = 1.0f;  // of hair converted without a style of its own
-		bool PlayerOnly = false;
+		// Strands::ActorLook of each Strands::ActorGroup's hair.
+		uint PlayerLook = 2;
+		uint FollowerLook = 2;
+		uint OtherLook = 2;
+		float StrandDistance = 500.0f;  // past this, hair that is not the player's is drawn as cards
+		float FlyawayScale = 1.0f;      // of hair converted without a style of its own
 		uint MaxActors = 6;
 		float DensityScale = 1.0f;
 		float LodStart = 150.0f;
@@ -36,7 +39,7 @@ struct HairStrands : Feature
 		uint MaxStrandsPerFrame = 200000;
 		uint PhysicsMode = 2;  // 0 off, 1 simple (bone capsules for the body), 2 advanced (what the character wears)
 		float PhysicsDistance = 400.0f;
-		float SmpGuidance = 0.35f;
+		float PhysicsBones = 0.0f;  // how much the bones a physics mod gives hair move it
 		float WindStrength = 1.0f;
 		bool BodyCollision = true;
 		bool CardCollision = true;
@@ -59,7 +62,7 @@ struct HairStrands : Feature
 				T("feature.hair_strands.key_feature_3", "In-game hairstyle editor; authored styles can replace automatic conversion"),
 				T("feature.hair_strands.key_feature_4", "Follows the hair's bones and physics, and uses every hair lighting feature"),
 				T("feature.hair_strands.key_feature_6", "Strand physics that keeps each hairstyle's shape: gravity, inertia, wind and body collision, guided by SMP hair physics where present"),
-				T("feature.hair_strands.key_feature_5", "Distance LOD, actor and strand budgets keep the cost bounded") } };
+				T("feature.hair_strands.key_feature_5", "Strands, moving cards or the game's own hair, chosen for the player, followers and everyone else, and by distance") } };
 	}
 
 	/** @brief Installs the Lighting and Utility shader SetupGeometry/RestoreGeometry hooks and loads the style files. */
@@ -142,7 +145,7 @@ private:
 	void WatchPreparation();
 
 	Strands::StyleLibrary library;
-	Strands::AssetCache cache{ Strands::StyleLibrary::GetDirectory() / "Cache" };
+	Strands::AssetCache cache{ Strands::AssetCache::DefaultDirectory() };
 	std::unique_ptr<Strands::StrandRenderer> renderer;
 	std::unique_ptr<Strands::Preparation> preparation;  // after what it uses, so its workers end first
 	bool dataLoaded = false;

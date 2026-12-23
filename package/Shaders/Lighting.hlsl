@@ -96,6 +96,13 @@ struct RasterOutput
 #endif  // (defined (PROJECTED_UV) && !defined(SKINNED)) || defined(LANDSCAPE)
 		TexCoord0: TEXCOORD0;
 
+#if defined(HAIR_LOCKS)
+	// Hair Strands: how far across and along the hair (xy), and which way it runs (zw: along TBN's first two
+	// columns). Right after TexCoord0, where CardDepth.hlsl reads them.
+	float4 HairPlace: TEXCOORD15;
+	nointerpolation float HairSeed: TEXCOORD16;
+#endif
+
 #if defined(WORLD_MAP)
 	float3 InputPosition: TEXCOORD4;
 #endif
@@ -1788,6 +1795,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.rgb = Color::Albedo(baseColor.rgb);
 	normal.xyz = float3(0.5, 0.5, 1.0);
 #		endif
+#		if defined(HAIR_LOCKS)
+	// Hair Strands: single hairs, finer than the texture's, along those painted on it.
+	const HairStrandsLocks::Hairs hairLock = HairStrandsLocks::Draw(input.HairPlace.xy, input.HairSeed);
+	const float2 hairLockFlow = input.HairPlace.zw * rsqrt(max(dot(input.HairPlace.zw, input.HairPlace.zw), 1e-6));
+	baseColor.rgb *= hairLock.Shade;
+	baseColor.w = HairStrandsLocks::Coverage(baseColor.w, hairLock);
+	normal.xy += 0.5 * hairLock.Slope * float2(-hairLockFlow.y, hairLockFlow.x);
+#		endif
 #		if defined(TRUE_PBR)
 	MESH_TV_SAMPLE_BIAS(rawRMAOS, TexRMAOSSampler, SampRMAOSSampler, diffuseUv);
 	rawRMAOS *= float4(PBRParams1.x, 1, 1, PBRParams1.z);
@@ -2330,6 +2345,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 hairT = 0;
 	hairT = useHairFlowMap ? normalize(mul(tbn, sampledHairFlow)) : Bitangent;
 	hairT = Hair::ReorientTangent(hairT, worldNormal);
+#		endif
+#		if defined(HAIR_LOCKS)
+	// Hair Strands: along the painted hair, and no two hairs quite in line, which parts the highlight.
+	if (dot(input.HairPlace.zw, input.HairPlace.zw) > 0.01) {
+		const float3 hairLockT = float3(dot(input.TBN0.xy, hairLockFlow), dot(input.TBN1.xy, hairLockFlow), dot(input.TBN2.xy, hairLockFlow));
+		hairT = Hair::ReorientTangent(normalize(hairLockT), worldNormal);
+	}
+	hairT = normalize(hairT + worldNormal * hairLock.Lift);
 #		endif
 
 	if (SharedData::hairSpecularSettings.Enabled) {

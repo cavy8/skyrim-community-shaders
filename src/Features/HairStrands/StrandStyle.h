@@ -28,11 +28,12 @@ namespace Strands
 		Count
 	};
 
-	/** @brief What is seen of converted hair. */
+	/** @brief What converted hair may be drawn as. How it is depends on who wears it, too (ActorLook). */
 	enum class HairLook : uint32_t
 	{
-		Cards,    // the hair's own cards, bent and carried by simulated strands
-		Strands,  // strands in place of the cards
+		Cards,      // the hair's own cards alone, moved by simulated strands
+		Strands,    // the same cards cut into locks, where strands are chosen for its wearer
+		Generated,  // ribbons generated along the cards, in place of them; braids, ties and buns stay cards
 		Count
 	};
 
@@ -279,10 +280,9 @@ namespace Strands
 		/**
 		 * @brief The style of a hair shape: its authored entry's, else the asset file beside its nif, else the
 		 * automatic one.
-		 * @param a_look         The look of an automatic style.
 		 * @param a_flyawayScale Scales the frizz and flyaways of an automatic style.
 		 */
-		ResolvedStyle Resolve(const HairKey& a_key, HairLook a_look, float a_flyawayScale) const;
+		ResolvedStyle Resolve(const HairKey& a_key, float a_flyawayScale) const;
 
 		/**
 		 * @brief Saves a resolved style for exactly this hair (head part, model and shape) to

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <mutex>
 #include <string>
 
 #include "HairMesh.h"
@@ -26,9 +27,13 @@ namespace Strands
 	 * head at hand: every strand point, card vertex and chain joint moves as the mesh round it did. A mesh too far from
 	 * every entry on its topology is converted and becomes another entry.
 	 *
-	 * Entries are compressed and quantised (a point to 1/1024 of a unit), and written to a temporary
-	 * file first, so a reader never sees half of one. Loading one sets its write time, which Trim goes by.
-	 * Safe to use from any thread.
+	 * Entries are compressed and quantised (a point to 1/1024 of a unit). One is written in place, its header
+	 * last, so what is there of it before then opens as nothing. Loading one sets its write time, which Trim
+	 * goes by. Safe to use from any thread.
+	 *
+	 * The directory is outside the game's (DefaultDirectory): a mod manager that shows the game a virtual Data
+	 * folder keeps a list of its files that every thread reads and each file made or renamed there changes, and
+	 * thousands made from several threads have crashed the game in it.
 	 */
 	class AssetCache
 	{
@@ -42,6 +47,9 @@ namespace Strands
 
 		explicit AssetCache(std::filesystem::path a_directory) :
 			directory(std::move(a_directory)) {}
+
+		/** @brief This converter version's directory under the user's local application data; empty if there is none. */
+		static std::filesystem::path DefaultDirectory();
 
 		/** @brief The key of a mesh with its coverage and flow map decoded, converted with a style whose GenerationHash is a_style. */
 		static CacheKey MakeKey(const HairMeshData& a_mesh, uint64_t a_style);
@@ -60,6 +68,8 @@ namespace Strands
 		};
 		/** @brief Counts the files; reads the directory. */
 		Usage Measure() const;
+		/** @brief Deletes the directories other converter versions left beside this one's: nothing in them is looked up again. */
+		void DropOldVersions() const;
 		/** @brief Deletes the entries unused the longest until the rest take at most a_bytes. */
 		void Trim(uint64_t a_bytes) const;
 		/** @brief Deletes every entry. */
@@ -69,5 +79,6 @@ namespace Strands
 		std::filesystem::path EntryPath(const CacheKey& a_key, uint32_t a_index) const;
 
 		std::filesystem::path directory;
+		mutable std::mutex writeMutex;  // one entry is written at a time
 	};
 }

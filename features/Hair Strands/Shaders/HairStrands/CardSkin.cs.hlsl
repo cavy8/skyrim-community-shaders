@@ -118,7 +118,7 @@ float3 KeepOut(float3 a_p, float3 a_target, bool a_previous)
 }
 
 [numthreads(64, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
-	const uint id = dispatchID.x;
+	const uint id = FirstPoint + dispatchID.x;
 	if (id >= PointCount)
 		return;
 	const HairStrands::CardVertex vertex = CardVertices[id];

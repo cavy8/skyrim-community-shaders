@@ -56,7 +56,7 @@ cbuffer SkinCB : register(b0)
 	float4 CarriedTurn;  // the part of a step's turn that hair does not lag behind
 	float4 ExcessTurn;   // what of the frame's turn is too fast for hair to lag behind at all,
 	float3 ExcessFrom;   // about this camera-relative point of last frame,
-	float ExcessPad0;
+	uint FirstPoint;     // CardSkin.cs.hlsl: the first of the card vertices skinned
 	float3 ExcessTo;  // which goes here
 	float ExcessPad1;
 

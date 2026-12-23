@@ -1,17 +1,26 @@
 # Hair Strands
 
-Makes hair move. Hair card meshes are converted into strands at runtime; the strands are simulated
-and either carry the hair's own cards or are drawn in place of them. Personal feature, added
-2026-09-28 (Alpha).
+Makes hair move. Hair card meshes are converted at runtime into simulated strands (guides); what the
+guides move and what is drawn depends on the look. Personal feature, added 2026-09-28 (Alpha).
 
-A style's **Appearance** (`HairLook`) says which:
+The player, followers (`IsPlayerTeammate`) and everyone else each have a look of their own
+(`PlayerLook`, `FollowerLook`, `OtherLook`: `ActorLook`):
 
--   **Original cards, moving** (`Cards`, the default): the game draws the hairstyle exactly as its
-    artist made it, texture, layering and tips included, and unseen strands move every vertex. At
-    rest nothing differs from the game's own hair. See [Carried cards](#carried-cards-cardskincshlsl-cardlightinghlsl).
--   **Strands** (`Strands`): ribbons grown from the cards are drawn instead. Hair with a style of its
-    own or a `.skhair` from the designer keeps the appearance saved with it. What follows about
-    strand drawing, strand counts and strand shape is about this one.
+-   **As the game has it** (`Game`): the feature leaves their hair alone.
+-   **Cards, moving** (`Cards`): the hairstyle exactly as its artist made it, texture, layering and
+    tips included, and unseen strands move every vertex. At rest nothing differs from the game's own
+    hair. See [Carried cards](#carried-cards-cardskincshlsl-cardlightinghlsl).
+-   **Strands** (`Strands`, the default): the same cards cut into thin locks along the hair painted on
+    them, with single hairs drawn on the locks and loose off them. See
+    [Locks and single hairs](#locks-and-single-hairs-hairlockscpp-lockshlsli).
+-   **Generated strands (experimental)** (`Generated`): ribbons grown from the cards are drawn in place
+    of them. `.skhair` files from the designer are always drawn this way. What follows about strand
+    drawing, strand counts and strand shape is about this look.
+
+Cards and Strands are one conversion: `HairLook` on a style only says which of its triangles are drawn,
+so hair changes from one to the other without converting again. That is also the distance step: past
+`StrandDistance` everyone but the player goes from Strands to Cards, and past `LodEnd` to the game's own
+hair. A style may insist on a look (its **Appearance**): always cards, or always generated strands.
 
 The first in-game run (2026-09-28, `0-1-0`) showed three faults, fixed in `0-1-1`:
 
@@ -471,6 +480,11 @@ Shaders are in `features/Hair Strands/Shaders/HairStrands/`.
     the layer's strand permutation has compiled, the blended pass draws the strands as before,
     over the prepass depth. Blended hair without an alpha-tested layer is still drawn forward
     with no prepass depth.
+-   **What a shape is can change.** The same hairstyle put on again is there beside the one it replaces for a
+    moment and is taken for its layer. So a shape that is not hair, or that goes with hair which is not being
+    drawn (`HasMainHair`), is classified again after 10 frames, then ever more rarely.
+    Putting a hairstyle on also lists its extra parts among the character's own head parts, so a part is
+    looked for among the others' extra parts even when it is listed itself.
 -   **Effect shaders over the hair are hidden with the cards.** A magic effect membrane or
     an overlay such as Dirt and Blood's draws the hair's own geometry again with
     `BSEffectShader`, so it traces the cards. A hook on `BSEffectShader` slots 6 and 7
@@ -652,6 +666,9 @@ earlier, kept for the history of the fixes they mention.
 
 ## LOD and budget
 
+The Strands look goes to Cards past `StrandDistance`, except on the player, and every look goes to the game's
+own hair past `LodEnd` (with 5% hysteresis). The rest of this section is about Generated strands.
+
 -   Per frame, `BeginFrame` ranks last frame's hair (the player first, then the nearest).
     It allows up to `MaxActors`, and scales strand counts to fit `MaxStrandsPerFrame`.
     Everything else keeps its cards.
@@ -661,7 +678,6 @@ earlier, kept for the history of the fixes they mention.
     fraction drops further, because the VS widens thin strands to the pixel floor anyway.
     The floor counts rendered pixels (the dynamic-resolution height, so an upscaler's
     lower render resolution is accounted for), not output pixels.
-    Past `LodEnd` (with 5% hysteresis) the cards come back.
 -   Curve detail (render points per control segment) comes from the curl or wave period
     up close and falls to 1 at `LodEnd`, capped by `MaxSubdivisions`.
 -   The compute pass skins only the drawn prefix. Cost scales with drawn strands × points.
@@ -927,6 +943,46 @@ thick it is stiffer: `StrandInfo::Stiffness` scales the style's stiffness by the
 to the power 2/3 (as the length at which a beam bends under its weight does), up to 2.5 times. The
 CPU chains below are for the Strands look.
 
+### Locks and single hairs (`HairLocks.cpp`, `Locks.hlsli`)
+
+The Strands look has to keep what the artist did, which strands grown from scratch never quite did, and
+still part, fray and catch the light as hair. So the cards themselves are cut. `CutLocks` runs when a
+conversion is loaded for hair that shows strands (it is not cached) and appends to its cards, which stay as
+they are:
+
+1.  **Where the hair runs.** The converter gives every card vertex the direction of the hair painted
+    there. Over each connected sheet two values are fitted by least squares (conjugate gradients): one
+    rising by a unit per unit *across* the hair and level along it, one the other way round. The first
+    is held to the flow much harder than to an even rise: a cut that leaves the painted hair shows, a lock
+    that widens does not. Both sides of a card, and cards modelled twice, count as one sheet, or the copies
+    would part along different lines.
+2.  **Cuts.** Every triangle is split where the first value crosses uneven steps of about 0.3 units (4 mm).
+    A vertex close to a cut is moved onto it (in that value, not in space), so there are no slivers. At
+    rest the locks lie edge to edge and are the cards, to the last pixel. Triangles of braids, buns, ties
+    and hair on the scalp (nothing in them both carried and loose) are not cut. Too many vertices on a
+    dense mesh widens the steps (`kMostVertices`).
+3.  **What moves a lock.** All of a lock at one distance along it gets the same mix of guides, so it bends
+    as one flat lock and does not shear. Two locks side by side take after the same guides, each in
+    somewhat other proportions (`kOwnWay`): that is what parts them when the hair swings. Where a lock meets
+    hair that is not cut it goes as that does, or a crack would open beside every braid.
+4.  **Single hairs.** Up to 1,800 hairs follow the locks' middles and leave them towards the tips, as
+    camera-facing slivers of the lock's own texture. They are shuffled, so any first part of them is an even
+    thinning: how many are drawn follows from their width on screen, `flyaways` and the flyaway slider.
+
+`HAIR_LOCKS` variants of `CardLighting.hlsl` and `CardDepth.hlsl` draw them. A texel of a hair texture is
+wider than several hairs, so up close the cards look smeared; `HairStrandsLocks::Draw` draws hairs of three
+widths from the vertex's place across and along the hair: lighter and darker, leaning (the normal), out
+of line (the fibre direction the highlight uses), and parting the texture's soft edges. Each width fades
+before it is finer than a pixel and their mean is the texture itself, so the colour does not change with
+distance and the change to cards at `StrandDistance` has nothing to show. Both shaders must shape
+alpha alike.
+
+The vertex and index buffers of an asset hold, in order: the cards, worn ornaments, the locks, the single
+hairs. `CardSkin.cs.hlsl` skins only the part in use (`FirstPoint`). Locks have five to ten times the cards'
+vertices: a typical long hair takes some 20 MB on the GPU against 3 for its cards, and each head wearing it
+some 5 MB against 1. So hair of a group set to Cards is loaded without them, and past `StrandDistance` a head
+keeps a buffer for its cards only.
+
 ### Chains (hanging braids)
 
 With the Strands look, a braid, plait or bound tail hanging free is kept as cards and skinned to a chain of joints
@@ -1021,7 +1077,10 @@ the camera's move each frame.
 ## Hair cache (`AssetCache.cpp`, `Preparation.cpp`)
 
 Converting a hair takes 0.2 to 2 seconds of one core; loading a conversion takes 10 to 50 ms.
-Conversions are kept in `HairStrands/Cache` beside the style files, one compressed file each.
+Conversions are kept in `%LOCALAPPDATA%\CommunityShaders\HairStrands\Cache\v<converter version>`, one
+compressed file each. Not in the game's Data folder: Mod Organizer 2 shows that folder through a
+virtual file system that keeps its own list of what is in it, and creating and renaming thousands of files
+there from several threads while the game loads crashed the game. Folders of other converter versions are deleted.
 
 -   **The key** is what the conversion depends on but for where the vertices are: texture
     coordinates and triangles, the texture's alpha and shade as the converter reads them, the flow
@@ -1157,14 +1216,17 @@ strands most: raise `density` or the root width for it.
 
 ## Shared-file hunks
 
-Both are in `Lighting.hlsl`, both are additive, and both are gated on `HAIR_STRANDS`. Only
-`StrandLighting.hlsl` defines that, so card permutations compile unchanged.
+All are in `Lighting.hlsl`, all are additive. The first two are gated on `HAIR_STRANDS`, which only
+`StrandLighting.hlsl` defines, the third on `HAIR_LOCKS`, which only `CardLighting.hlsl`'s lock variant
+does, so the game's permutations compile unchanged.
 
 1. After the non-landscape base colour and normal sample: strands take the colour at `t0`
    (their own colour texture, see above; `HAIR_STRANDS_COLOR_MIP_BIAS` is 0) with alpha 1
    and a flat normal.
 2. After the double-sided TBN flip: strands restore the unflipped TBN, because a
    camera-facing ribbon has no back side.
+3. `VS_OUTPUT` carries where on the hair a pixel lies (`HairPlace`, `HairSeed`); the base colour, alpha,
+   normal and hair tangent are shaped by the single hairs there.
 
 `StrandLighting.hlsl` also `#undef`s `DO_ALPHA_TEST`, which only gates discards in
 `Lighting.hlsl`, and supplies its own VS, compiling `Lighting.hlsl` with `VSHADER` undefined.
@@ -1205,6 +1267,9 @@ permutation bit.
         it. It fails a hair whose cards are not the mesh's own, of which 4% of the edges reach 1.5 times
         their length, or whose cards come through a quarter of the time. Run it over many hairs: one hairstyle
         breaking says more than the average.
+    -   `lock_check.cpp mesh.ctsm...` cuts converted hairs into locks: at rest they must be the cards again (area
+        in space and in the texture), both sides of a card and the pieces of a lock must go alike, and single
+        hairs must be unbroken.
     -   `ornament_check.cpp hair.ctsm shape.ctsm...` puts shapes on a converted hair and prints how much of
         each goes with it, and what tears.
     -   `gpu_check.cpp` runs `GuideGrid`, `StrandSim`, `StrandSkin` and `StrandLighting`'s vertex shader

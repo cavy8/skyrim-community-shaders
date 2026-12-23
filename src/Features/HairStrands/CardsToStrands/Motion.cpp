@@ -758,15 +758,16 @@ namespace CardsToStrands
 			return {};
 		const Vec3 along = a_wind / speed;
 		const Vec3 across = SafeNormalize(Vec3(-along.y, along.x, 0.0f), Vec3(1.0f, 0.0f, 0.0f));
-		// Waves of air a head to a few heads long, blown along with the wind. Every frequency is a
-		// whole number of turns in the clock's period.
+		// Waves of air some heads long, blown along with the wind. All are slower than hair swings of
+		// itself (about once a second at a hand's length), so it leans with them and is not shaken.
+		// Every frequency is a whole number of turns in the clock's period.
 		constexpr float kTurn = 2.0f * std::numbers::pi_v<float> / (SimClock::kStepTime * static_cast<float>(SimClock::kWindPeriod));
 		const float s = a_point.Dot(along), side = a_point.Dot(across), z = a_point.z;
-		const float swell = std::sin(kTurn * 66.0f * a_time) * std::sin(kTurn * 26.0f * a_time + 1.0f);
-		const float gust = std::sin(0.09f * s - kTurn * 214.0f * a_time + 0.05f * z) + 0.5f * std::sin(0.21f * s - kTurn * 470.0f * a_time + 0.13f * side);
-		const float sway = std::sin(0.11f * side + 0.07f * s - kTurn * 178.0f * a_time) + 0.5f * std::sin(0.19f * z - kTurn * 394.0f * a_time);
-		const float lift = std::sin(0.13f * s - kTurn * 302.0f * a_time + 2.0f);
-		return along * (speed * (0.75f + 0.25f * swell + 0.25f * gust)) + across * (speed * 0.25f * sway) + Vec3(0.0f, 0.0f, speed * 0.12f * lift);
+		const float swell = std::sin(kTurn * 26.0f * a_time) * std::sin(kTurn * 10.0f * a_time + 1.0f);
+		const float gust = std::sin(0.05f * s - kTurn * 46.0f * a_time + 0.03f * z) + 0.5f * std::sin(0.11f * s - kTurn * 98.0f * a_time + 0.07f * side);
+		const float sway = std::sin(0.06f * side + 0.04f * s - kTurn * 38.0f * a_time) + 0.5f * std::sin(0.1f * z - kTurn * 82.0f * a_time);
+		const float lift = std::sin(0.07f * s - kTurn * 62.0f * a_time + 2.0f);
+		return along * (speed * (0.8f + 0.25f * swell + 0.12f * gust)) + across * (speed * 0.1f * sway) + Vec3(0.0f, 0.0f, speed * 0.05f * lift);
 	}
 
 	void BindStrand(const Vec3* a_points, const Vec3* a_guide, uint32_t a_count, uint32_t* o_binding)

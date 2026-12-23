@@ -456,6 +456,8 @@ namespace CardsToStrands
 		std::array<float, kGuides> guideWeights{};
 		float hold = 1.0f;   // StrandPoint::hold
 		float share = 0.0f;  // how much of those strands' motion it takes: less near hair that stays
+		Vec3 flow;           // the way the hair on it runs, root to tip (unit; 0 where not known)
+		bool loose = false;  // on hair that hangs loose, not on a braid, a tie or hair kept as cards
 
 		bool Carried() const { return guideWeights[0] > 0.0f; }
 	};
@@ -609,7 +611,7 @@ namespace CardsToStrands
 	float LyingHold(float a_up, float a_height);
 
 	/** Raise when Convert gives other hair for the same mesh and settings, or meshes are read otherwise: hair converted before is then converted again (AssetCache). */
-	inline constexpr uint32_t kConverterVersion = 7;
+	inline constexpr uint32_t kConverterVersion = 9;
 
 	/**
 	 * @brief Converts a hair-card mesh into strands. Pure CPU, no global state; safe on any thread.

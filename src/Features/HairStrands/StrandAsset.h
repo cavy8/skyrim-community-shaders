@@ -57,12 +57,19 @@ namespace Strands
 		std::array<uint32_t, 3> along{};                   // where along each it is, in points, 5.11 bits each
 		std::array<uint32_t, 2> follow{ 0, 0xFF000000u };  // how much of each, six unorm8 (none: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
 		uint32_t colour = 0xFFFFFFFFu;                     // RGBA8
+		uint32_t hair = 0;                                 // the way the hair on it runs, along tangent and bitangent (snorm8 each); unorm8 of the lock it is on (CutLocks), 0: no single hairs are drawn on it; then flags: 1 it may be cut into locks, 2 it is on a single hair (one of two at a place, which the shader draws apart), 4 it is the other of the two
+		uint32_t place = 0;                                // CutLocks: how far across the hair it lies (6.10 bits, from -1 unit) and how far along (8.8 bits), units
 
 		bool Carried() const { return (follow[0] & 0xFFu) != 0; }
 
 		uint32_t Guide(size_t a_k) const { return (guides[a_k / 2] >> (16 * (a_k % 2))) & 0xFFFFu; }
+
+		bool Loose() const { return (hair >> 24 & 1u) != 0; }
+
+		/** @brief The way the hair on it runs, root to tip, of any length; 0 where that is not known. */
+		float3 Flow() const { return tangent * static_cast<float>(static_cast<int8_t>(hair & 0xFFu)) + bitangent * static_cast<float>(static_cast<int8_t>((hair >> 8) & 0xFFu)); }
 	};
-	static_assert(sizeof(CardVertex) == 104);
+	static_assert(sizeof(CardVertex) == 112);
 
 	/** @brief A shape worn on the hair (WearOrnament), drawn in its own passes with its own material. */
 	struct HairOrnament
@@ -104,6 +111,11 @@ namespace Strands
 		std::vector<CardVertex> cardVertices;
 		std::vector<uint32_t> cardIndices;
 		std::vector<HairOrnament> ornaments;  // after the hair's own cards in both; not in the cache or a .skhair file
+		uint32_t lockFirstVertex = 0;         // the same cards cut into locks (CutLocks) from here on in both, after the ornaments...
+		uint32_t lockFirstIndex = 0;          // ...none if this is 0; nor are they in the cache or a file
+		uint32_t strayCount = 0;              // single hairs out of line with the locks, after them, kStrayPoints pairs of vertices and kStrayIndices indices each; any prefix is an even thinning
+		static constexpr uint32_t kStrayPoints = 10;
+		static constexpr uint32_t kStrayIndices = (kStrayPoints - 1) * 12;
 		std::vector<CardsToStrands::ChainCurve> chains;
 		uint32_t chainBoneBase = 0;
 		uint32_t chainBoneCount = 0;
@@ -112,7 +124,8 @@ namespace Strands
 
 		uint32_t StrandCount() const { return static_cast<uint32_t>(strands.size()); }
 		/** @brief How many of cardIndices are the hair's own cards. */
-		uint32_t HairIndexCount() const { return ornaments.empty() ? static_cast<uint32_t>(cardIndices.size()) : ornaments.front().firstIndex; }
+		uint32_t HairIndexCount() const { return !ornaments.empty() ? ornaments.front().firstIndex : lockFirstIndex != 0 ? lockFirstIndex :
+			                                                                                                               static_cast<uint32_t>(cardIndices.size()); }
 		void BindGuides();
 	};
 }

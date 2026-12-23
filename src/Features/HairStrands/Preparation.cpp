@@ -108,8 +108,11 @@ namespace Strands
 	void Preparation::Work(uint32_t a_worker, uint32_t a_workers)
 	{
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-		if (a_worker == 0 && settings.cacheLimit)
-			cache.Trim(settings.cacheLimit);
+		if (a_worker == 0) {
+			cache.DropOldVersions();
+			if (settings.cacheLimit)
+				cache.Trim(settings.cacheLimit);
+		}
 		while (!stopping) {
 			if (a_worker >= allowed) {
 				if (next >= jobs.size())
@@ -175,9 +178,9 @@ namespace Strands
 			key.model = a_job.head ? settings.parts.at(ToLower(key.shape)) : a_job.model;
 			key.vertexCount = static_cast<uint32_t>(hair.mesh.positions.size());
 			key.triangleCount = hair.mesh.TriangleCount();
-			// As StrandRenderer::ResolveStyle: woven hair converts only as cards.
+			// As StrandRenderer::ResolveStyle: strands are not generated for woven hair.
 			const std::string& name = a_job.headPart.empty() ? key.shape : a_job.headPart;
-			if (const auto style = settings.resolve(key); style && (style->look == HairLook::Cards || !IsWovenName(name)))
+			if (const auto style = settings.resolve(key); style && (style->look != HairLook::Generated || !IsWovenName(name)))
 				PrepareHair(hair, a_job, *style);
 		}
 	}
