@@ -8,18 +8,17 @@
 // It lies over the styled shape (bind pose, round the skull), not over where the hair is now: hair
 // that swings past other hair does not stick to it, and the grid never slides through the hair.
 //
-// One temporary grid per step, reused across actors. Scatter and gather with the same tetrahedral
-// weights. Signed fixed point keeps accumulation order independent on SM5. Up to 4096 x 32
-// samples, each component at most 8192, fit in int32.
-// CardsToStrands::StrandSimulator::Frame (Motion.cpp) gathers the same way.
+// Rebuilt every step. Scatter and gather with the same tetrahedral weights. Signed fixed point keeps
+// accumulation order independent on SM5. Up to 4096 x 16 samples, each component at most 16384, fit in
+// int32. CardsToStrands::StrandSimulator::Frame (Motion.cpp) sums the same whole numbers.
 namespace HairStrandsGrid
 {
-	static const uint3 Size = uint3(32, 32, 48);
+	static const uint3 Size = uint3(16, 16, 24);
 	static const uint Corners = 4;
-	static const float CellSize = 1.5;  // units
+	static const float CellSize = 3.0;  // units: a little more than the guides' points lie apart
 	static const float Scale = 4096.0;
-	static const float OffsetScale = Scale / 64.0;   // of an offset in units, up to MaxOffset
-	static const float VelocityScale = Scale / 4.0;  // of a step's change of it, up to MaxVelocity
+	static const float OffsetScale = Scale / 32.0;   // of an offset in units, up to MaxOffset
+	static const float VelocityScale = Scale / 2.0;  // of a step's change of it, up to MaxVelocity
 	static const float MaxOffset = 128.0;
 	static const float MaxVelocity = 8.0;
 
@@ -33,7 +32,7 @@ namespace HairStrandsGrid
 	// The grid coordinates of a point styled at a_rest (bind pose, skin space).
 	float3 Coordinates(float3 a_rest)
 	{
-		return (a_rest - HeadFieldCentre) / CellSize + float3(15.5, 15.5, 35.5);
+		return (a_rest - HeadFieldCentre) / CellSize + float3(7.5, 7.5, 17.5);
 	}
 
 	bool Inside(float3 p)

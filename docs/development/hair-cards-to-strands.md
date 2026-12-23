@@ -77,7 +77,7 @@ per guide traced, so the most a clump stands for where guides lie close), `clump
 see [Grow strands](#algorithm)), `volume`, `layerJitter`, `segmentLength`,
 `lengthScale`, `tipVariation`, `coverageThreshold`, `seeding` (Auto, Scalp, Area), `flowAxis`,
 `seed`, and what stays cards (see [Hair that is not loose](#hair-that-is-not-loose)):
-`keepWoven`, `excludeUV`, `chainUV` and `triangleRegions`, and what was chosen by hand about
+`keepWoven`, `keepFlat`, `excludeUV`, `chainUV` and `triangleRegions`, and what was chosen by hand about
 roots (see [Choosing the root end and attach points](#choosing-the-root-end-and-attach-points)):
 `triangleFlow` and `attachPoints`. Hair Strands maps its style onto these in `ToSettings`.
 
@@ -447,6 +447,12 @@ the head and swings loose. So the conversion finds the parts that are not loose 
 them as cards (`Region::Cards`); braids hanging free swing on a chain of rigid segments of
 their own (`Region::Chain`); and loose hair below a tie or a braid's end grows from there.
 `keepWoven` (on by default) turns this off.
+
+`keepFlat` (off by default) also holds every loose sheet that lies flat on the head from end to end
+(`HoldFlat`): cornrows, hair slicked back, the short hair along the forehead. Their paint is finer than
+strands could follow, and strands that curl as the rest of the hair does would undo it. Flat is within one
+unit of the innermost hair in that direction, for 85% of the painted sheet, and above the line where hair
+hangs. The fitted scalp alone does not tell: over the forehead it is a sphere well inside the head.
 
 It is decided in two steps. The shapes of single sheets come first (`FindWoven`): a tube or a ring
 can be told by itself. They are then evidence, with the hair's flow and what touches it, for how
@@ -901,7 +907,7 @@ ties among its curls.
 `tools/hair_cards_to_strands/`:
 
 - `convert.cpp`: a command-line front end, `cards_to_strands <mesh.ctsm> <out.ctsr>
-[key=value ...]` (keys as in `Settings`, `groom.<key>` for `Settings::groom`, with `keepWoven=0|1` and `excludeUV` / `chainUV`
+[key=value ...]` (keys as in `Settings`, `groom.<key>` for `Settings::groom`, with `keepWoven=0|1`, `keepFlat=0|1` and `excludeUV` / `chainUV`
 rectangles as `minU,minV,maxU,maxV`, `regions=<file>`: one `RegionChoice` byte per mesh
 triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangle, and
 `attach=x,y,z[,radius]`, more than once for more points). Build:

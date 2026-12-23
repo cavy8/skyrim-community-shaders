@@ -8,6 +8,8 @@
 // to the head or to kept hair more firmly than they are. Following several, neighbouring strands
 // part smoothly where one guide's hair meets the next's. Reuse last frame's skinned result for
 // motion, reconstructing only points without history from the previous palette and guide offsets.
+// The simulation runs on what a frame left it with, before the next is drawn: what it gives is last frame's, and
+// goes with what of the head's turn is too fast for hair to lag behind (ExcessTurn).
 // The guide's rotation turns only the normal: turning the offset from the guide with it would make
 // the offset a lever, and a strand beside a short guide, or longer than it, would swing and stretch
 // by the offset times every bend of the guide.
@@ -56,7 +58,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 	const uint guides[3] = { strand.Guide, strand.NearGuides & 0xFFFF, strand.NearGuides >> 16 };
 	const float2 nearWeights = float2(strand.NearWeights & 0xFFFF, strand.NearWeights >> 16) / 65535.0;
 	const float3 weights = float3(1.0 - nearWeights.x - nearWeights.y, nearWeights);
-	const float guideLengths[3] = { 1.0, max(Strands[guides[1]].Length, 1e-4), max(Strands[guides[2]].Length, 1e-4) };
+	const float guideLengths[3] = { max(Strands[guides[0]].Length, 1e-4), max(Strands[guides[1]].Length, 1e-4), max(Strands[guides[2]].Length, 1e-4) };
 
 	float3 parent = 0, parentPrevious = 0, parentTarget = 0, parentPreviousTarget = 0;
 	[loop] for (uint i = 0; i < count; ++i)
@@ -93,12 +95,11 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			{
 				if (weights[k] <= 0.0)
 					continue;
-				// The first guide's place was found point by point; the others', by their length alone.
-				const float along = k == 0 ? float(rest.Binding >> 16) / 2048.0 : min(own / guideLengths[k], 1.0) * (PointsPerStrand - 1);
-				const uint j = min((uint)along, PointsPerStrand - 2);
+				const float along = HairStrandsSkin::GuideIndex(own / guideLengths[k]);
+				const uint j = min((uint)along, GuidePoints - 2);
 				const float w = along - j;
-				const HairStrands::GuidePoint a = Guides[guides[k] * PointsPerStrand + j];
-				const HairStrands::GuidePoint b = Guides[guides[k] * PointsPerStrand + j + 1];
+				const HairStrands::GuidePoint a = Guides[guides[k] * GuidePoints + j];
+				const HairStrands::GuidePoint b = Guides[guides[k] * GuidePoints + j + 1];
 				moved += lerp(a.Offset, b.Offset, w) * weights[k];
 				movedPrevious += lerp(a.PreviousOffset, b.PreviousOffset, w) * weights[k];
 				loose += (1.0 - lerp(a.Hold, b.Hold, w)) * weights[k];
@@ -106,9 +107,11 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				rotation += (dot(turn, rotation) < 0.0 ? -turn : turn) * weights[k];
 			}
 			rotation = dot(rotation, rotation) > 1e-6 ? normalize(rotation) : float4(0, 0, 0, 1);
+			moved = HairStrandsSkin::Rotate(ExcessTurn, moved);
+			rotation.xyz = HairStrandsSkin::Rotate(ExcessTurn, rotation.xyz);
 
 			// Held more firmly than its guides, it moves that much less.
-			const float share = dispatchID.x < GuideCount ? 1.0 : saturate((1.0 - HairStrandsSkin::Hold(rest)) / max(loose, 0.02));
+			const float share = saturate((1.0 - HairStrandsSkin::Hold(rest)) / max(loose, 0.02));
 			float3 followed = target + moved * share;
 			float3 followedPrevious = previousTarget + movedPrevious * share;
 			// Fade before contact, and use the same constraint for both motion-vector endpoints.
@@ -117,13 +120,9 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			const bool field = (Flags & (HAIR_STRANDS_FLAG_BODY_FIELD | HAIR_STRANDS_FLAG_CARD_FIELD)) != 0;
 			followed = lerp(target, followed, SimWeight);
 			followedPrevious = lerp(previousTarget, followedPrevious, SimWeight);
-			// Guides have already been projected. Do not drag them across a thin field
-			// a second time when drawing. Followers need their own length constraint.
-			if (dispatchID.x >= GuideCount) {
-				followed = FollowEdge(followed, parent, target, parentTarget, reach);
-				if (!history)
-					followedPrevious = FollowEdge(followedPrevious, parentPrevious, previousTarget, parentPreviousTarget, previousReach);
-			}
+			followed = FollowEdge(followed, parent, target, parentTarget, reach);
+			if (!history)
+				followedPrevious = FollowEdge(followedPrevious, parentPrevious, previousTarget, parentPreviousTarget, previousReach);
 			const float3 predicted = followed;
 			const float3 predictedPrevious = followedPrevious;
 			if (Flags & HAIR_STRANDS_FLAG_HEAD_FIELD) {

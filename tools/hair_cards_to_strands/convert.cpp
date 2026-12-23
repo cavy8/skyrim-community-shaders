@@ -10,7 +10,7 @@
 //   cards_to_strands <mesh.ctsm> <out.ctsr> [key=value ...]
 //
 // Settings keys match CardsToStrands::Settings (density, segmentLength, clumpSize, ...), plus
-// seeding=auto|scalp|area, flowAxis=auto|v|-v|u|-u, keepWoven=0|1, and excludeUV / chainUV
+// seeding=auto|scalp|area, flowAxis=auto|v|-v|u|-u, keepWoven=0|1, keepFlat=0|1, and excludeUV / chainUV
 // rectangles as minU,minV,maxU,maxV (each may be given more than once), and regions=<file>: one
 // byte per mesh triangle, a CardsToStrands::RegionChoice (0 Auto, 1 Strands, 2 Cards, 3 Chain),
 // as Settings::triangleRegions; flow=<file>: one byte per mesh triangle, a FlowChoice (0 Auto,
@@ -182,6 +182,8 @@ namespace
 				throw std::runtime_error("unknown setting " + a_key);
 		} else if (a_key == "keepWoven")
 			io_settings.keepWoven = a_value != "0";
+		else if (a_key == "keepFlat")
+			io_settings.keepFlat = a_value != "0";
 		else if (a_key == "regions") {
 			std::ifstream in(a_value, std::ios::binary);
 			if (!in)

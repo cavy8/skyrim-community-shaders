@@ -4,8 +4,8 @@
 #include <memory>
 #include <vector>
 
-#include "BodySdf.h"
 #include "CardsToStrands/CardsToStrands.h"
+#include "DistanceField.h"
 #include "StrandGenerator.h"
 
 namespace Strands
@@ -19,15 +19,16 @@ namespace Strands
 		float maxClearance;  // units: how far off the cards a point is kept (less where its target lies closer)
 		float trust;         // units: how far from the cards the field reaches
 		float cellSize;      // units
-		float pad;
+		uint32_t moves;      // the cards' own moves are known: the field is of this frame
+		float4 rootMove[3];  // a camera-relative point's move with the head over the frame
 	};
 	STATIC_ASSERT_ALIGNAS_16(CardFieldCB);
-	static_assert(sizeof(CardFieldCB) == 80);
+	static_assert(sizeof(CardFieldCB) == 128);
 
-	/** @brief This frame's card field for one hair, as the strand shaders read it (b1, t7, t8). */
+	/** @brief A hair's card field where its head is now, as the strand shaders read it (b1, t7, t8). */
 	struct CardFieldView
 	{
-		ID3D11Buffer* constants = nullptr;
+		CardFieldCB constants{};
 		ID3D11ShaderResourceView* motion = nullptr;
 		ID3D11ShaderResourceView* surface = nullptr;
 	};
@@ -58,7 +59,7 @@ namespace Strands
 	 */
 	std::unique_ptr<CardCollisionMesh> BuildCardCollisionMesh(const std::vector<CardVertex>& a_vertices, const std::vector<uint32_t>& a_indices, const std::vector<CardsToStrands::ChainCurve>& a_chains);
 
-	/** @brief Where this frame's card field goes, for CardField::Prepare. */
+	/** @brief A hair's kept cards in one frame. */
 	struct CardFieldRequest
 	{
 		const CardCollisionMesh* mesh = nullptr;
@@ -75,44 +76,25 @@ namespace Strands
 	};
 
 	/**
-	 * Strand collision with the cards a hair keeps. Every frame a hair with kept cards is simulated,
-	 * its cards are skinned with the hair's own palette (so braids on chains are where they swing
-	 * to) and splatted into a narrow-band distance field round them, in the head's axes, by the
-	 * body field's kernels (BodySdf.cs.hlsl). Cards are sheets: the field is the distance either side
-	 * of them, with no inside. The strand simulation and the followers read it (CardField.hlsli).
-	 * The textures are shared by every hair, rebuilt for each as it is simulated.
+	 * Strand collision with the cards one hair keeps, skinned with the hair's own palette (so braids
+	 * on chains are where they swing to) and splatted into a narrow-band distance field round them, in
+	 * the head's axes, by the body field's kernels (BodySdf.cs.hlsl). Cards are sheets: the field
+	 * is the distance either side of them, with no inside. The strand simulation and the followers read
+	 * it (CardField.hlsli). With chains it is built every frame; without, what the cards move on the head
+	 * is next to nothing, and it goes with the head for some frames before it is built again.
 	 */
 	class CardField
 	{
 	public:
-		/**
-		 * @brief Builds the field for this frame and fills the view the strand shaders bind. Binds
-		 * compute state freely; the caller saves and restores it.
-		 * @return false if there is no field (nothing within reach, or the GPU resources failed).
-		 */
-		bool Prepare(const CardFieldRequest& a_request, const BodySdfPrograms& a_programs, CardFieldView& o_view);
-
-		/** @brief Frees the shared resources (feature off). */
-		void Reset();
-
-		/** @brief Fields built since the last call. */
-		uint32_t TakeFieldCount();
-
-		uint64_t GpuBytes() const;
+		/** @brief Hands the field to a_builder if it is due, and says whether it was. */
+		bool Build(const CardFieldRequest& a_request, FieldBuilder& a_builder);
+		/** @brief The field where the head is in a_request. False if there is none (nothing within reach). */
+		bool View(const CardFieldRequest& a_request, CardFieldView& o_view) const;
+		uint64_t GpuBytes() const { return field.GpuBytes(8); }
 
 	private:
-		bool EnsureShared(uint32_t a_vertices, uint32_t a_entries, const std::array<uint32_t, 3>& a_cells);
-
-		std::unique_ptr<Buffer> palette;
-		uint32_t paletteCapacity = 0;  // entries
-		std::unique_ptr<Buffer> skinned;
-		uint32_t skinnedCapacity = 0;
-		std::unique_ptr<Texture3D> cells;
-		std::unique_ptr<Texture3D> motion;
-		std::unique_ptr<Texture3D> surface;
-		std::array<uint32_t, 3> fieldCapacity{};
-		std::unique_ptr<ConstantBuffer> buildConstants;  // BodySdfCB
-		std::unique_ptr<ConstantBuffer> viewConstants;   // CardFieldCB
-		uint32_t fieldsBuilt = 0;
+		DistanceField field;
+		const CardCollisionMesh* of = nullptr;  // compared only
+		uint32_t age = 0;
 	};
 }

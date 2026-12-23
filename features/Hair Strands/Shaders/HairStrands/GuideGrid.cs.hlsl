@@ -6,7 +6,7 @@ StructuredBuffer<HairStrands::GuidePoint> Guides : register(t3);
 RWStructuredBuffer<HairStrandsGrid::Cell> Grid : register(u0);
 
 [numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
-	if (id.x >= GuideCount * PointsPerStrand || id.x % PointsPerStrand < 2)
+	if (id.x >= GuideCount * GuidePoints || id.x % GuidePoints < 2)
 		return;
 	const float3 p = HairStrandsGrid::Coordinates(RestPoints[id.x].Position);
 	if (!HairStrandsGrid::Inside(p))

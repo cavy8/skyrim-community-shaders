@@ -10,7 +10,7 @@ namespace Strands
 	namespace
 	{
 		constexpr std::array<std::string_view, static_cast<size_t>(HairPreset::Count)> kPresetNames{ "auto", "straight", "wavy", "curly", "coily", "locs" };
-		constexpr std::array<std::string_view, static_cast<size_t>(HairLook::Count)> kLookNames = { "cards", "strands", "generated" };
+		constexpr std::array<std::string_view, static_cast<size_t>(HairLook::Count)> kLookNames = { "auto", "cards", "strands", "generated" };
 		constexpr std::array<std::string_view, static_cast<size_t>(SeedMode::Count)> kSeedNames{ "auto", "roots", "area" };
 		constexpr std::array<std::string_view, static_cast<size_t>(FlowAxis::Count)> kFlowNames{ "auto", "v", "-v", "u", "-u" };
 
@@ -117,6 +117,8 @@ namespace Strands
 		for (const auto& rect : excludeUV)
 			Hash(hash, rect);
 		Hash(hash, keepWoven);
+		if (keepFlat && keepWoven && look == HairLook::Generated)
+			Hash(hash, keepFlat);
 		for (const auto& rect : chainUV)
 			Hash(hash, rect);
 		if (!asset.empty()) {
@@ -399,6 +401,7 @@ namespace Strands
 			{ "inertia", a_style.braidInertia }
 		};
 		o_json["keepWoven"] = a_style.keepWoven;
+		o_json["keepFlat"] = a_style.keepFlat;
 		const auto rects = [](const std::vector<UVRect>& a_rects) {
 			json array = json::array();
 			for (const auto& rect : a_rects)
@@ -480,6 +483,8 @@ namespace Strands
 
 		if (auto it = a_json.find("keepWoven"); it != a_json.end() && it->is_boolean())
 			style.keepWoven = it->get<bool>();
+		if (auto it = a_json.find("keepFlat"); it != a_json.end() && it->is_boolean())
+			style.keepFlat = it->get<bool>();
 		const auto readRects = [&](const char* a_key, std::vector<UVRect>& o_rects) {
 			auto it = a_json.find(a_key);
 			if (it == a_json.end() || !it->is_array())

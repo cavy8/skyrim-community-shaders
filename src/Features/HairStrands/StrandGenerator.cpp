@@ -6,6 +6,12 @@ namespace Strands
 {
 	namespace
 	{
+		// Curls painted this tight, and swinging this far for their length, are drawn as strands of their own
+		// (ChooseLook): cards cut along the hair show straight slits through them. Looser ones survive the cuts, and
+		// keep the artist's gloss and shape better as cards.
+		constexpr float kTightCurl = 1.8f;  // units, a turn
+		constexpr float kDeepCurl = 0.1f;
+
 		CardsToStrands::Vec3 ToVec3(const float3& a_v) { return { a_v.x, a_v.y, a_v.z }; }
 		float3 ToFloat3(const CardsToStrands::Vec3& a_v) { return { a_v.x, a_v.y, a_v.z }; }
 
@@ -94,6 +100,7 @@ namespace Strands
 				settings.chainUV.push_back({ r.minU, r.minV, r.maxU, r.maxV });
 			settings.keepWoven = a_style.keepWoven;
 			settings.carryCards = a_style.look != HairLook::Generated;
+			settings.keepFlat = a_style.keepFlat && !settings.carryCards;
 			return settings;
 		}
 
@@ -182,21 +189,67 @@ namespace Strands
 
 	void StrandAssetData::BindGuides()
 	{
-		// The last word of an on-disk point is the old float t. Recompute it and the guide
-		// sample after all styling, for both converted and loaded hair, on the worker.
 		constexpr auto kMax = CardsToStrands::Limits::kMaxPointsPerStrand;
-		std::array<CardsToStrands::Vec3, kMax> own, guide;
+		if (!guidePoints.empty() || pointsPerStrand < 2 || pointsPerStrand > kMax)
+			return;
+		const uint32_t n = pointsPerStrand;
+		std::array<CardsToStrands::Vec3, kMax> own;
+		// The last word of an on-disk point is the old float t.
 		std::array<uint32_t, kMax> binding{};
 		for (uint32_t s = 0; s < StrandCount(); ++s) {
-			const uint32_t g = strands[s].guide;
-			const auto base = s * pointsPerStrand;
-			for (uint32_t i = 0; i < pointsPerStrand; ++i) {
-				own[i] = ToVec3(points[base + i].position);
-				guide[i] = ToVec3(points[g * pointsPerStrand + i].position);
+			for (uint32_t i = 0; i < n; ++i)
+				own[i] = ToVec3(points[s * n + i].position);
+			CardsToStrands::BindStrand(own.data(), n, binding.data());
+			for (uint32_t i = 0; i < n; ++i)
+				points[s * n + i].binding = binding[i];
+		}
+		if (guideCount == 0)
+			return;
+
+		// Every guide of a hair has as many points: enough for all but its longest few.
+		std::vector<float> lengths(guideCount);
+		for (uint32_t g = 0; g < guideCount; ++g)
+			lengths[g] = strands[g].length;
+		const auto most = lengths.begin() + guideCount * 9 / 10;
+		std::ranges::nth_element(lengths, most);
+		guidePointCount = CardsToStrands::GuideSampling::Points(*most);
+		guidePoints.resize(static_cast<size_t>(guideCount) * guidePointCount);
+		std::array<float, kMax> hold;
+		std::array<CardsToStrands::Vec3, CardsToStrands::GuideSampling::kMaxPoints> sampled;
+		std::array<float, CardsToStrands::GuideSampling::kMaxPoints> sampledHold;
+		for (uint32_t g = 0; g < guideCount; ++g) {
+			const RestPoint* strand = &points[g * n];
+			for (uint32_t i = 0; i < n; ++i) {
+				own[i] = ToVec3(strand[i].position);
+				hold[i] = static_cast<float>(strand[i].weights >> 24) / 255.0f;
 			}
-			CardsToStrands::BindStrand(own.data(), s == g ? own.data() : guide.data(), pointsPerStrand, binding.data());
-			for (uint32_t i = 0; i < pointsPerStrand; ++i)
-				points[base + i].binding = binding[i];
+			CardsToStrands::GuideSampling::Sample(own.data(), hold.data(), n, guidePointCount, sampled.data(), sampledHold.data());
+			for (uint32_t k = 0; k < guidePointCount; ++k) {
+				// Its bones are those of the strand's point nearest it.
+				const float t = CardsToStrands::GuideSampling::Fraction(k, guidePointCount) * 65535.0f;
+				const RestPoint& nearest = *std::min_element(strand, strand + n, [&](const RestPoint& a_a, const RestPoint& a_b) {
+					return std::abs(static_cast<float>(a_a.binding) - t) < std::abs(static_cast<float>(a_b.binding) - t);
+				});
+				RestPoint& point = guidePoints[g * guidePointCount + k];
+				point = nearest;
+				point.position = ToFloat3(sampled[k]);
+				point.weights = (nearest.weights & 0xFFFFFFu) | static_cast<uint32_t>(std::lround(std::clamp(sampledHold[k], 0.0f, 1.0f) * 255.0f)) << 24;
+			}
+		}
+
+		// The cards know where along the strand they are carried, in its own points.
+		for (auto& vertex : cardVertices) {
+			for (size_t k = 0; k < CardsToStrands::CardVertex::kGuides && ((vertex.follow[k / 4] >> (8 * (k % 4))) & 0xFFu) != 0; ++k) {
+				const uint32_t shift = 16 * (k % 2), g = vertex.Guide(k);
+				if (g >= guideCount)
+					continue;
+				const float along = static_cast<float>((vertex.along[k / 2] >> shift) & 0xFFFFu) / 2048.0f;
+				const uint32_t i = std::min(static_cast<uint32_t>(along), n - 2);
+				const RestPoint* strand = &points[g * n];
+				const float t = std::lerp(static_cast<float>(strand[i].binding), static_cast<float>(strand[i + 1].binding), std::min(along - i, 1.0f)) / 65535.0f;
+				const float at = CardsToStrands::GuideSampling::Index(t, guidePointCount);
+				vertex.along[k / 2] = (vertex.along[k / 2] & ~(0xFFFFu << shift)) | static_cast<uint32_t>(std::lround(at * 2048.0f)) << shift;
+			}
 		}
 	}
 
@@ -241,5 +294,20 @@ namespace Strands
 		o_asset.chainBoneBase = result.chainBoneBase;
 		o_asset.chainBoneCount = result.chainBoneCount;
 		return true;
+	}
+
+	HairLook ChooseLook(const StrandStyle& a_style, const StrandAssetData& a_converted)
+	{
+		const auto& curl = a_converted.paintedCurl;
+		const bool curly = a_style.preset == HairPreset::Curly || a_style.preset == HairPreset::Coily;
+		const bool painted = a_style.preset == HairPreset::Auto && curl.coiled && curl.length <= kTightCurl && curl.amplitude >= kDeepCurl * curl.length;
+		return curly || painted ? HairLook::Generated : HairLook::Strands;
+	}
+
+	StrandStyle GeneratedStyle(StrandStyle a_style)
+	{
+		a_style.look = HairLook::Generated;
+		a_style.keepFlat = true;
+		return a_style;
 	}
 }

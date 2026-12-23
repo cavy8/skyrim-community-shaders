@@ -28,11 +28,12 @@ namespace Strands
 		Count
 	};
 
-	/** @brief What converted hair may be drawn as. How it is depends on who wears it, too (ActorLook). */
+	/** @brief What a hairstyle is drawn as on those it is left to (ActorLook::Auto). */
 	enum class HairLook : uint32_t
 	{
+		Auto,       // Strands or Generated, whichever suits the hair (ChooseLook)
 		Cards,      // the hair's own cards alone, moved by simulated strands
-		Strands,    // the same cards cut into locks, where strands are chosen for its wearer
+		Strands,    // the same cards cut into locks
 		Generated,  // ribbons generated along the cards, in place of them; braids, ties and buns stay cards
 		Count
 	};
@@ -76,7 +77,7 @@ namespace Strands
 		HairPreset preset = HairPreset::Auto;
 
 		// Generation: changing any of these rebuilds the strand asset.
-		HairLook look = HairLook::Strands;
+		HairLook look = HairLook::Auto;
 		SeedMode seeding = SeedMode::Auto;
 		FlowAxis flowAxis = FlowAxis::Auto;
 		float density = 20.0f;        // tied hair (a ponytail's tail): strands per unit of card width (Area: per square unit x 4)
@@ -104,6 +105,7 @@ namespace Strands
 		// Hair that is not loose stays cards: braids, twists, ties, buns and the hair gathered into
 		// them. Braids hanging free swing on chains of their own.
 		bool keepWoven = true;
+		bool keepFlat = false;        // generated strands: hair lying flat on the head (cornrows, slicked back) keeps its cards too; Auto always does
 		std::vector<UVRect> chainUV;  // triangles kept as cards that hang on a chain
 		// A .skhair file (the Skyrim Hair Designer's export), relative to Data: the hair is loaded
 		// from it rather than converted, and the generation fields above are ignored. Hair the file

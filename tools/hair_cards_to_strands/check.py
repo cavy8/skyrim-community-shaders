@@ -66,7 +66,8 @@ MAX_HELD = 0.5
 
 # Set hair: by the start of its cards' names, the least and the most of it to keep as cards. Hair clipped
 # short and hair standing off the head hold; the long hair over them is loose.
-HELD = {"undercut": {"clip": (0.9, 1.0), "top": (0.0, 0.05)}, "mohawk": {"crest": (0.95, 1.0)}}
+HELD = {"undercut": {"clip": (0.9, 1.0), "top": (0.0, 0.05)}, "mohawk": {"crest": (0.95, 1.0)},
+        "slicked": {"flat": (0.95, 1.0), "loose": (0.0, 0.05)}}
 
 
 def build(out_dir):
@@ -228,14 +229,14 @@ def check(m, name, label):
 
 
 def check_set(exe, work):
-    """Which hair of each set style is kept as cards (HELD); true if all of it is as it should be."""
+    """Which hair of each set style, and with keepFlat of each flat one, is kept as cards (HELD); true if all of it is as it should be."""
     good = True
-    for name, make in synth.SET_STYLES.items():
+    for name, make in (synth.SET_STYLES | synth.FLAT_STYLES).items():
         builder, alpha, shade = make()
         pos, uv, idx, nrm = builder.arrays()
         mesh, out = os.path.join(work, f"{name}.ctsm"), os.path.join(work, f"{name}.ctsr")
         ctsio.write_mesh(mesh, pos, uv, idx, normals=nrm, alpha=alpha, shade=shade)
-        log = subprocess.run([exe, mesh, out], capture_output=True, text=True)
+        log = subprocess.run([exe, mesh, out] + (["keepFlat=1"] if name in synth.FLAT_STYLES else []), capture_output=True, text=True)
         if log.returncode != 0:
             print(f"{name}: converter failed: {log.stderr.strip()}")
             good = False

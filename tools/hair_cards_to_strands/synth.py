@@ -341,3 +341,19 @@ PAINTED_TAILS = {  # swing, length, start, scatter
 
 # Styles whose hair is partly set in place, checked by which of their cards are kept.
 SET_STYLES = {"undercut": undercut, "mohawk": mohawk}
+
+
+def slicked(seed=8):
+    """The front combed flat to the head as far as the crown, loose hair from there down over the back and sides."""
+    b = Builder(seed)
+    for phi in np.linspace(-60, 60, 11):
+        front = 35.0 + abs(phi) * 0.35
+        b.card(scalp_path(phi, front, 100.0, 0.25, 30), 2.6, int(abs(phi) // 30) % 2, f"flat{phi:+.0f}")
+    for phi in np.linspace(-75, 75, 13):
+        b.card(hang(scalp_path(phi, 90.0, 185.0, 0.8, 20), 24.0, outward=1.2), 3.0, 4, f"loose{phi:+.0f}", double_sided=True)
+    alpha, shade = b.texture()
+    return b, alpha, shade
+
+
+# Hair to convert with keepFlat=1.
+FLAT_STYLES = {"slicked": slicked}

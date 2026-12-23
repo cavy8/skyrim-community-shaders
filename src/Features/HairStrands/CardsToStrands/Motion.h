@@ -66,6 +66,7 @@ namespace CardsToStrands
 		float displayAlpha = 0.0f;  // how far the frame's end lies past the last step, in steps
 		float deltaTime = 0.0f;     // the frame's length, seconds (clamped)
 		float time = 0.0f;          // seconds of simulated time at the last step, wrapped: the gusts' phase
+		uint32_t index = 0;         // of the first step, counting from the clock's start (wrapped)
 	};
 
 	/** How a frame's turn of the head reaches the hair. Turns are unit quaternions (x, y, z, w). */
@@ -119,10 +120,36 @@ namespace CardsToStrands
 	Vec3 WindAt(const Vec3& a_wind, const Vec3& a_point, float a_time);
 
 	/**
-	 * Bind up to kMaxPointsPerStrand points by rest distance. Low 16 bits: own arc fraction
-	 * (unorm16). High 16 bits: fractional guide index (5.11). Shared by the GPU upload and preview.
+	 * How the guides are simulated: a strand is converted with as many points as its waves need, but what
+	 * swings is its sweep. A guide keeps a point every kSpacing units along it, each the mean of the
+	 * strand about it, and the hair it carries keeps the waves. The first two points lie on the scalp, so
+	 * the second is near the root: kRoot of the way along.
 	 */
-	void BindStrand(const Vec3* a_points, const Vec3* a_guide, uint32_t a_count, uint32_t* o_binding);
+	struct GuideSampling
+	{
+		static constexpr uint32_t kMinPoints = 6;
+		static constexpr uint32_t kMaxPoints = 16;
+		static constexpr float kSpacing = 2.4f;
+		static constexpr float kRoot = 1.0f / 24.0f;
+
+		/** @brief How many points guides of this length are simulated with. */
+		static uint32_t Points(float a_length);
+		/** @brief How far along the strand guide point a_point of a_points lies, 0 to 1. */
+		static float Fraction(uint32_t a_point, uint32_t a_points);
+		/** @brief The fractional guide point a_fraction of the way along: the inverse of Fraction. Mirrors HairStrandsSkin::GuideIndex. */
+		static float Index(float a_fraction, uint32_t a_points);
+		/**
+		 * @brief A strand's guide points and their holds.
+		 * @param a_strand its points, a_count of them, and a_hold how firmly each is held (StrandPoint::hold).
+		 */
+		static void Sample(const Vec3* a_strand, const float* a_hold, uint32_t a_count, uint32_t a_points, Vec3* o_points, float* o_hold);
+	};
+
+	/**
+	 * How far along its strand each of up to kMaxPointsPerStrand points lies (arc fraction, unorm16), by
+	 * which it finds its place along the guides it follows. Shared by the GPU upload and preview.
+	 */
+	void BindStrand(const Vec3* a_points, uint32_t a_count, uint32_t* o_binding);
 
 	/**
 	 * Simulates guide strands. A guide is a chain of points with the mass, bending stiffness and
@@ -149,7 +176,7 @@ namespace CardsToStrands
 	class StrandSimulator
 	{
 	public:
-		static constexpr uint32_t kSubsteps = 8;
+		static constexpr uint32_t kSubsteps = 2;
 
 		/** Where the hair and what it collides with are this frame, and were last frame. Point arrays are guide-major. */
 		struct Pose
@@ -164,6 +191,9 @@ namespace CardsToStrands
 			uint32_t capsuleCount = 0;
 			Vec3 wind;  // units/s
 		};
+
+		/** A guide looks whether it lies stuck once in this many steps, 32 neighbours (a thread group) at a time. */
+		static constexpr uint32_t kCheckEvery = 4;
 
 		/**
 		 * @brief Takes the guides' rest shapes and holds (bind pose, guide-major, a_pointsPerStrand
@@ -185,11 +215,13 @@ namespace CardsToStrands
 		/** What a strand follows, and its own shape. */
 		struct Follower
 		{
-			const Vec3* rest = nullptr;     // PointsPerStrand() points, bind pose
+			uint32_t points = 0;            // of its own
+			const Vec3* rest = nullptr;     // bind pose
 			const Vec3* targets = nullptr;  // as skinned this frame
 			const float* hold = nullptr;
 			std::array<uint32_t, 3> guides{};
 			std::array<float, 3> weights{ 1.0f, 0.0f, 0.0f };
+			std::array<float, 3> guideLengths{};  // of the strands the guides were sampled from
 		};
 		/**
 		 * @brief A strand following its guides, as drawn (StrandSkin.cs.hlsl): each point is its own
@@ -206,12 +238,11 @@ namespace CardsToStrands
 		 * free. A place the body has moved into is none to go to.
 		 */
 		template <class Rod>
-		float Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt);
+		float Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt, uint32_t a_step);
 
 		uint32_t pointsPerStrand = 0;
 		std::vector<Vec3> rest;
 		std::vector<float> hold;
-		std::vector<float> lengths;        // per guide
 		std::vector<float> stiffness;      // per guide: Strand::stiffness
 		std::vector<uint32_t> stillSteps;  // per guide: Return
 		std::vector<Vec3> position;
@@ -242,6 +273,8 @@ namespace CardsToStrands
 	class ChainSimulator
 	{
 	public:
+		static constexpr uint32_t kSubsteps = 4;
+
 		/** @brief Puts the chain at rest in its styled shape; a_parent is the parent bone's skin-to-world transform. */
 		void Reset(const ChainCurve& a_chain, const Affine& a_parent);
 		/**

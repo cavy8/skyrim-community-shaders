@@ -35,11 +35,12 @@ namespace CardsToStrands
 		constexpr float kStirred = 0.8f;             // units/s: the change of the root's speed in a step that sets hair going,
 		constexpr float kSwung = 0.08f;              // and units: of a styled place about the root
 		constexpr float kAlongDrag = 0.3f;           // the air's drag along a strand, relative to across it
-		constexpr float kCohesionCell = 1.5f;        // units: hair styled within about this moves together
+		constexpr float kCohesionCell = 3.0f;        // units: hair styled within about this moves together
 		constexpr float kCohesionPull = 400.0f;      // 1/s^2, at full cohesion: neighbours keeping their places by each other,
 		constexpr float kCohesionDrag = 25.0f;       // and 1/s, their speeds
-		constexpr std::array<int32_t, 3> kCohesionSize{ 32, 32, 48 };
-		constexpr Vec3 kCohesionCentre(15.5f, 15.5f, 35.5f);  // the skull's centre in the grid, in cells
+		constexpr float kCohesionScale = 4096.0f;    // the grid sums whole numbers: HairStrandsGrid::Scale
+		constexpr std::array<int32_t, 3> kCohesionSize{ 16, 16, 24 };
+		constexpr Vec3 kCohesionCentre(7.5f, 7.5f, 17.5f);  // the skull's centre in the grid, in cells
 
 		constexpr uint32_t kMaxRod = Limits::kMaxPointsPerStrand + 1;  // a chain adds one point before its root
 
@@ -699,10 +700,10 @@ namespace CardsToStrands
 		 * styled place lies, and never nearer its axis than half of that. a_from to a_to is the substep
 		 * on the way from a_previous to a_capsules. a_jump is how far the carried turn
 		 * of the head moved the point at the start of the step, a_left the share of the step still to go:
-		 * the point sees the surface where it was, coming back to where it is.
+		 * the point sees the surface where it was, coming back to where it is. a_share: of the step, one substep's.
 		 */
 		Contact CollideCapsules(Vec3& io_p, const Vec3& a_target, const Capsule* a_capsules, const Capsule* a_previous, size_t a_count, float a_clearance, float a_from, float a_to,
-			const Vec3& a_jump, float a_left)
+			const Vec3& a_jump, float a_left, float a_share)
 		{
 			Contact contact;
 			for (size_t c = 0; c < a_count; ++c) {
@@ -720,7 +721,7 @@ namespace CardsToStrands
 				io_p += normal * (allowed - distance);
 				const float along = (nearest - a).Length() / std::max((b - a).Length(), 1e-6f);
 				contact = { allowed - distance, normal,
-					Vec3::Lerp(now.a - before.a, now.b - before.b, along) * (a_to - a_from) - a_jump / static_cast<float>(StrandSimulator::kSubsteps) };
+					Vec3::Lerp(now.a - before.a, now.b - before.b, along) * (a_to - a_from) - a_jump * a_share };
 			}
 			return contact;
 		}
@@ -746,6 +747,7 @@ namespace CardsToStrands
 		frame.stepFraction = frame.deltaTime > 0.0f ? kStepTime / frame.deltaTime : 0.0f;
 		accumulator = std::clamp(elapsed - static_cast<float>(frame.steps) * kStepTime, 0.0f, kStepTime * 0.999f);
 		frame.displayAlpha = accumulator / kStepTime;
+		frame.index = step;
 		step = (step + frame.steps) % kWindPeriod;
 		frame.time = static_cast<float>(step) * kStepTime;
 		return frame;
@@ -770,25 +772,72 @@ namespace CardsToStrands
 		return along * (speed * (0.8f + 0.25f * swell + 0.12f * gust)) + across * (speed * 0.1f * sway) + Vec3(0.0f, 0.0f, speed * 0.05f * lift);
 	}
 
-	void BindStrand(const Vec3* a_points, const Vec3* a_guide, uint32_t a_count, uint32_t* o_binding)
+	uint32_t GuideSampling::Points(float a_length)
 	{
-		static_assert(Limits::kMaxPointsPerStrand <= 32);
+		return std::clamp(static_cast<uint32_t>(std::lround(std::max(a_length, 0.0f) / kSpacing)) + 2, kMinPoints, kMaxPoints);
+	}
+
+	float GuideSampling::Fraction(uint32_t a_point, uint32_t a_points)
+	{
+		return a_point == 0 ? 0.0f : kRoot + (1.0f - kRoot) * static_cast<float>(a_point - 1) / static_cast<float>(a_points - 2);
+	}
+
+	float GuideSampling::Index(float a_fraction, uint32_t a_points)
+	{
+		const float t = std::clamp(a_fraction, 0.0f, 1.0f);
+		return t < kRoot ? t / kRoot : 1.0f + (t - kRoot) / (1.0f - kRoot) * static_cast<float>(a_points - 2);
+	}
+
+	void GuideSampling::Sample(const Vec3* a_strand, const float* a_hold, uint32_t a_count, uint32_t a_points, Vec3* o_points, float* o_hold)
+	{
+		std::array<float, Limits::kMaxPointsPerStrand> arc{};
+		for (uint32_t i = 1; i < a_count; ++i)
+			arc[i] = arc[i - 1] + (a_strand[i] - a_strand[i - 1]).Length();
+		const float length = arc[a_count - 1];
+		// The point of the strand a_t of the way along, and its hold.
+		const auto at = [&](float a_t, float& o_held) {
+			const float s = std::clamp(a_t, 0.0f, 1.0f) * length;
+			uint32_t j = 0;
+			while (j + 2 < a_count && arc[j + 1] <= s)
+				++j;
+			const float span = arc[j + 1] - arc[j];
+			const float w = span > 0.0f ? std::clamp((s - arc[j]) / span, 0.0f, 1.0f) : 0.0f;
+			o_held = std::lerp(a_hold[j], a_hold[j + 1], w);
+			return Vec3::Lerp(a_strand[j], a_strand[j + 1], w);
+		};
+		// Each is the mean of the strand as far as the points either side of it, weighing less further off.
+		constexpr int kTaps = 8;
+		const float gap = (1.0f - kRoot) / static_cast<float>(a_points - 2);
+		for (uint32_t k = 0; k < a_points; ++k) {
+			const float t = Fraction(k, a_points), reach = k < 2 ? 0.0f : std::min(gap, 1.0f - t);
+			o_points[k] = at(t, o_hold[k]);
+			if (reach < 1e-5f)
+				continue;
+			Vec3 sum;
+			float total = 0.0f;
+			for (int tap = -kTaps; tap <= kTaps; ++tap) {
+				const float off = static_cast<float>(tap) / static_cast<float>(kTaps + 1), weight = 1.0f - std::abs(off);
+				float held;
+				sum += at(t + reach * off, held) * weight;
+				total += weight;
+				// A tie between two points holds the nearer.
+				if (held >= kPinnedHold && std::abs(off) <= 0.5f)
+					o_hold[k] = std::max(o_hold[k], held);
+			}
+			o_points[k] = sum / total;
+		}
+	}
+
+	void BindStrand(const Vec3* a_points, uint32_t a_count, uint32_t* o_binding)
+	{
 		if (a_count < 2 || a_count > Limits::kMaxPointsPerStrand)
 			return;
-		std::array<float, Limits::kMaxPointsPerStrand> arc{}, guide{};
-		for (uint32_t i = 1; i < a_count; ++i) {
+		std::array<float, Limits::kMaxPointsPerStrand> arc{};
+		for (uint32_t i = 1; i < a_count; ++i)
 			arc[i] = arc[i - 1] + (a_points[i] - a_points[i - 1]).Length();
-			guide[i] = guide[i - 1] + (a_guide[i] - a_guide[i - 1]).Length();
-		}
-		uint32_t j = 0;
 		for (uint32_t i = 0; i < a_count; ++i) {
-			while (j + 2 < a_count && guide[j + 1] <= arc[i])
-				++j;
-			const float span = guide[j + 1] - guide[j];
-			const float w = span > 0 ? std::clamp((arc[i] - guide[j]) / span, 0.0f, 1.0f) : 1.0f;
-			const float at = a_points == a_guide ? static_cast<float>(i) : static_cast<float>(j) + w;
 			const float t = arc[a_count - 1] > 0 ? arc[i] / arc[a_count - 1] : 0.0f;
-			o_binding[i] = (static_cast<uint32_t>(at * 2048.0f + 0.5f) << 16) | static_cast<uint32_t>(t * 65535.0f + 0.5f);
+			o_binding[i] = static_cast<uint32_t>(t * 65535.0f + 0.5f);
 		}
 	}
 
@@ -800,7 +849,6 @@ namespace CardsToStrands
 		hold = std::move(a_hold);
 		hold.resize(rest.size(), 0.0f);
 		const uint32_t guides = GuideCount();
-		lengths.assign(guides, 0.0f);
 		stiffness = std::move(a_stiffness);
 		stiffness.resize(guides, 1.0f);
 		stillSteps.assign(guides, 0);
@@ -808,8 +856,6 @@ namespace CardsToStrands
 			state->assign(rest.size(), Vec3{});
 		for (uint32_t g = 0; g < guides; ++g) {
 			const size_t base = static_cast<size_t>(g) * pointsPerStrand;
-			for (uint32_t i = 1; i < pointsPerStrand; ++i)
-				lengths[g] += (rest[base + i] - rest[base + i - 1]).Length();
 			ResetGuide(g, a_targets + base);
 		}
 	}
@@ -826,7 +872,7 @@ namespace CardsToStrands
 
 	// Rod is private to this file.
 	template <class Rod>
-	float StrandSimulator::Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt)
+	float StrandSimulator::Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt, uint32_t a_step)
 	{
 		auto& steps = stillSteps[a_guide];
 		const Vec3 rootVelocity = (a_rod.to[0] - a_rod.from[0]) / SimClock::kStepTime;
@@ -834,19 +880,24 @@ namespace CardsToStrands
 		bool still = true, open = (a_wind - rootVelocity).LengthSquared() < kStillWind * kStillWind;
 		float out = 0.0f, along = 0.0f;
 		for (uint32_t i = 2; i < a_rod.n; ++i) {
-			const Vec3 away = stepOffset[a_base + i], styled = a_pose.targets[a_base + i];
+			const Vec3 away = stepOffset[a_base + i];
 			stirred = stirred || ((a_rod.to[i] - a_rod.to[0]) - (a_rod.from[i] - a_rod.from[0])).LengthSquared() > kSwung * kSwung;
 			still = still && (away - previousStepOffset[a_base + i]).Length() < kStillSpeed * SimClock::kStepTime;
 			along += (a_rod.to[i] - a_rod.to[i - 1]).Length();
 			out = std::max(out, away.Length() - along * a_tilt);
+		}
+		const bool leaning = along * a_tilt > kLeaning, returning = steps >= kStillSteps && steps != kSpent;
+		const bool stuck = still && !leaning && out > kOutOfPlace, looks = (a_step + a_guide / 32) % kCheckEvery == 0;
+		// Whether its place is free is only worth knowing of a strand that would go there.
+		for (uint32_t i = 2; i < a_rod.n && open && !stirred && (returning || (looks && stuck)); ++i) {
+			const Vec3 styled = a_pose.targets[a_base + i];
 			for (uint32_t c = 0; c < a_pose.capsuleCount && open && !a_rod.Pinned(i); ++c)
 				open = (styled - ClosestOnSegment(styled, a_pose.capsules[c].a, a_pose.capsules[c].b)).Length() > 0.95f * a_pose.capsules[c].radius;
 		}
-		const bool leaning = along * a_tilt > kLeaning;
 		if (stirred)
 			steps = 0;
 		else if (steps < kStillSteps)
-			steps = open && still && !leaning && out > kOutOfPlace ? steps + 1 : 0;
+			steps = open && stuck ? steps + (looks ? kCheckEvery : 0) : 0;
 		else if (steps != kSpent)
 			steps = open && !leaning ? std::min(steps + 1, kStillSteps + kReturnSteps) : kSpent;
 		return steps < kStillSteps || steps == kSpent ? 0.0f : kReturnRate * SimClock::kStepTime * static_cast<float>(steps - kStillSteps + 1) / static_cast<float>(kReturnSteps + 1);
@@ -952,9 +1003,17 @@ namespace CardsToStrands
 					if (p % n < 2)
 						continue;
 					corners(rest[p], [&](size_t a_cell, float a_weight) {
-						grid[a_cell].mass += a_weight;
-						grid[a_cell].offset += stepOffset[p] * a_weight;
-						grid[a_cell].velocity += (stepOffset[p] - previousStepOffset[p]) * a_weight;
+						// In the shader's whole numbers.
+						const auto whole = [&](const Vec3& a_v, float a_most, float a_scale) {
+							const auto one = [&](float a_x) { return std::nearbyint(std::clamp(a_x, -a_most, a_most) * a_weight * a_scale) / a_scale; };
+							return Vec3(one(a_v.x), one(a_v.y), one(a_v.z));
+						};
+						const float mass = std::nearbyint(a_weight * kCohesionScale) / kCohesionScale;
+						if (mass <= 0.0f)
+							return;
+						grid[a_cell].mass += mass;
+						grid[a_cell].offset += whole(stepOffset[p], 128.0f, kCohesionScale / 32.0f);
+						grid[a_cell].velocity += whole(stepOffset[p] - previousStepOffset[p], 8.0f, kCohesionScale / 2.0f);
 					});
 				}
 			}
@@ -995,7 +1054,7 @@ namespace CardsToStrands
 					rod.pull[i] = (meanOffset / mass - stepOffset[base + i]) * (kCohesionPull * share) + (meanVelocity / mass - move) * (kCohesionDrag * share / SimClock::kStepTime);
 				}
 
-				if (const float share = Return(g, rod, a_pose, base, forces.wind, tilt); share > 0.0f) {
+				if (const float share = Return(g, rod, a_pose, base, forces.wind, tilt, a_frame.index + step); share > 0.0f) {
 					const Vec3 move = (rod.to[0] - rod.from[0]) / SimClock::kStepTime;
 					for (uint32_t i = 0; i < n; ++i) {
 						nextOffset[base + i] = stepOffset[base + i] * (1.0f - share);
@@ -1009,7 +1068,7 @@ namespace CardsToStrands
 					const float left = 1.0f - static_cast<float>(a_substep + 1) / static_cast<float>(kSubsteps);
 					const float to = f - left * a_frame.stepFraction;
 					Contact contact = CollideCapsules(io_p, a_styled, a_pose.capsules, previousCapsules.data(), a_pose.capsuleCount, 0.0f, to - a_frame.stepFraction / static_cast<float>(kSubsteps), to,
-						rod.jump[a_i], left);
+						rod.jump[a_i], left, 1.0f / static_cast<float>(kSubsteps));
 					if (collideHead) {
 						const HeadFrame& head = heads[a_substep + 1];
 						const Vec3 pushed = CollideHead(*a_pose.headShape, head, io_p, HeadDepth(*a_pose.headShape, head, a_styled));
@@ -1061,16 +1120,14 @@ namespace CardsToStrands
 	{
 		const uint32_t n = pointsPerStrand;
 		if (n == 0 || a_strand.guides[0] >= GuideCount()) {
-			for (uint32_t i = 0; i < n; ++i)
+			for (uint32_t i = 0; i < a_strand.points; ++i)
 				o_points[i] = a_strand.targets[i];
 			return;
 		}
-		std::array<uint32_t, Limits::kMaxPointsPerStrand> binding{};
-		BindStrand(a_strand.rest, rest.data() + static_cast<size_t>(a_strand.guides[0]) * n, n, binding.data());
 		const bool collideHead = a_pose.headShape && a_pose.headShape->surface;
 		const HeadFrame head(a_pose.head);
 		float along = 0.0f;
-		for (uint32_t i = 0; i < n; ++i) {
+		for (uint32_t i = 0; i < a_strand.points; ++i) {
 			const Vec3& own = a_strand.targets[i];
 			if (i > 0)
 				along += (a_strand.rest[i] - a_strand.rest[i - 1]).Length();
@@ -1087,7 +1144,7 @@ namespace CardsToStrands
 					continue;
 				const uint32_t g = a_strand.guides[k];
 				const size_t base = static_cast<size_t>(g) * n;
-				const float at = k == 0 ? static_cast<float>(binding[i] >> 16) / 2048.0f : std::min(along / std::max(lengths[g], 1e-4f), 1.0f) * static_cast<float>(n - 1);
+				const float at = GuideSampling::Index(along / std::max(a_strand.guideLengths[k], 1e-4f), n);
 				const uint32_t j = std::min(static_cast<uint32_t>(at), n - 2);
 				const float w = at - static_cast<float>(j);
 				moved += Vec3::Lerp(offset[base + j], offset[base + j + 1], w) * a_strand.weights[k];
@@ -1180,9 +1237,10 @@ namespace CardsToStrands
 		forces.centre = rod.from[1];
 		parent = a_parent;
 
-		rod.Step(forces, a_dt, StrandSimulator::kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {
-			const float from = static_cast<float>(a_substep) / static_cast<float>(StrandSimulator::kSubsteps), to = static_cast<float>(a_substep + 1) / static_cast<float>(StrandSimulator::kSubsteps);
-			return CollideCapsules(io_p, a_styled, a_colliders, previousColliders.data(), a_colliderCount, a_chain.radius, from, to, rod.jump[a_i], 1.0f - to);
+		rod.Step(forces, a_dt, kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {
+			constexpr float share = 1.0f / static_cast<float>(kSubsteps);
+			const float from = static_cast<float>(a_substep) * share, to = from + share;
+			return CollideCapsules(io_p, a_styled, a_colliders, previousColliders.data(), a_colliderCount, a_chain.radius, from, to, rod.jump[a_i], 1.0f - to, share);
 		});
 
 		previousOffset = offset;

@@ -29,6 +29,9 @@ namespace Strands
 		constexpr uint32_t kMaxGridAxis = 128;
 		constexpr uint32_t kMaxGridCells = 512 * 1024;  // 10 MB of textures
 		constexpr uint32_t kMaxCoarsening = 8;          // the cells grow (x1.25) at most this often to fit
+		constexpr uint32_t kFieldsPerFrame = 2;         // built at most: the player's, and the others in turn
+		constexpr float kTurnDistance = 150.0f;         // units: an actor twice this far waits as long again for its turn as one this far
+		constexpr float kStirred = 0.1f;                // units, at actor scale 1: a body that moved no further since its field was built keeps it
 		// The collision mesh, in skin units (about world units).
 		constexpr float kClusterSize = 1.25f;       // vertices within a cell this size are merged
 		constexpr uint32_t kMaxClusterRetries = 3;  // each 1.5x coarser, while over the triangle budget
@@ -47,6 +50,7 @@ namespace Strands
 		// Rebuilds.
 		constexpr uint32_t kStableFrames = 10;  // what is worn must hold still this long before a rebuild
 		constexpr uint32_t kEvictFrames = 300;  // an actor unseen this long is forgotten
+		constexpr uint32_t kRetryFrames = 30;   // how often one no mesh could be built of is looked at again
 		constexpr int kMaxSceneDepth = 64;
 		constexpr uint32_t kProbeVertices = 8;  // vertices hashed per mesh: body morphs move them
 		constexpr float kAbsent = 1e7f;         // units: where the vertices of a source not drawn this frame go
@@ -74,6 +78,15 @@ namespace Strands
 					a_transform.rotate.entry[r][2] * a_transform.scale, a_transform.translate[r] };
 			}
 			return rows;
+		}
+
+		/** @brief The columns of a rotation. */
+		std::array<float3, 3> Axes(const RE::NiMatrix3& a_rotation)
+		{
+			std::array<float3, 3> axes;
+			for (int c = 0; c < 3; ++c)
+				axes[c] = float3(a_rotation.entry[0][c], a_rotation.entry[1][c], a_rotation.entry[2][c]);
+			return axes;
 		}
 
 		float3 Apply(const Rows3& a_rows, const float3& a_p)
@@ -111,38 +124,6 @@ namespace Strands
 					hash = (hash ^ ((a_value >> (b * 8)) & 0xFF)) * 1099511628211ull;
 			}
 		};
-
-		D3D11_BUFFER_DESC StructuredDesc(uint32_t a_stride, uint32_t a_count, D3D11_USAGE a_usage, UINT a_bind, UINT a_cpu)
-		{
-			D3D11_BUFFER_DESC desc{};
-			desc.ByteWidth = a_stride * a_count;
-			desc.Usage = a_usage;
-			desc.BindFlags = a_bind;
-			desc.CPUAccessFlags = a_cpu;
-			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-			desc.StructureByteStride = a_stride;
-			return desc;
-		}
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC BufferSRVDesc(uint32_t a_count)
-		{
-			D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			desc.Buffer.FirstElement = 0;
-			desc.Buffer.NumElements = a_count;
-			return desc;
-		}
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC BufferUAVDesc(uint32_t a_count)
-		{
-			D3D11_UNORDERED_ACCESS_VIEW_DESC desc{};
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			desc.Buffer.FirstElement = 0;
-			desc.Buffer.NumElements = a_count;
-			return desc;
-		}
 
 		// --- What an actor wears ---
 
@@ -1017,52 +998,6 @@ namespace Strands
 		}
 	}
 
-	std::unique_ptr<Texture3D> MakeVolume(const std::array<uint32_t, 3>& a_size, DXGI_FORMAT a_format, bool a_srv, const char* a_name)
-	{
-		D3D11_TEXTURE3D_DESC desc{};
-		desc.Width = a_size[0];
-		desc.Height = a_size[1];
-		desc.Depth = a_size[2];
-		desc.MipLevels = 1;
-		desc.Format = a_format;
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | (a_srv ? D3D11_BIND_SHADER_RESOURCE : 0);
-		auto texture = std::make_unique<Texture3D>(desc, a_name);
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
-		uav.Format = a_format;
-		uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
-		uav.Texture3D.MipSlice = 0;
-		uav.Texture3D.FirstWSlice = 0;
-		uav.Texture3D.WSize = a_size[2];
-		texture->CreateUAV(uav);
-		if (a_srv) {
-			D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-			srv.Format = a_format;
-			srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
-			srv.Texture3D.MostDetailedMip = 0;
-			srv.Texture3D.MipLevels = 1;
-			texture->CreateSRV(srv);
-		}
-		return texture;
-	}
-
-	uint32_t PackCollisionNormal(const float3& a_normal)
-	{
-		const float l1 = std::abs(a_normal.x) + std::abs(a_normal.y) + std::abs(a_normal.z);
-		float2 p{ 0.0f, 0.0f };
-		float z = 1.0f;
-		if (l1 > 1e-12f) {
-			p = { a_normal.x / l1, a_normal.y / l1 };
-			z = a_normal.z;
-		}
-		if (z < 0.0f)
-			p = { (1.0f - std::abs(p.y)) * (p.x >= 0.0f ? 1.0f : -1.0f), (1.0f - std::abs(p.x)) * (p.y >= 0.0f ? 1.0f : -1.0f) };
-		const auto snorm = [](float a_value) {
-			return static_cast<uint32_t>(static_cast<uint16_t>(static_cast<int16_t>(std::lround(std::clamp(a_value, -1.0f, 1.0f) * 32767.0f))));
-		};
-		return snorm(p.x) | (snorm(p.y) << 16);
-	}
-
 	BodySkeleton FindBodySkeleton(RE::NiAVObject* a_head)
 	{
 		BodySkeleton skeleton;
@@ -1135,26 +1070,40 @@ namespace Strands
 		std::vector<float4> spheres;  // per entry: centre (its source's skin space), radius; radius < 0: none
 		std::unique_ptr<Buffer> vertices;
 		std::unique_ptr<Buffer> triangles;
-		std::unique_ptr<Buffer> palette;
 		uint32_t vertexCount = 0;
 		uint32_t triangleCount = 0;
 		uint64_t signature = 0;  // what was worn when it was built (or last tried)
 
-		// This frame's pose.
+		// The pose it was last read in, in a frame it was chosen for.
 		std::vector<float4> rows;          // per entry: skin to world, absolute
-		std::vector<float4> previousRows;  // last frame's
+		std::vector<float4> previousRows;  // the frame before's
 		uint32_t rowsFrame = UINT32_MAX;   // RenderFrame() of rows
 		bool havePrevious = false;
-		RE::NiMatrix3 axes;  // the actor's root: the grid's axes
+		uint32_t readFrame = 0;  // RenderFrame() in which it was last read whole
+		bool chosen = false;     // its field is to be built after this frame
+
+		// The actor's root this frame: the grid's axes.
+		RE::NiMatrix3 axes;
 		float3 origin;
 		float scale = 1.0f;
-		bool havePreviousRoot = false;  // the root's pose last frame, for its move over the frame
+		uint32_t poseFrame = UINT32_MAX;  // RenderFrame() of these
+		bool havePreviousRoot = false;    // the frame before's, for its move over the frame
 		RE::NiMatrix3 previousAxes;
 		float3 previousOrigin;
 		float previousScale = 1.0f;
-		float reach = 0.0f;  // the longest reach asked for this frame (units)
-		float previousReach = 0.0f;
-		uint32_t reachFrame = UINT32_MAX;
+
+		// The field its hairs ask for: a ball round the furthest reaching of them.
+		uint32_t requestFrame = UINT32_MAX;  // RenderFrame()
+		float3 requestEye;
+		float3 requestCentre;  // camera-relative
+		float requestReach = 0.0f;
+		float requestDistance = 0.0f;
+		bool requestedByPlayer = false;
+
+		DistanceField field;
+		uint32_t fieldFrame = 0;          // RenderFrame() of the pose it was last found right for
+		float3 fieldLow, fieldHigh;       // the box it was asked to cover, in the actor's axes
+		std::vector<float3> fieldPlaces;  // where the body was in it (Places)
 
 		// What it wears, and the next build.
 		uint64_t seenSignature = 0;
@@ -1167,7 +1116,40 @@ namespace Strands
 		uint64_t jobSignature = 0;
 
 		bool Building() const { return pending || job.valid(); }
-		uint64_t GpuBytes() const { return static_cast<uint64_t>(vertexCount) * sizeof(CollisionVertex) + static_cast<uint64_t>(triangleCount) * 16 + static_cast<uint64_t>(entryCount) * 6 * sizeof(float4); }
+		uint64_t GpuBytes() const { return static_cast<uint64_t>(vertexCount) * sizeof(CollisionVertex) + static_cast<uint64_t>(triangleCount) * 16 + field.GpuBytes(4); }
+
+		/**
+		 * @brief The root's move over the frame, as a camera-relative point's move; 0 over a jump, or
+		 * without the frame before's.
+		 */
+		std::array<float4, 3> RootMove(const float3& a_eye) const
+		{
+			// x -> R (x - o0) + o1 with R = (s1 / s0) A1 A0^T: (R - I) p + R (eye - o0) + o1 - eye.
+			std::array<float4, 3> move{};
+			if (!havePreviousRoot || (origin - previousOrigin).Length() > kMaxMotion * scale)
+				return move;
+			const float ratio = scale / previousScale;
+			const float3 fromOrigin = a_eye - previousOrigin;
+			const float3 toOrigin = origin - a_eye;
+			const float to[3] = { toOrigin.x, toOrigin.y, toOrigin.z };
+			for (int r = 0; r < 3; ++r) {
+				float row[3];
+				for (int c = 0; c < 3; ++c)
+					row[c] = ratio * (axes.entry[r][0] * previousAxes.entry[c][0] + axes.entry[r][1] * previousAxes.entry[c][1] + axes.entry[r][2] * previousAxes.entry[c][2]);
+				const float translation = row[0] * fromOrigin.x + row[1] * fromOrigin.y + row[2] * fromOrigin.z + to[r];
+				move[r] = { row[0] - (r == 0 ? 1.0f : 0.0f), row[1] - (r == 1 ? 1.0f : 0.0f), row[2] - (r == 2 ? 1.0f : 0.0f), translation };
+			}
+			return move;
+		}
+
+		/** @brief A world position in the actor's axes, from a_origin. */
+		float3 ToLocal(const float3& a_world, const float3& a_origin) const
+		{
+			const float3 d = a_world - a_origin;
+			return float3(axes.entry[0][0] * d.x + axes.entry[1][0] * d.y + axes.entry[2][0] * d.z,
+				axes.entry[0][1] * d.x + axes.entry[1][1] * d.y + axes.entry[2][1] * d.z,
+				axes.entry[0][2] * d.x + axes.entry[1][2] * d.y + axes.entry[2][2] * d.z);
+		}
 	};
 
 	BodyCollision::BodyCollision() = default;
@@ -1181,17 +1163,7 @@ namespace Strands
 	{
 		// A running build owns its input; its future waits for it here.
 		actors.clear();
-		skinned.reset();
-		skinnedCapacity = 0;
-		cells.reset();
-		motion.reset();
-		surface.reset();
-		std::ranges::fill(fieldCapacity, 0u);
-		constants.reset();
 		sampler = nullptr;
-		fieldActor = 0;
-		fieldFrame = UINT32_MAX;
-		fieldView = {};
 		stats = {};
 		fieldsThisFrame = 0;
 	}
@@ -1217,8 +1189,31 @@ namespace Strands
 			}
 			stats.pendingBuilds += body->Building() ? 1 : 0;
 		}
-		stats.gpuBytes += static_cast<uint64_t>(skinnedCapacity) * sizeof(SkinnedCollisionVertex) +
-		                  static_cast<uint64_t>(fieldCapacity[0]) * fieldCapacity[1] * fieldCapacity[2] * (sizeof(uint32_t) + 2 * 4 * sizeof(uint16_t));
+
+		// Whose fields are built after this frame: they are read whole in it. The player's always, the
+		// others by how long they have waited for how near they are.
+		std::vector<std::pair<float, ActorBody*>> waiting;
+		for (auto& [id, body] : actors) {
+			body->chosen = false;
+			if (body->vertices && body->requestFrame != UINT32_MAX && frame - body->requestFrame <= 2)
+				waiting.emplace_back(!body->field.built || body->requestedByPlayer ? FLT_MAX : static_cast<float>(frame - body->fieldFrame) / (1.0f + body->requestDistance / kTurnDistance), body.get());
+		}
+		const size_t count = std::min<size_t>(waiting.size(), kFieldsPerFrame);
+		std::ranges::partial_sort(waiting, waiting.begin() + count, [](const auto& a_a, const auto& a_b) {
+			return a_a.second->requestedByPlayer != a_b.second->requestedByPlayer ? a_a.second->requestedByPlayer : a_a.first > a_b.first;
+		});
+		for (size_t i = 0; i < count; ++i)
+			waiting[i].second->chosen = true;
+	}
+
+	bool BodyCollision::Reads(RE::FormID a_actor) const
+	{
+		const auto it = actors.find(a_actor);
+		if (it == actors.end())
+			return true;
+		const auto& body = *it->second;
+		// Until it has a mesh: at once if none was tried yet.
+		return body.chosen || (!body.vertices && !body.Building() && (body.signature == 0 || RenderFrame() - body.readFrame >= kRetryFrames));
 	}
 
 	bool BodyCollision::HasMesh(RE::FormID a_actor) const
@@ -1231,6 +1226,7 @@ namespace Strands
 	{
 		if (!a_actor || !a_head)
 			return;
+		const bool reads = Reads(a_actor->GetFormID());
 		auto& slot = actors[a_actor->GetFormID()];
 		if (!slot)
 			slot = std::make_unique<ActorBody>();
@@ -1251,9 +1247,24 @@ namespace Strands
 
 		auto* root = a_actor->Get3D(false);
 		if (!root) {
-			body.rowsFrame = UINT32_MAX;
+			body.rowsFrame = body.poseFrame = UINT32_MAX;
 			return;
 		}
+		if (body.pending)
+			PollBuild(body);
+
+		const auto& world = root->world;
+		body.havePreviousRoot = body.poseFrame != UINT32_MAX && body.poseFrame + 1 == frame;
+		body.previousAxes = body.axes;
+		body.previousOrigin = body.origin;
+		body.previousScale = body.scale;
+		body.axes = world.rotate;
+		body.origin = ToFloat3(world.translate);
+		body.scale = world.scale > 1e-3f ? world.scale : 1.0f;
+		body.poseFrame = frame;
+		if (!reads)
+			return;
+		body.readFrame = frame;
 
 		// What it wears this frame: every lit geometry under its 3D (shown), but its head parts (the
 		// hair among them) and hair worn as equipment; its head mesh for the neck.
@@ -1340,8 +1351,6 @@ namespace Strands
 		const bool first = !body.vertices && body.signature == 0;
 		if (!body.Building() && signature != body.signature && (first || frame - body.seenFrame >= kStableFrames))
 			StartBuild(body, live, root, a_head, signature);
-		if (body.pending)
-			PollBuild(body);
 
 		// This frame's pose of the collision mesh: each source's bones as drawn now, or, for a source
 		// no longer drawn, nothing far away.
@@ -1372,14 +1381,6 @@ namespace Strands
 				write(base, Rows(it->geometry->world));
 			}
 		}
-		const auto& world = root->world;
-		body.havePreviousRoot = body.rowsFrame != UINT32_MAX && body.rowsFrame + 1 == frame;
-		body.previousAxes = body.axes;
-		body.previousOrigin = body.origin;
-		body.previousScale = body.scale;
-		body.axes = world.rotate;
-		body.origin = ToFloat3(world.translate);
-		body.scale = world.scale > 1e-3f ? world.scale : 1.0f;
 		body.rowsFrame = frame;
 	}
 
@@ -1497,14 +1498,14 @@ namespace Strands
 		const auto drop = [&]() {
 			a_body.vertices.reset();
 			a_body.triangles.reset();
-			a_body.palette.reset();
 			a_body.vertexCount = 0;
 			a_body.triangleCount = 0;
 			a_body.sources.clear();
 			a_body.sourceEntries.clear();
 			a_body.entryCount = 0;
 			a_body.rowsFrame = UINT32_MAX;
-			fieldFrame = UINT32_MAX;  // the field may be this actor's old mesh
+			a_body.field.built = false;
+			a_body.requestFrame = UINT32_MAX;
 		};
 		if (!data || !data->error.empty() || data->triangles.empty() || a_body.jobEntryCount == 0) {
 			drop();
@@ -1514,7 +1515,7 @@ namespace Strands
 		const auto vertexCount = static_cast<uint32_t>(data->vertices.size());
 		const auto triangleCount = static_cast<uint32_t>(data->triangles.size());
 		const uint32_t entryCount = a_body.jobEntryCount;
-		std::unique_ptr<Buffer> vertices, triangles, palette;
+		std::unique_ptr<Buffer> vertices, triangles;
 		try {
 			D3D11_SUBRESOURCE_DATA vertexInit{ data->vertices.data(), 0, 0 };
 			vertices = std::make_unique<Buffer>(StructuredDesc(sizeof(CollisionVertex), vertexCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &vertexInit, "HairStrands::BodyVertices");
@@ -1522,8 +1523,6 @@ namespace Strands
 			D3D11_SUBRESOURCE_DATA triangleInit{ data->triangles.data(), 0, 0 };
 			triangles = std::make_unique<Buffer>(StructuredDesc(sizeof(uint32_t) * 4, triangleCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &triangleInit, "HairStrands::BodyTriangles");
 			triangles->CreateSRV(BufferSRVDesc(triangleCount));
-			palette = std::make_unique<Buffer>(StructuredDesc(sizeof(float4), entryCount * 6, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE), nullptr, "HairStrands::BodyPalette");
-			palette->CreateSRV(BufferSRVDesc(entryCount * 6));
 		} catch (const std::exception& e) {
 			drop();
 			logger::error("[HairStrands] {}: could not create the body collision buffers: {}", a_body.name, e.what());
@@ -1532,7 +1531,6 @@ namespace Strands
 		drop();
 		a_body.vertices = std::move(vertices);
 		a_body.triangles = std::move(triangles);
-		a_body.palette = std::move(palette);
 		a_body.vertexCount = vertexCount;
 		a_body.triangleCount = triangleCount;
 		a_body.sources = std::move(a_body.jobSources);
@@ -1545,236 +1543,167 @@ namespace Strands
 		log(std::format("body collision from {}", data->summary));
 	}
 
-	bool BodyCollision::EnsureShared(uint32_t a_vertices, const std::array<uint32_t, 3>& a_cells)
-	{
-		auto* device = globals::d3d::device;
-		try {
-			if (!constants)
-				constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BodySdfCB>(), "HairStrands::BodySdfCB");
-			if (!sampler) {
-				D3D11_SAMPLER_DESC desc{};
-				desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-				desc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-				desc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-				desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-				desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-				desc.MaxLOD = D3D11_FLOAT32_MAX;
-				DX::ThrowIfFailed(device->CreateSamplerState(&desc, sampler.put()));
-				Util::SetResourceName(sampler.get(), "HairStrands::BodySampler");
-			}
-			if (!skinned || skinnedCapacity < a_vertices) {
-				skinned.reset();
-				skinnedCapacity = 0;
-				const uint32_t capacity = (a_vertices + 4095) / 4096 * 4096;
-				skinned = std::make_unique<Buffer>(StructuredDesc(sizeof(SkinnedCollisionVertex), capacity, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::BodySkinned");
-				skinned->CreateSRV(BufferSRVDesc(capacity));
-				skinned->CreateUAV(BufferUAVDesc(capacity));
-				skinnedCapacity = capacity;
-			}
-			if (!cells || a_cells[0] > fieldCapacity[0] || a_cells[1] > fieldCapacity[1] || a_cells[2] > fieldCapacity[2]) {
-				// Grown on every axis it must, kept on the others: actors take turns with it.
-				std::array<uint32_t, 3> size;
-				for (int a = 0; a < 3; ++a)
-					size[a] = std::max(fieldCapacity[a], (a_cells[a] + 7) / 8 * 8);
-				cells.reset();
-				motion.reset();
-				surface.reset();
-				std::ranges::fill(fieldCapacity, 0u);
-				fieldFrame = UINT32_MAX;
-				cells = MakeVolume(size, DXGI_FORMAT_R32_UINT, false, "HairStrands::BodyCells");
-				motion = MakeVolume(size, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "HairStrands::BodyMotion");
-				surface = MakeVolume(size, DXGI_FORMAT_R16G16_FLOAT, true, "HairStrands::BodySurface");
-				for (int a = 0; a < 3; ++a)
-					fieldCapacity[a] = size[a];
-			}
-		} catch (const std::exception& e) {
-			logger::error("[HairStrands] Could not create the body field: {}", e.what());
-			skinned.reset();
-			skinnedCapacity = 0;
-			cells.reset();
-			motion.reset();
-			surface.reset();
-			std::ranges::fill(fieldCapacity, 0u);
-			fieldFrame = UINT32_MAX;
-			return false;
-		}
-		return true;
-	}
-
-	bool BodyCollision::Prepare(RE::FormID a_actor, const float3& a_eye, const float3& a_centre, float a_reach, const BodySdfPrograms& a_programs, BodyFieldView& o_view)
+	bool BodyCollision::HasField(RE::FormID a_actor) const
 	{
 		const auto it = actors.find(a_actor);
-		const uint32_t frame = RenderFrame();
-		if (it == actors.end() || !a_programs.Ready())
-			return false;
+		return it != actors.end() && it->second->field.built;
+	}
+
+	void BodyCollision::Request(RE::FormID a_actor, const float3& a_eye, const float3& a_centre, float a_reach, float a_distance, bool a_isPlayer)
+	{
+		const auto it = actors.find(a_actor);
+		if (it == actors.end())
+			return;
 		auto& body = *it->second;
-		if (!body.vertices || body.rowsFrame != frame)
-			return false;
-		// Every hair of the actor shares its field: as far as the longest of them reaches, this frame
-		// or the last.
-		if (body.reachFrame != frame) {
-			body.previousReach = body.reachFrame + 1 == frame ? body.reach : 0.0f;
-			body.reach = 0.0f;
-			body.reachFrame = frame;
-		}
-		body.reach = std::max(body.reach, a_reach);
-		if (fieldActor == a_actor && fieldFrame == frame && a_reach <= fieldReach) {
-			o_view = fieldView;
-			return true;
-		}
-		a_reach = std::max(body.reach, body.previousReach);
+		const uint32_t frame = RenderFrame();
+		// Every hair of the actor shares its field: as far as the longest of them reaches.
+		if (body.requestFrame == frame && a_reach <= body.requestReach)
+			return;
+		body.requestFrame = frame;
+		body.requestEye = a_eye;
+		body.requestCentre = a_centre;
+		body.requestReach = a_reach;
+		body.requestDistance = a_distance;
+		body.requestedByPlayer = a_isPlayer;
+	}
 
-		// The grid, in the actor's axes: what the hair can reach, where the body is (a box round each
-		// palette entry's sphere), and the outside band past that.
-		const RE::NiMatrix3& axes = body.axes;
-		const auto toLocal = [&](const float3& a_world) {
-			const float3 d = a_world - body.origin;
-			return float3(axes.entry[0][0] * d.x + axes.entry[1][0] * d.y + axes.entry[2][0] * d.z,
-				axes.entry[0][1] * d.x + axes.entry[1][1] * d.y + axes.entry[2][1] * d.z,
-				axes.entry[0][2] * d.x + axes.entry[1][2] * d.y + axes.entry[2][2] * d.z);
-		};
-		float3 bodyLow(std::numeric_limits<float>::max());
-		float3 bodyHigh(-std::numeric_limits<float>::max());
-		for (uint32_t e = 0; e < body.entryCount; ++e) {
-			const float4& sphere = body.spheres[e];
-			const float4* rows = &body.rows[static_cast<size_t>(e) * 3];
-			const float scale = float3(rows[0].x, rows[1].x, rows[2].x).Length();
-			if (sphere.w < 0.0f || !(scale > 1e-4f))
+	void BodyCollision::Build(FieldBuilder& a_builder)
+	{
+		for (auto& [id, slot] : actors) {
+			auto& body = *slot;
+			if (!body.chosen || !body.vertices || body.rowsFrame == UINT32_MAX || body.rowsFrame != body.poseFrame || body.requestFrame != body.rowsFrame)
 				continue;
-			const Rows3 entryRows{ rows[0], rows[1], rows[2] };
-			const float3 centre = toLocal(Apply(entryRows, float3(sphere.x, sphere.y, sphere.z)));
-			const float radius = sphere.w * scale;
-			bodyLow = float3::Min(bodyLow, centre - float3(radius));
-			bodyHigh = float3::Max(bodyHigh, centre + float3(radius));
-		}
-		float cellSize = kCellSize * body.scale;
-		const float3 reachCentre = toLocal(a_centre + a_eye);
-		const float3 low = float3::Max(reachCentre - float3(a_reach), bodyLow - float3(kOutsideBand * cellSize));
-		const float3 high = float3::Min(reachCentre + float3(a_reach), bodyHigh + float3(kOutsideBand * cellSize));
-		if (!(low.x < high.x && low.y < high.y && low.z < high.z))
-			return false;
-		// Snapped to cells fixed on the actor, so the field holds still as the actor moves.
-		std::array<uint32_t, 3> size{};
-		float3 start;
-		for (uint32_t attempt = 0;; ++attempt) {
-			start = float3(std::floor(low.x / cellSize), std::floor(low.y / cellSize), std::floor(low.z / cellSize));
-			size = { static_cast<uint32_t>(std::max(std::ceil(high.x / cellSize) - start.x, 1.0f)), static_cast<uint32_t>(std::max(std::ceil(high.y / cellSize) - start.y, 1.0f)),
-				static_cast<uint32_t>(std::max(std::ceil(high.z / cellSize) - start.z, 1.0f)) };
-			const bool fits = size[0] <= kMaxGridAxis && size[1] <= kMaxGridAxis && size[2] <= kMaxGridAxis && static_cast<uint64_t>(size[0]) * size[1] * size[2] <= kMaxGridCells;
-			if (fits)
-				break;
-			if (attempt >= kMaxCoarsening)
-				return false;
-			cellSize *= 1.25f;
-		}
-		if (!EnsureShared(body.vertexCount, size))
-			return false;
 
-		// Camera-relative to grid cells: (axes^T (p + eye - origin)) / cell - start.
-		BodySdfCB cb{};
-		const float3 eyeLocal = toLocal(a_eye);
-		for (int a = 0; a < 3; ++a) {
-			const float startAxis = a == 0 ? start.x : (a == 1 ? start.y : start.z);
-			const float eyeAxis = a == 0 ? eyeLocal.x : (a == 1 ? eyeLocal.y : eyeLocal.z);
-			cb.worldToGrid[a] = { axes.entry[0][a] / cellSize, axes.entry[1][a] / cellSize, axes.entry[2][a] / cellSize, eyeAxis / cellSize - startAxis };
-			cb.gridToWorld[a] = { axes.entry[a][0] * cellSize, axes.entry[a][1] * cellSize, axes.entry[a][2] * cellSize, 0.0f };
-			cb.gridSize[a] = size[a];
-		}
-		cb.vertexCount = body.vertexCount;
-		cb.triangleCount = body.triangleCount;
-		cb.entryCount = body.entryCount;
-		cb.outsideBand = kOutsideBand;
-		const float coarsening = cellSize / (kCellSize * body.scale);
-		cb.insideScale = 1.0f / (kInsideBandSteps * coarsening);
-		cb.cellSize = cellSize;
-		cb.maxMotion = kMaxMotion * body.scale;
-		cb.insideCos = kInsideCos;
-		cb.maxExtent = kMaxTriangleExtent;
-		cb.insideBandCos = kInsideBandCos;
-		constants->Update(cb);
-
-		// The root's move over the frame, x -> R (x - o0) + o1 with R = (s1 / s0) A1 A0^T, as a
-		// camera-relative point's move: (R - I) p + R (eye - o0) + o1 - eye. None over a jump.
-		std::array<float4, 3> rootMove{};
-		if (body.havePreviousRoot && (body.origin - body.previousOrigin).Length() <= kMaxMotion * body.scale) {
-			const float ratio = body.scale / body.previousScale;
-			const float3 fromOrigin = a_eye - body.previousOrigin;
-			const float3 toOrigin = body.origin - a_eye;
-			const float to[3] = { toOrigin.x, toOrigin.y, toOrigin.z };
-			for (int r = 0; r < 3; ++r) {
-				float row[3];
-				for (int c = 0; c < 3; ++c) {
-					row[c] = ratio * (body.axes.entry[r][0] * body.previousAxes.entry[c][0] + body.axes.entry[r][1] * body.previousAxes.entry[c][1] +
-										 body.axes.entry[r][2] * body.previousAxes.entry[c][2]);
-				}
-				const float translation = row[0] * fromOrigin.x + row[1] * fromOrigin.y + row[2] * fromOrigin.z + to[r];
-				rootMove[r] = { row[0] - (r == 0 ? 1.0f : 0.0f), row[1] - (r == 1 ? 1.0f : 0.0f), row[2] - (r == 2 ? 1.0f : 0.0f), translation };
+			// The grid, in the actor's axes: what the hair can reach, where the body is (a box round each
+			// palette entry's sphere), and the outside band past that.
+			float cellSize = kCellSize * body.scale;
+			const float3 centre = body.ToLocal(body.requestCentre + body.requestEye, body.origin);
+			const float3 reachLow = centre - float3(body.requestReach), reachHigh = centre + float3(body.requestReach);
+			float3 bodyLow(std::numeric_limits<float>::max());
+			float3 bodyHigh(-std::numeric_limits<float>::max());
+			// Where the parts within reach are, and how they are turned.
+			std::vector<float3> places;
+			for (uint32_t e = 0; e < body.entryCount; ++e) {
+				const float4& sphere = body.spheres[e];
+				const float4* rows = &body.rows[static_cast<size_t>(e) * 3];
+				const float scale = float3(rows[0].x, rows[1].x, rows[2].x).Length();
+				if (sphere.w < 0.0f || !(scale > 1e-4f))
+					continue;
+				const Rows3 entryRows{ rows[0], rows[1], rows[2] };
+				const float3 at(sphere.x, sphere.y, sphere.z);
+				const float3 place = body.ToLocal(Apply(entryRows, at), body.origin);
+				const float radius = sphere.w * scale;
+				const float3 low = place - float3(radius), high = place + float3(radius);
+				bodyLow = float3::Min(bodyLow, low);
+				bodyHigh = float3::Max(bodyHigh, high);
+				if (high.x < reachLow.x || high.y < reachLow.y || high.z < reachLow.z || low.x > reachHigh.x || low.y > reachHigh.y || low.z > reachHigh.z)
+					continue;
+				places.push_back(place);
+				places.push_back(body.ToLocal(Apply(entryRows, at + float3(sphere.w, 0.0f, 0.0f)), body.origin));
+				places.push_back(body.ToLocal(Apply(entryRows, at + float3(0.0f, sphere.w, 0.0f)), body.origin));
 			}
-		}
+			const float3 low = float3::Max(reachLow, bodyLow - float3(kOutsideBand * cellSize));
+			const float3 high = float3::Min(reachHigh, bodyHigh + float3(kOutsideBand * cellSize));
+			if (!(low.x < high.x && low.y < high.y && low.z < high.z)) {
+				body.field.built = false;
+				body.fieldFrame = body.rowsFrame;
+				continue;
+			}
+			// A body as good as still keeps the field it has.
+			const float still = kStirred * body.scale;
+			const auto within = [&](const float3& a_a, const float3& a_b, float a_most) { return (a_a - a_b).LengthSquared() <= a_most * a_most; };
+			if (body.field.built && places.size() == body.fieldPlaces.size() && within(low, body.fieldLow, cellSize) && within(high, body.fieldHigh, cellSize) &&
+				std::ranges::equal(places, body.fieldPlaces, [&](const float3& a_a, const float3& a_b) { return within(a_a, a_b, still); })) {
+				body.fieldFrame = body.rowsFrame;
+				continue;
+			}
+			// Snapped to cells fixed on the actor, so the field holds still as the actor moves.
+			std::array<uint32_t, 3> size{};
+			float3 start;
+			bool fits = false;
+			for (uint32_t attempt = 0; attempt <= kMaxCoarsening && !fits; ++attempt) {
+				cellSize = kCellSize * body.scale * std::pow(1.25f, static_cast<float>(attempt));
+				start = float3(std::floor(low.x / cellSize), std::floor(low.y / cellSize), std::floor(low.z / cellSize));
+				size = { static_cast<uint32_t>(std::max(std::ceil(high.x / cellSize) - start.x, 1.0f)), static_cast<uint32_t>(std::max(std::ceil(high.y / cellSize) - start.y, 1.0f)),
+					static_cast<uint32_t>(std::max(std::ceil(high.z / cellSize) - start.z, 1.0f)) };
+				fits = size[0] <= kMaxGridAxis && size[1] <= kMaxGridAxis && size[2] <= kMaxGridAxis && static_cast<uint64_t>(size[0]) * size[1] * size[2] <= kMaxGridCells;
+			}
+			if (!fits)
+				continue;
+			body.field.start = start;
+			body.field.size = size;
+			body.field.cellSize = cellSize;
+			body.field.scale = body.scale;
+			body.fieldFrame = body.rowsFrame;
+			body.fieldLow = low;
+			body.fieldHigh = high;
+			body.fieldPlaces = std::move(places);
 
-		// The palette: this frame's rows, then last frame's, both relative to this frame's camera.
-		auto* context = globals::d3d::context;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (FAILED(context->Map(body.palette->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+			FieldBuild build;
+			build.vertices = body.vertices->srv.get();
+			build.triangles = body.triangles->srv.get();
+			build.field = &body.field;
+			auto& cb = build.constants;
+			std::ranges::copy(body.field.ToGrid(Axes(body.axes), body.origin - body.requestEye, body.scale), cb.worldToGrid);
+			for (int a = 0; a < 3; ++a) {
+				cb.gridToWorld[a] = { body.axes.entry[a][0] * cellSize, body.axes.entry[a][1] * cellSize, body.axes.entry[a][2] * cellSize, 0.0f };
+				cb.gridSize[a] = size[a];
+			}
+			cb.vertexCount = body.vertexCount;
+			cb.triangleCount = body.triangleCount;
+			cb.entryCount = body.entryCount;
+			cb.outsideBand = kOutsideBand;
+			cb.insideScale = kCellSize * body.scale / (kInsideBandSteps * cellSize);
+			cb.cellSize = cellSize;
+			cb.maxMotion = kMaxMotion * body.scale;
+			cb.insideCos = kInsideCos;
+			cb.maxExtent = kMaxTriangleExtent;
+			cb.insideBandCos = kInsideBandCos;
+
+			const size_t rowCount = static_cast<size_t>(body.entryCount) * 3;
+			const float eye[3] = { body.requestEye.x, body.requestEye.y, body.requestEye.z };
+			build.palette.resize(rowCount * 2);
+			for (size_t i = 0; i < rowCount; ++i) {
+				build.palette[i] = body.rows[i];
+				build.palette[i].w -= eye[i % 3];
+				build.palette[rowCount + i] = body.havePrevious ? body.previousRows[i] : body.rows[i];
+				build.palette[rowCount + i].w -= eye[i % 3];
+			}
+			a_builder.Add(std::move(build));
+			++fieldsThisFrame;
+		}
+	}
+
+	bool BodyCollision::View(RE::FormID a_actor, const float3& a_eye, BodyFieldView& o_view)
+	{
+		const auto it = actors.find(a_actor);
+		if (it == actors.end())
 			return false;
-		auto* out = static_cast<float4*>(mapped.pData);
-		const float eye[3] = { a_eye.x, a_eye.y, a_eye.z };
-		const auto& previous = body.havePrevious ? body.previousRows : body.rows;
-		const size_t rowCount = static_cast<size_t>(body.entryCount) * 3;
-		for (size_t i = 0; i < rowCount; ++i) {
-			out[i] = body.rows[i];
-			out[i].w -= eye[i % 3];
-			out[rowCount + i] = previous[i];
-			out[rowCount + i].w -= eye[i % 3];
+		const auto& body = *it->second;
+		if (!body.field.built || body.poseFrame == UINT32_MAX)
+			return false;
+		if (!sampler) {
+			D3D11_SAMPLER_DESC desc{};
+			desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			desc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+			desc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+			desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+			desc.MaxLOD = D3D11_FLOAT32_MAX;
+			if (FAILED(globals::d3d::device->CreateSamplerState(&desc, sampler.put())))
+				return false;
+			Util::SetResourceName(sampler.get(), "HairStrands::BodySampler");
 		}
-		context->Unmap(body.palette->resource.get(), 0);
-
-		globals::profiler->BeginPass("HairStrands::BodyField");
-		ID3D11Buffer* cbBuffer = constants->CB();
-		context->CSSetConstantBuffers(0, 1, &cbBuffer);
-		ID3D11ShaderResourceView* srvs[4] = { body.vertices->srv.get(), body.palette->srv.get(), body.triangles->srv.get(), nullptr };
-		context->CSSetShaderResources(0, 4, srvs);
-		ID3D11UnorderedAccessView* uavs[4] = { skinned->uav.get(), nullptr, nullptr, nullptr };
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		context->CSSetShader(a_programs.skin.get(), nullptr, 0);
-		context->Dispatch((body.vertexCount + 63) / 64, 1, 1);
-
-		// The skinned vertices move from the UAV slot to t3.
-		uavs[0] = nullptr;
-		uavs[1] = cells->uav.get();
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		srvs[3] = skinned->srv.get();
-		context->CSSetShaderResources(0, 4, srvs);
-		const UINT empty[4] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
-		context->ClearUnorderedAccessViewUint(cells->uav.get(), empty);
-		context->CSSetShader(a_programs.splat.get(), nullptr, 0);
-		context->Dispatch((body.triangleCount + 63) / 64, 1, 1);
-
-		uavs[2] = motion->uav.get();
-		uavs[3] = surface->uav.get();
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		context->CSSetShader(a_programs.finalize.get(), nullptr, 0);
-		context->Dispatch((size[0] + 3) / 4, (size[1] + 3) / 4, (size[2] + 3) / 4);
-
-		ID3D11UnorderedAccessView* noUAVs[4]{};
-		context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
-		ID3D11ShaderResourceView* noSRVs[4]{};
-		context->CSSetShaderResources(0, 4, noSRVs);
-		globals::profiler->EndPass();
-
-		fieldView.toGrid = { cb.worldToGrid[0], cb.worldToGrid[1], cb.worldToGrid[2] };
-		fieldView.size = float3(static_cast<float>(size[0]), static_cast<float>(size[1]), static_cast<float>(size[2]));
-		fieldView.texel = float3(1.0f / fieldCapacity[0], 1.0f / fieldCapacity[1], 1.0f / fieldCapacity[2]);
-		fieldView.trust = kOutsideBand * cellSize;
-		fieldView.rootMove = rootMove;
-		fieldView.motion = motion->srv.get();
-		fieldView.surface = surface->srv.get();
-		fieldView.sampler = sampler.get();
-		fieldActor = a_actor;
-		fieldFrame = frame;
-		fieldReach = a_reach;
-		++fieldsThisFrame;
-		o_view = fieldView;
+		const auto& field = body.field;
+		o_view.toGrid = field.ToGrid(Axes(body.axes), body.origin - a_eye, body.scale);
+		o_view.size = float3(static_cast<float>(field.size[0]), static_cast<float>(field.size[1]), static_cast<float>(field.size[2]));
+		o_view.texel = float3(1.0f / field.capacity[0], 1.0f / field.capacity[1], 1.0f / field.capacity[2]);
+		o_view.trust = kOutsideBand * field.cellSize;
+		o_view.rootMove = body.RootMove(a_eye);
+		o_view.motion = body.havePrevious ? field.motion : nullptr;
+		o_view.motionTexel = field.motionTexel;
+		o_view.surface = field.surface->srv.get();
+		o_view.sampler = sampler.get();
 		return true;
 	}
 }

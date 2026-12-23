@@ -9,13 +9,14 @@
 #define HAIR_STRANDS_MAX_COLLIDERS 8
 // Texels per side of the head field's octahedral map (kHeadFieldSize).
 #define HAIR_STRANDS_HEAD_FIELD_SIZE 64
-#define HAIR_STRANDS_FLAG_FOLLOW 1       // strands follow their simulated guides
-#define HAIR_STRANDS_FLAG_RESET 2        // guides restart from their targets
-#define HAIR_STRANDS_FLAG_COLLIDE 4      // guides keep out of the colliders
-#define HAIR_STRANDS_FLAG_HEAD_FIELD 8   // every strand keeps out of the head field (t4)
-#define HAIR_STRANDS_FLAG_BODY_FIELD 16  // every strand keeps off the body's distance field (t5, t6)
-#define HAIR_STRANDS_FLAG_CARD_FIELD 32  // every strand keeps off the kept cards' field (CardField.hlsli)
-#define HAIR_STRANDS_FLAG_GRID 64        // guides styled side by side pull each other along (t9)
+#define HAIR_STRANDS_FLAG_FOLLOW 1        // strands follow their simulated guides
+#define HAIR_STRANDS_FLAG_RESET 2         // guides restart from their targets
+#define HAIR_STRANDS_FLAG_COLLIDE 4       // guides keep out of the colliders
+#define HAIR_STRANDS_FLAG_HEAD_FIELD 8    // every strand keeps out of the head field (t4)
+#define HAIR_STRANDS_FLAG_BODY_FIELD 16   // every strand keeps off the body's distance field (t5, t6)
+#define HAIR_STRANDS_FLAG_CARD_FIELD 32   // every strand keeps off the kept cards' field (CardField.hlsli)
+#define HAIR_STRANDS_FLAG_GRID 64         // guides styled side by side pull each other along (t9)
+#define HAIR_STRANDS_FLAG_BODY_MOVES 128  // t5 holds the body's own moves over this frame: its field was built for it
 
 // Mirrors Strands::SkinCB (StrandRenderer.h).
 cbuffer SkinCB : register(b0)
@@ -57,8 +58,8 @@ cbuffer SkinCB : register(b0)
 	float4 ExcessTurn;   // what of the frame's turn is too fast for hair to lag behind at all,
 	float3 ExcessFrom;   // about this camera-relative point of last frame,
 	uint FirstPoint;     // CardSkin.cs.hlsl: the first of the card vertices skinned
-	float3 ExcessTo;  // which goes here
-	float ExcessPad1;
+	float3 ExcessTo;     // which goes here
+	uint StepIndex;      // of the frame's first step, counting from the clock's start
 
 	float3 Wind;     // units/s
 	float WindTime;  // seconds, wrapped: the gusts' phase
@@ -75,18 +76,22 @@ cbuffer SkinCB : register(b0)
 	float4 Colliders[HAIR_STRANDS_MAX_COLLIDERS * 2];
 	float4 PreviousColliders[HAIR_STRANDS_MAX_COLLIDERS * 2];  // last frame's, relative to this frame's camera, after the turn's excess
 
-	// The body's distance field (BodySdf.cs.hlsl), this frame's: camera-relative position to grid
+	// The body's distance field (BodySdf.cs.hlsl), where the actor is this frame: camera-relative position to grid
 	// cells (cell centres at +0.5).
 	float4 BodyToGrid[3];
 	float3 BodyGridSize;     // cells per axis
 	float BodyMaxClearance;  // units: how far off the body a point is kept (less where its target lies closer)
-	float3 BodyTexel;        // 1 / the field textures' cells per axis
+	float3 BodyTexel;        // 1 / t6's cells per axis
 	float BodyTrust;         // units: a point this deep in the body is not believed to be in it
 	// A camera-relative point's move with the actor's root over the frame (last frame's root pose to
 	// this frame's); 0 without last frame's.
 	float4 BodyRootMove[3];
+
+	uint GuidePoints;        // points a guide is simulated with (CardsToStrands::GuideSampling)
+	float3 BodyMotionTexel;  // 1 / t5's cells per axis
 };
 
+// The strands' points where strands are skinned; the guides', GuidePoints each, everywhere else.
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);
 // BoneCount 3x4 skin-to-world rows (translation relative to this frame's camera),
 // then BoneCount rows for the previous frame (relative to the previous frame's camera). The
@@ -97,8 +102,8 @@ StructuredBuffer<HairStrands::StrandInfo> Strands : register(t2);
 // octahedral map, HAIR_STRANDS_HEAD_FIELD_SIZE texels a side), the distance in skin units to
 // its outermost surface; 0 where the head has none (the neck opening).
 StructuredBuffer<float> HeadField : register(t4);
-// The body's distance field, built this frame from what the actor wears (BodySdf.cs.hlsl): per cell
-// (the surface's move over the frame x W, W) and (signed distance in units x W, W).
+// The body's distance field, built from what the actor wears (BodySdf.cs.hlsl) in the actor's own axes, this
+// frame or some frames ago: per cell (the surface's move over the frame x W, W) and (signed distance in units x W, W).
 // W is 1 where the field has a value and 0 elsewhere, so filtered values divided by the filtered W
 // are averages of the cells that have one.
 Texture3D<float4> BodyMotion : register(t5);
@@ -169,6 +174,14 @@ namespace HairStrandsSkin
 		o_previous = lerp(LoadBone(HeadBone, BoneCount * 3), a_previous, follow);
 	}
 
+	// The fractional guide point a_fraction of the way along a guide (CardsToStrands::GuideSampling::Index).
+	static const float GuideRoot = 1.0 / 24.0;
+	float GuideIndex(float a_fraction)
+	{
+		const float t = saturate(a_fraction);
+		return t < GuideRoot ? t / GuideRoot : 1.0 + (t - GuideRoot) / (1.0 - GuideRoot) * (GuidePoints - 2);
+	}
+
 	float3 Rotate(float4 a_q, float3 a_v)
 	{
 		return a_v + 2.0 * cross(a_q.xyz, cross(a_q.xyz, a_v) + a_q.w * a_v);
@@ -189,6 +202,20 @@ namespace HairStrandsSkin
 	{
 		const float lengthSquared = dot(a_v, a_v);
 		return lengthSquared > 1e-12 ? a_v * rsqrt(lengthSquared) : a_fallback;
+	}
+
+	// a_rest: the guide point's place (skin space); a_styled: the head's axes (skin space to camera-relative).
+	HairStrands::GuideJoint MakeJoint(HairStrands::GuidePoint a_point, float3 a_rest, float3x3 a_styled)
+	{
+		// The columns are what the guide's turn does to each of the head's axes.
+		const float3 x = float3(a_styled[0].x, a_styled[1].x, a_styled[2].x), y = float3(a_styled[0].y, a_styled[1].y, a_styled[2].y), z = float3(a_styled[0].z, a_styled[1].z, a_styled[2].z);
+		const float3 turnedX = Rotate(a_point.Rotation, x) - x, turnedY = Rotate(a_point.Rotation, y) - y, turnedZ = Rotate(a_point.Rotation, z) - z;
+		const float3 move = a_point.Offset - (turnedX * a_rest.x + turnedY * a_rest.y + turnedZ * a_rest.z);
+		HairStrands::GuideJoint joint;
+		joint.Rows[0] = float4(turnedX.x, turnedY.x, turnedZ.x, move.x);
+		joint.Rows[1] = float4(turnedX.y, turnedY.y, turnedZ.y, move.y);
+		joint.Rows[2] = float4(turnedX.z, turnedY.z, turnedZ.z, move.z);
+		return joint;
 	}
 
 	// Root-to-tip strain limiter. For a contact outside the reachable ball, project onto
@@ -334,10 +361,12 @@ namespace HairStrandsSkin
 	float3 BodyMove(float3 a_p, float a_f)
 	{
 		const float3 root = mul(float3x4(BodyRootMove[0], BodyRootMove[1], BodyRootMove[2]), float4(a_p, 1.0));
+		if (!(Flags & HAIR_STRANDS_FLAG_BODY_MOVES))
+			return root;
 		const float3 cell = BodyCell(a_p + root * (1.0 - a_f));
 		if (any(cell < 0.5) || any(cell > BodyGridSize - 0.5))
 			return root;
-		const float4 motion = BodyMotion.SampleLevel(BodySampler, cell * BodyTexel, 0);
+		const float4 motion = BodyMotion.SampleLevel(BodySampler, cell * BodyMotionTexel, 0);
 		return motion.w > MinBodyWeight ? motion.xyz / motion.w : root;
 	}
 

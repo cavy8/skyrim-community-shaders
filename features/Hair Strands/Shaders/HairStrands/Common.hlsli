@@ -2,7 +2,7 @@
 #define __HAIR_STRANDS_COMMON_HLSLI__
 
 // Buffer layouts shared by the strand compute shaders and the strand and card vertex shaders.
-// Mirror Strands::RestPoint / StrandInfo / CardVertex (StrandGenerator.h) and
+// Mirror Strands::RestPoint / StrandInfo (StrandAsset.h), DrawnCardVertex / CardMover (CardMovers.h) and
 // Strands::SkinnedPoint / GuidePoint (StrandRenderer.h).
 namespace HairStrands
 {
@@ -15,38 +15,44 @@ namespace HairStrands
 		uint Bones01;  // skin-instance bone indices, 16 bits each
 		uint Bones23;
 		uint Weights;  // three unorm8 weights (the fourth bone has the rest), then the unorm8 hold
-		uint Binding;  // own arc fraction (unorm16) | fractional guide index (5.11) << 16
+		uint Binding;  // how far along its strand it lies (arc fraction, unorm16)
 	};
 
-	// A vertex of the cards drawn: kept cards (braids, ties, the hair gathered into them), which go
-	// with their bones, and hair carried by strands.
+	// A vertex of the cards drawn. It goes with one mover, or two along the hair.
 	struct CardVertex
 	{
 		float3 Position;  // bind pose, skin space
+		uint Normal;      // PackDirection
+		uint Tangent;     // the first row of Lighting.hlsl's TBN
+		uint Bitangent;   // the second row
 		float U;
-		float3 Normal;
 		float V;
-		float3 Tangent;    // the first row of Lighting.hlsl's TBN
-		uint Bones01;      // palette bones, 16 bits each: skin-instance bones, then chain joints
-		float3 Bitangent;  // the second row
+		uint Color;  // RGBA8
+		uint Hair;   // the way the hair on it runs along Tangent and Bitangent (snorm8 each), then the unorm8 of its lock (0: no single hairs are drawn on it), then flags: 2 on a single hair, 4 its other side
+		uint Place;  // where it lies on the hair, units: across (6.10 bits, from -1) and along (8.8 bits)
+		uint Mover;
+		uint NextMover;
+		float Share;  // of NextMover
+	};
+
+	// A place on the cards drawn whose motion is worked out for the vertices about it: on kept cards (braids,
+	// ties, the hair gathered into them), which go with their bones, or on hair carried by strands.
+	struct CardMover
+	{
+		float3 Position;  // bind pose, skin space
+		uint Bones01;     // palette bones, 16 bits each: skin-instance bones, then chain joints
 		uint Bones23;
 		uint Weights;    // four unorm8 weights
 		uint Guides[3];  // the six simulated strands that carry it, 16 bits each
 		uint Along[3];   // where along each it is, in points, 5.11 bits each
 		uint Follow[2];  // how much of each, six unorm8 (0: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
-		uint Color;      // RGBA8
-		uint Hair;       // the way the hair on it runs along Tangent and Bitangent (snorm8 each), then the unorm8 of its lock (0: no single hairs are drawn on it), then flags: 2 on a single hair, 4 its other side
-		uint Place;      // where it lies on the hair, units: across (6.10 bits, from -1) and along (8.8 bits)
 	};
 
-	// A card vertex as drawn (CardSkin.cs.hlsl).
-	struct SkinnedCard
+	// What a mover does to the vertices that go with it (CardSkin.cs.hlsl): skin space to camera-relative, three rows.
+	struct MovedCard
 	{
-		float3 Position;          // camera-relative, this frame
-		float3 PreviousPosition;  // relative to the previous frame's camera
-		uint Normal;              // PackDirection
-		uint Tangent;
-		uint Bitangent;
+		float4 Rows[3];
+		float4 PreviousRows[3];  // last frame's, relative to its camera
 	};
 
 	// Unit vectors as two snorm16 on an octahedron unfolded to a square.
@@ -110,6 +116,14 @@ namespace HairStrands
 		float Pad2;
 		float3 PreviousOffset;  // drawn last frame (motion vectors)
 		float Pad3;
+	};
+
+	// What a guide point does to the cards about it, as a bone: skin-space position to how far it moves a
+	// vertex there from where that is styled (camera-relative axes), three rows. Where a vertex lies off
+	// the guide turns with the guide, so a braid or a wide lock keeps its shape.
+	struct GuideJoint
+	{
+		float4 Rows[3];
 	};
 }
 

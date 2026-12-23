@@ -18,7 +18,7 @@ namespace Strands
 		uint32_t bones01;  // skin-instance bone indices 0 and 1 (16 bits each)
 		uint32_t bones23;
 		uint32_t weights;  // three unorm8 weights (the fourth bone has the rest), then the unorm8 hold (CardsToStrands::StrandPoint::hold)
-		uint32_t binding;  // replaces the file's float t at upload, see CardsToStrands::BindStrand
+		uint32_t binding;  // how far along the strand it lies (unorm16), in place of the file's float t: see CardsToStrands::BindStrand
 	};
 	static_assert(sizeof(RestPoint) == 48);
 
@@ -54,7 +54,7 @@ namespace Strands
 		uint32_t bones23;
 		uint32_t weights;                                  // four unorm8 weights
 		std::array<uint32_t, 3> guides{};                  // the simulated strands that carry it (CardsToStrands::CardVertex), 16 bits each
-		std::array<uint32_t, 3> along{};                   // where along each it is, in points, 5.11 bits each
+		std::array<uint32_t, 3> along{};                   // where along each it is, in points (of the strand; of the guide simulated for it after BindGuides), 5.11 bits each
 		std::array<uint32_t, 2> follow{ 0, 0xFF000000u };  // how much of each, six unorm8 (none: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
 		uint32_t colour = 0xFFFFFFFFu;                     // RGBA8
 		uint32_t hair = 0;                                 // the way the hair on it runs, along tangent and bitangent (snorm8 each); unorm8 of the lock it is on (CutLocks), 0: no single hairs are drawn on it; then flags: 1 it may be cut into locks, 2 it is on a single hair (one of two at a place, which the shader draws apart), 4 it is the other of the two
@@ -80,6 +80,23 @@ namespace Strands
 		uint32_t indexCount = 0;
 	};
 
+	/** @brief What moves a vertex of a lock: two of StrandAssetData::cardVertices along the lock, or itself. */
+	struct LockPlace
+	{
+		uint32_t vertex = 0;
+		uint32_t next = 0;
+		float share = 0.0f;  // of next
+	};
+
+	/** @brief One cutting of a hair's cards into locks (CutLocks): its part of the asset's card vertices and indices. */
+	struct LockSet
+	{
+		uint32_t firstVertex = 0;
+		uint32_t firstIndex = 0;
+		uint32_t indexCount = 0;  // of the locks; those of the single hairs follow
+		uint32_t strayCount = 0;  // single hairs out of line with the locks, StrandAssetData::kStrayPoints pairs of vertices and kStrayIndices indices each; any prefix is an even thinning
+	};
+
 	/** @brief A generated strand asset: strandCount strands of pointsPerStrand points each. */
 	struct StrandAssetData
 	{
@@ -90,6 +107,9 @@ namespace Strands
 		// The first guideCount strands are the simulated guides (an even thinning, like any
 		// prefix); every strand names the guide it follows.
 		uint32_t guideCount = 0;
+		// What is simulated of them: guidePointCount points each, along the sweep of the strand (CardsToStrands::GuideSampling).
+		uint32_t guidePointCount = 0;
+		std::vector<RestPoint> guidePoints;
 		// Head collider, in skin space: a sphere round the skull centre, just inside the hair.
 		int32_t headBone = -1;  // skin-instance bone of the head, -1 if the mesh has none
 		float3 headCentre;
@@ -111,9 +131,8 @@ namespace Strands
 		std::vector<CardVertex> cardVertices;
 		std::vector<uint32_t> cardIndices;
 		std::vector<HairOrnament> ornaments;  // after the hair's own cards in both; not in the cache or a .skhair file
-		uint32_t lockFirstVertex = 0;         // the same cards cut into locks (CutLocks) from here on in both, after the ornaments...
-		uint32_t lockFirstIndex = 0;          // ...none if this is 0; nor are they in the cache or a file
-		uint32_t strayCount = 0;              // single hairs out of line with the locks, after them, kStrayPoints pairs of vertices and kStrayIndices indices each; any prefix is an even thinning
+		std::vector<LockSet> lockSets;        // the same cards cut into locks (CutLocks), the finest first, after the ornaments in both; nor are they in the cache or a file
+		std::vector<LockPlace> lockPlaces;    // of each vertex from the first set's on
 		static constexpr uint32_t kStrayPoints = 10;
 		static constexpr uint32_t kStrayIndices = (kStrayPoints - 1) * 12;
 		std::vector<CardsToStrands::ChainCurve> chains;
@@ -124,8 +143,12 @@ namespace Strands
 
 		uint32_t StrandCount() const { return static_cast<uint32_t>(strands.size()); }
 		/** @brief How many of cardIndices are the hair's own cards. */
-		uint32_t HairIndexCount() const { return !ornaments.empty() ? ornaments.front().firstIndex : lockFirstIndex != 0 ? lockFirstIndex :
-			                                                                                                               static_cast<uint32_t>(cardIndices.size()); }
+		uint32_t HairIndexCount() const { return !ornaments.empty() ? ornaments.front().firstIndex : !lockSets.empty() ? lockSets.front().firstIndex :
+			                                                                                                             static_cast<uint32_t>(cardIndices.size()); }
+		/**
+		 * @brief Works out what is simulated (guidePoints) and where on it every strand and every card
+		 * vertex is carried. Once, after all styling and cutting.
+		 */
 		void BindGuides();
 	};
 }

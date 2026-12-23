@@ -112,7 +112,7 @@ features:
       Registered before Tree Instancing, whose BSLightingShader SetupGeometry hook must wrap it.
       Not in .github/configs/shader-validation.yaml: compile
       StrandLighting.hlsl and CardLighting.hlsl (VS and PS, with and without HAIR_LOCKS), CardDepth.hlsl, CardSkin.cs.hlsl, StrandSkin.cs.hlsl, StrandSim.cs.hlsl, GuideGrid.cs.hlsl and BodySdf.cs.hlsl
-      (entry points SkinVertices, Splat, Finalize) by hand with fxc after shader edits. See
+      (entry points SkinVertices, Splat, Finalize, FinalizeSheet) by hand with fxc after shader edits. See
       docs/development/hair-strands.md.
 
 shared_integrations:

@@ -16,8 +16,11 @@ namespace Strands
 	 * Each vertex is told where it lies on the hair: how far across it and how far along it (CardVertex::place),
 	 * in units, the same on both sides of a card. The shader draws single hairs by that, finer than the texture.
 	 *
-	 * After the locks come single hairs that have strayed from them (StrandAssetData::strayCount): each starts on a
+	 * After the locks come single hairs that have strayed from them (LockSet::strayCount): each starts on a
 	 * lock, goes as that does, and stands off it more and more towards its end.
+	 *
+	 * It is all done twice (StrandAssetData::lockSets): locks as fine as that for hair near by, and wider ones for hair
+	 * so far off that the fine ones would be narrower than two pixels. Where few would be saved there are none of those.
 	 *
 	 * Appends to io_asset.cardVertices and cardIndices, after the ornaments (WearOrnament). Does nothing to an asset
 	 * that is not carried. Its input is what the converter made or the cache held, so it is not kept on disk.

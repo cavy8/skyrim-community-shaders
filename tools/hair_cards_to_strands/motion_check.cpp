@@ -18,6 +18,7 @@
 
 #include <cstdio>
 #include <numbers>
+#include <utility>
 
 using namespace CardsToStrands;
 
@@ -61,6 +62,7 @@ namespace
 		std::vector<Vec3> rest;
 		std::vector<float> hold;
 		uint32_t points = 0;
+		bool sampled = true;  // simulated as converted hair is: with its guides' points (GuideSampling), not its own
 		StrandMotion motion;
 		HeadShape head;
 		Vec3 wind;
@@ -77,12 +79,32 @@ namespace
 		void Start(const Path& a_path)
 		{
 			hold.resize(rest.size(), 0.0f);
+			if (std::exchange(sampled, false))
+				Sample();
 			pose = Pose(a_path(0.0f));
 			Skin(pose, targets);
 			sim.Reset(rest, hold, points, targets.data());
 			clock.Reset();
 			time = stretch = 0.0f;
 			bodyMove = a_path(0.0f).move;
+		}
+		void Sample()
+		{
+			float longest = 0.0f;
+			for (size_t base = 0; base < rest.size(); base += points) {
+				float length = 0.0f;
+				for (uint32_t i = 1; i < points; ++i)
+					length += (rest[base + i] - rest[base + i - 1]).Length();
+				longest = std::max(longest, length);
+			}
+			const uint32_t guidePoints = GuideSampling::Points(longest);
+			std::vector<Vec3> guides(rest.size() / points * guidePoints);
+			std::vector<float> holds(guides.size());
+			for (size_t g = 0; g < rest.size() / points; ++g)
+				GuideSampling::Sample(&rest[g * points], &hold[g * points], points, guidePoints, &guides[g * guidePoints], &holds[g * guidePoints]);
+			rest = std::move(guides);
+			hold = std::move(holds);
+			points = guidePoints;
 		}
 		void Skin(const Affine& a_pose, std::vector<Vec3>& o_points) const
 		{
@@ -131,6 +153,8 @@ namespace
 			sim.Drawn(a_guide, p.data());
 			return p[a_point];
 		}
+		/** How far the tip drawn lies from where it is styled. */
+		Vec3 Tip() const { return Drawn(0, points - 1) - targets[points - 1]; }
 		/** How far the furthest point drawn lies from where it is styled. */
 		float Offset() const
 		{
@@ -215,8 +239,9 @@ int main()
 	{
 		// A head tipped over by a quarter turn lays a short lock out level: it droops as a cantilever of
 		// its stiffness, q L^4 / (8 B) at the tip for small droops, plus nothing for being styled upright.
-		for (const uint32_t points : { 10u, 20u, 32u }) {
+		for (const uint32_t points : { 6u, 10u, 16u }) {
 			Lock lock = Make(points, [](float t) { return Vec3(0.0f, 0.0f, 128.0f + 4.0f * t); });
+			lock.sampled = false;
 			lock.motion.stiffness = 6.0f;
 			lock.motion.gravity = 1.0f;
 			const Path tip = [](float t) { return Move{ {}, 0.0f, 0.5f * kPi * std::min(t, 1.0f) }; };
@@ -242,7 +267,7 @@ int main()
 				while (lock.time < 4.0f - 1e-4f)
 					lock.Frame(walk, std::min(4.0f - lock.time, 0.008f + 0.02f * std::abs(std::sin(40.0f * lock.time))));
 			}
-			tips.push_back(lock.Drawn(0, 31) - lock.targets[31]);
+			tips.push_back(lock.Tip());
 			if (k == 0)
 				Expect("walking: stretch", lock.stretch, 0.0f, 0.01f);
 		}
@@ -254,13 +279,14 @@ int main()
 		// The same lock with few points and many.
 		const Path sway = [](float t) { return Move{ Vec3(4.0f * std::sin(4.0f * t), 0.0f, 0.0f), 0.0f, 0.0f }; };
 		std::vector<Vec3> tips;
-		for (const uint32_t points : { 10u, 32u }) {
+		for (const uint32_t points : { 8u, 16u }) {
 			Lock lock = Hanging(26.0f, points);
+			lock.sampled = false;
 			lock.Start(sway);
 			lock.Run(sway, 3.0f);
 			tips.push_back(lock.Drawn(0, points - 1));
 		}
-		Expect("10 points against 32: tip apart", (tips[1] - tips[0]).Length(), 0.0f, 1.0f);
+		Expect("8 points against 16: tip apart", (tips[1] - tips[0]).Length(), 0.0f, 1.0f);
 	}
 	{
 		// Held at both ends: a loop hanging from the temple to a tie at the back.
@@ -272,8 +298,8 @@ int main()
 		float tip = 0.0f, middle = 0.0f;
 		for (int i = 0; i < 180; ++i) {
 			lock.Frame(shake, 1.0f / 60.0f);
-			tip = std::max(tip, (lock.Drawn(0, 23) - lock.targets[23]).Length());
-			middle = std::max(middle, (lock.Drawn(0, 12) - lock.targets[12]).Length());
+			tip = std::max(tip, lock.Tip().Length());
+			middle = std::max(middle, (lock.Drawn(0, lock.points / 2) - lock.targets[lock.points / 2]).Length());
 		}
 		Expect("held at both ends: tip leaves its place", tip, 0.0f, 0.001f);
 		Expect("held at both ends: middle swings", middle, 0.3f, 6.0f);
@@ -303,13 +329,13 @@ int main()
 		const Path run = [](float t) { return Move{ Vec3(0.0f, 370.0f * std::min(t, 4.0f), 0.0f) }; };
 		lock.Start(run);
 		lock.Run(run, 3.9f);
-		const Vec3 lean = lock.targets[23] - lock.Drawn(0, 23);
+		const Vec3 lean = lock.Tip() * -1.0f;
 		Expect("running: the tip trails", lean.y, 3.0f, 16.0f);
 		lock.Run(run, 6.0f);
 		Expect("stopped: back at rest", lock.Offset(), 0.0f, 0.1f);
-		const Vec3 before = lock.Drawn(0, 23);
+		const Vec3 before = lock.Drawn(0, lock.points - 1);
 		lock.Frame(run, 1.0f / 60.0f);
-		Expect("stopped: still moving, units a second", (lock.Drawn(0, 23) - before).Length() * 60.0f, 0.0f, 0.3f);
+		Expect("stopped: still moving, units a second", (lock.Drawn(0, lock.points - 1) - before).Length() * 60.0f, 0.0f, 0.3f);
 	}
 	{
 		// Snap turns, stairs and fast motion: nothing flies, stretches or goes through the head.
@@ -334,7 +360,7 @@ int main()
 				lock.Frame(c.path, 1.0f / 60.0f);
 				swing = std::max(swing, lock.Offset());
 				const Vec3 skull = lock.pose.Apply(kSkull);
-				for (uint32_t k = 0; k < 32; ++k)
+				for (uint32_t k = 0; k < lock.points; ++k)
 					inside = std::max(inside, 7.4f - (lock.Drawn(0, k) - skull).Length());
 			}
 			Expect(c.name, swing, 0.2f, c.swing);
@@ -393,17 +419,17 @@ int main()
 			lock.Start(path);
 			lock.Run(path, 3.0f);
 			float inside = 0.0f, shake = 0.0f, resting = 0.0f;
-			Vec3 last = lock.Drawn(0, 23) - lock.targets[23];
+			Vec3 last = lock.Tip();
 			for (int i = 0; i < 180; ++i) {
 				lock.Frame(path, 1.0f / 60.0f);
 				float nearest = 100.0f;
-				for (uint32_t k = 2; k < 24; ++k) {
+				for (uint32_t k = 2; k < lock.points; ++k) {
 					const Vec3 d = lock.sim.Positions(0)[k] - (lock.body[0].a + lock.bodyMove);
 					nearest = std::min(nearest, std::hypot(d.y, d.z) - 3.5f);
 				}
 				inside = std::max(inside, -nearest);
 				resting += nearest < 0.05f ? 1.0f / 180.0f : 0.0f;
-				const Vec3 now = lock.Drawn(0, 23) - lock.targets[23];
+				const Vec3 now = lock.Tip();
 				shake = std::max(shake, (now - last).Length());
 				last = now;
 			}
@@ -411,7 +437,7 @@ int main()
 			Expect("  inside the shoulder", inside, 0.0f, 0.05f);
 			Expect("  share of the time on it", resting, 0.5f, 1.01f);
 			Expect("  furthest the tip moves in a frame", shake, 0.0f, 1.5f);
-			Expect("  stretch", lock.stretch, 0.0f, 0.05f);
+			Expect("  stretch", lock.stretch, 0.0f, 0.0505f);  // what a contact may draw it, kContactSlack
 		}
 	}
 	{
@@ -427,7 +453,8 @@ int main()
 			for (int i = 0; i < 240; ++i) {
 				lock.Frame(shake, 1.0f / 60.0f);
 				// The second lock's tip against the first at the same height.
-				const Vec3 a = lock.Drawn(0, 15) - lock.targets[15], b = lock.Drawn(1, 23) - lock.targets[47];
+				const uint32_t beside = static_cast<uint32_t>(std::lround(GuideSampling::Index(18.0f / 28.0f, lock.points)));
+				const Vec3 a = lock.Drawn(0, beside) - lock.targets[beside], b = lock.Drawn(1, lock.points - 1) - lock.targets[2 * lock.points - 1];
 				apart[k] = std::max(apart[k], (a - b).Length());
 			}
 		}

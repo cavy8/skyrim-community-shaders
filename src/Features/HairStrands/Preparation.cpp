@@ -180,8 +180,12 @@ namespace Strands
 			key.triangleCount = hair.mesh.TriangleCount();
 			// As StrandRenderer::ResolveStyle: strands are not generated for woven hair.
 			const std::string& name = a_job.headPart.empty() ? key.shape : a_job.headPart;
-			if (const auto style = settings.resolve(key); style && (style->look != HairLook::Generated || !IsWovenName(name)))
-				PrepareHair(hair, a_job, *style);
+			auto style = settings.resolve(key);
+			if (!style || (style->look == HairLook::Generated && IsWovenName(name)))
+				continue;
+			if (style->look == HairLook::Auto && (IsWovenName(name) || std::ranges::any_of(hair.shapes, [](const auto& a_shape) { return IsWovenName(a_shape); })))
+				style->look = HairLook::Strands;
+			PrepareHair(hair, a_job, *style);
 		}
 	}
 
@@ -190,6 +194,8 @@ namespace Strands
 		const auto bare = AssetCache::MakeKey(a_hair.mesh, a_style.GenerationHash());  // the mesh has no textures yet
 		const std::string diffuse = TexturePath(a_job.diffuse.empty() ? a_hair.diffuse : a_job.diffuse), flow = TexturePath(a_hair.flow);
 		uint64_t mark = Mix(Mix(Mix(bare.topology, bare.inputs), diffuse), flow);
+		if (a_style.look == HairLook::Auto)
+			mark = Mix(mark, std::string_view("auto"));
 		for (const auto& p : a_hair.mesh.positions)
 			mark = Mix(Mix(mark, std::bit_cast<uint32_t>(p.x) | static_cast<uint64_t>(std::bit_cast<uint32_t>(p.y)) << 32), std::bit_cast<uint32_t>(p.z));
 		if (IsPrepared(mark)) {
@@ -206,18 +212,29 @@ namespace Strands
 		mesh.flow = decoded->flow;
 		const auto key = AssetCache::MakeKey(mesh, a_style.GenerationHash());
 
-		const std::scoped_lock lock(topologyMutexes[key.topology % topologyMutexes.size()]);
-		if (cache.Contains(mesh, key)) {
-			++known;
-		} else {
+		// What suits hair left to Auto is only known from its cards' conversion: the other is wanted, too, if that is it.
+		auto look = HairLook::Strands;
+		{
+			const std::scoped_lock lock(topologyMutexes[key.topology % topologyMutexes.size()]);
 			StrandAssetData asset;
-			std::string error;
+			if (a_style.look == HairLook::Auto ? cache.Load(mesh, key, asset) != AssetCache::Hit::None : cache.Contains(mesh, key)) {
+				++known;
+			} else {
+				std::string error;
+				if (stopping)
+					return;
+				if (GenerateStrands(mesh, a_style, asset, error) && cache.Store(mesh, key, asset))
+					++converted;
+				else
+					++failed;
+			}
+			if (a_style.look == HairLook::Auto && !asset.points.empty())
+				look = ChooseLook(a_style, asset);
+		}
+		if (look == HairLook::Generated) {
+			PrepareHair(a_hair, a_job, GeneratedStyle(a_style));
 			if (stopping)
 				return;
-			if (GenerateStrands(mesh, a_style, asset, error) && cache.Store(mesh, key, asset))
-				++converted;
-			else
-				++failed;
 		}
 		MarkPrepared(mark);
 	}

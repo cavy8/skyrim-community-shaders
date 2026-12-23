@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "AssetFile.h"
+#include "CardMovers.h"
 #include "Deferred.h"
 #include "HairLocks.h"
 #include "HairOrnaments.h"
@@ -26,6 +27,7 @@ namespace Strands
 		constexpr uint32_t kFramesAlone = 10;  // drawn this long without the hair it goes with, a shape is looked at again
 		constexpr float kLodHysteresis = 1.05f;
 		constexpr float kStrayPixels = 0.8f;               // the least width of a single hair
+		constexpr float kFineLockWidth = 0.3f;             // units, as CutLocks makes the finest
 		constexpr float kStrayHalfWidth = 0.012f;          // units, as CardLighting.hlsl has it
 		constexpr float kAllFlyaways = 0.03f;              // the style's flyaways at which every single hair is drawn
 		constexpr float kPaintedCurlCoherence = 0.95f;     // painted locks curl as one, their strands a little apart
@@ -33,7 +35,7 @@ namespace Strands
 		constexpr float kHiddenViewportSize = 1024.0f;     // big enough to read the dynamic resolution scale back from
 
 		// Simulation.
-		constexpr uint32_t kGridCells = 32 * 32 * 48;  // HairStrandsGrid::Size
+		constexpr uint32_t kGridCells = 16 * 16 * 24;  // HairStrandsGrid::Size
 		constexpr uint32_t kGridStride = 7 * sizeof(int32_t);
 		constexpr uint32_t kMaxSimGapFrames = 2;    // unsimulated longer than this: restart from the targets
 		constexpr float kSimFadeStart = 0.75f;      // of the physics distance
@@ -326,38 +328,6 @@ namespace Strands
 					result->emplace_back(token.substr(0, equals), token.substr(equals + 1));
 			}
 			return result;
-		}
-
-		D3D11_BUFFER_DESC StructuredDesc(uint32_t a_stride, uint32_t a_count, D3D11_USAGE a_usage, UINT a_bind, UINT a_cpu)
-		{
-			D3D11_BUFFER_DESC desc{};
-			desc.ByteWidth = a_stride * a_count;
-			desc.Usage = a_usage;
-			desc.BindFlags = a_bind;
-			desc.CPUAccessFlags = a_cpu;
-			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-			desc.StructureByteStride = a_stride;
-			return desc;
-		}
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC BufferSRVDesc(uint32_t a_count)
-		{
-			D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			desc.Buffer.FirstElement = 0;
-			desc.Buffer.NumElements = a_count;
-			return desc;
-		}
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC BufferUAVDesc(uint32_t a_count)
-		{
-			D3D11_UNORDERED_ACCESS_VIEW_DESC desc{};
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			desc.Buffer.FirstElement = 0;
-			desc.Buffer.NumElements = a_count;
-			return desc;
 		}
 
 		float Smoothstep(float a_edge0, float a_edge1, float a_x)
@@ -705,6 +675,52 @@ namespace Strands
 			return true;
 		}
 
+		/** Puts back, when it goes, every compute binding the strands' dispatches touch. */
+		class ComputeBindings
+		{
+		public:
+			static constexpr UINT kSRVs = 11;
+
+			ComputeBindings()
+			{
+				auto* context = globals::d3d::context;
+				context->CSGetShader(shader.put(), nullptr, nullptr);
+				context->CSGetConstantBuffers(0, kCBs, buffers);
+				context->CSGetShaderResources(0, kSRVs, srvs);
+				context->CSGetUnorderedAccessViews(0, kUAVs, uavs);
+				context->CSGetSamplers(0, 1, &sampler);
+			}
+
+			~ComputeBindings()
+			{
+				auto* context = globals::d3d::context;
+				context->CSSetUnorderedAccessViews(0, kUAVs, uavs, nullptr);
+				context->CSSetShaderResources(0, kSRVs, srvs);
+				context->CSSetSamplers(0, 1, &sampler);
+				context->CSSetConstantBuffers(0, kCBs, buffers);
+				context->CSSetShader(shader.get(), nullptr, 0);
+				const auto release = [](auto* a_binding) {
+					if (a_binding)
+						a_binding->Release();
+				};
+				std::ranges::for_each(uavs, release);
+				std::ranges::for_each(srvs, release);
+				std::ranges::for_each(buffers, release);
+				release(sampler);
+			}
+
+			ComputeBindings(const ComputeBindings&) = delete;
+			ComputeBindings& operator=(const ComputeBindings&) = delete;
+
+		private:
+			static constexpr UINT kUAVs = 5, kCBs = 2;
+			winrt::com_ptr<ID3D11ComputeShader> shader;
+			ID3D11Buffer* buffers[kCBs]{};
+			ID3D11ShaderResourceView* srvs[kSRVs]{};
+			ID3D11UnorderedAccessView* uavs[kUAVs]{};
+			ID3D11SamplerState* sampler = nullptr;
+		};
+
 		// The rendered frame, counted at Present: the same for a hair's depth prepass and its
 		// lighting pass, whichever order the feature's per-frame hooks run in.
 		uint32_t RenderFrame()
@@ -885,6 +901,7 @@ namespace Strands
 		CoverageReadback readback;                 // decoded into mesh.coverage and colourImage by the job
 		CoverageReadback flowReadback;             // decoded into mesh.flow by the job
 		StrandColourImage colourImage;             // taken when the job finishes
+		CardMesh cards;                            // the same
 		StrandStyle style;
 		bool useCache = false;
 		bool keep = false;  // add the conversion to the cache; not for a style still being edited
@@ -901,6 +918,8 @@ namespace Strands
 		float3 headCentre;
 		float headRadius = 0.0f;
 		float reach = 0.0f;  // skin units from headCentre to the furthest strand point
+		uint32_t guidePointCount = 0;
+		std::unique_ptr<Buffer> guideRest;  // what is simulated: guidePointCount points of each guide
 		std::unique_ptr<Buffer> restPoints;
 		std::unique_ptr<Buffer> strandInfo;
 		winrt::com_ptr<ID3D11ShaderResourceView> colour;  // the strands' colour texture; null: the card texture
@@ -909,15 +928,16 @@ namespace Strands
 
 		// The cards the hair keeps (braids, ties, the hair gathered into them), and the chains the
 		// hanging braids among them swing on: palette bones from chainBoneBase on.
-		std::unique_ptr<Buffer> cardVertices;
+		std::unique_ptr<Buffer> cardVertices;  // DrawnCardVertex
+		std::unique_ptr<Buffer> cardMovers;    // CardMover: what they go with (CardMesh)
 		winrt::com_ptr<ID3D11Buffer> cardIndices;
 		uint32_t cardVertexCount = 0;
-		uint32_t cardIndexCount = 0;   // the hair's own; ornaments follow
-		uint32_t hairVertexCount = 0;  // the same of the vertices
-		uint32_t lockFirstVertex = 0;  // then the hair's cards cut into locks (CutLocks)
-		uint32_t lockFirstIndex = 0;
-		uint32_t lockIndexCount = 0;
-		uint32_t strayCount = 0;  // the single hairs after them
+		uint32_t cardIndexCount = 0;  // the hair's own; ornaments follow
+		uint32_t indexCount = 0;      // with all that follows them
+		uint32_t moverCount = 0;
+		uint32_t ornamentFirstMover = 0;
+		std::vector<LockSet> lockSets;  // the hair's cards cut into locks (CutLocks)
+		std::vector<uint32_t> lockFirstMovers;
 		std::vector<CardsToStrands::ChainCurve> chains;
 		uint32_t chainBoneBase = 0;
 		uint32_t chainBoneCount = 0;
@@ -927,8 +947,8 @@ namespace Strands
 
 		uint64_t GpuBytes() const
 		{
-			return static_cast<uint64_t>(strandCount) * (pointsPerStrand * sizeof(RestPoint) + sizeof(StrandInfo)) + colourBytes +
-			       static_cast<uint64_t>(cardVertexCount) * sizeof(CardVertex) + static_cast<uint64_t>(cardIndexCount + lockIndexCount + strayCount * StrandAssetData::kStrayIndices) * sizeof(uint32_t) +
+			return static_cast<uint64_t>(strandCount) * (pointsPerStrand * sizeof(RestPoint) + sizeof(StrandInfo)) + static_cast<uint64_t>(guideCount) * guidePointCount * sizeof(RestPoint) + colourBytes +
+			       static_cast<uint64_t>(cardVertexCount) * sizeof(DrawnCardVertex) + static_cast<uint64_t>(moverCount) * sizeof(CardMover) + static_cast<uint64_t>(indexCount) * sizeof(uint32_t) +
 			       (cardCollision ? cardCollision->GpuBytes() : 0);
 		}
 	};
@@ -967,13 +987,14 @@ namespace Strands
 
 		std::unique_ptr<Buffer> skinned;
 		uint32_t skinnedCapacity = 0;
-		std::unique_ptr<Buffer> skinnedCards;
-		uint32_t skinnedCardCapacity = 0;
-		bool cardHistory = false;            // skinnedCards holds last frame's cards...
-		bool cardHistoryLocks = false;       // ...or its locks...
-		uint32_t cardHistoryPoints = 0;      // ...up to here
-		std::unique_ptr<Buffer> guideState;  // simulated guide points, kept between frames
+		std::unique_ptr<Buffer> movedCards;
+		uint32_t movedCardCapacity = 0;
+		bool cardHistory = false;             // movedCards holds last frame's cards...
+		uint32_t cardHistoryPart = 0;         // ...of this part of it (Skin)
+		std::unique_ptr<Buffer> guideState;   // simulated guide points, kept between frames
+		std::unique_ptr<Buffer> guideJoints;  // what they do to the cards
 		uint32_t guideCapacity = 0;
+		std::unique_ptr<Buffer> guideGrid;  // where they find each other
 		std::unique_ptr<Buffer> palette;
 		uint32_t paletteBones = 0;
 		std::vector<float4> paletteData;
@@ -995,6 +1016,8 @@ namespace Strands
 
 		// Drawn as strands (its locks) or as cards (SettleLook).
 		uint32_t lookFrame = UINT32_MAX;  // RenderFrame() in which it was decided
+		uint32_t lockSet = 0;             // Asset::lockSets drawn
+		float pixelsPerUnit = 0.0f;       // how large it was last drawn
 		bool wantsLocks = false;          // chosen, near enough...
 		bool locks = false;               // ...and its shaders are compiled
 		uint32_t strays = 0;              // how many of its single hairs are drawn
@@ -1014,11 +1037,23 @@ namespace Strands
 		float3 skinPreviousEye;
 
 		// Simulation.
-		float simWeight = 0.0f;                 // 1 up close, fading to 0 (plain skinning) at the physics distance
-		float3 simEye;                          // camera the stored guide state is relative to
-		uint32_t lastSimFrame = UINT32_MAX;     // RenderFrame() of the last simulation; UINT32_MAX: restart
-		bool metBody = false;                   // the guides have collided with the actor's body field
-		uint32_t simAssetSerial = 0;            // the asset the stored guide state belongs to
+		float simWeight = 0.0f;              // 1 up close, fading to 0 (plain skinning) at the physics distance
+		float3 simEye;                       // camera the stored guide state is relative to
+		uint32_t lastSimFrame = UINT32_MAX;  // RenderFrame() of the last simulation; UINT32_MAX: restart
+		bool metBody = false;                // the guides have collided with the actor's body field
+		uint32_t simAssetSerial = 0;         // the asset the stored guide state belongs to
+		CardField cardField;                 // round the cards it keeps
+		/** The simulation of the frame it was last drawn in, run with every other hair's in RunSimulations. */
+		struct Queued
+		{
+			std::shared_ptr<Asset> asset;
+			SkinCB constants;
+			CardFieldRequest cards;  // without a mesh: none to keep off
+			bool wantsBody = false;  // the actor has a collision mesh
+			float3 eye;
+			uint32_t frame = 0;  // RenderFrame()
+		};
+		std::optional<Queued> queued;
 		std::unique_ptr<Buffer> headField;      // the actor's head surface; null: the head sphere
 		uint32_t headFieldSerial = UINT32_MAX;  // the asset the head field was built (or tried) for
 
@@ -1050,8 +1085,7 @@ namespace Strands
 	StrandRenderer::StrandRenderer(StyleLibrary& a_library, const AssetCache& a_cache) :
 		library(a_library),
 		cache(a_cache),
-		bodyCollision(std::make_unique<BodyCollision>()),
-		cardField(std::make_unique<CardField>())
+		bodyCollision(std::make_unique<BodyCollision>())
 	{}
 
 	StrandRenderer::~StrandRenderer()
@@ -1074,12 +1108,12 @@ namespace Strands
 		assets.clear();
 		jobQueue.clear();
 		bodyCollision->Reset();
-		guideGrid.reset();
+		fieldBuilder.Reset();
 		gridAllocationFailed = false;
-		cardField->Reset();
 		currentPass = nullptr;
 		currentInstance = nullptr;
 		currentOrnament = nullptr;
+		currentCardsOnly.reset();
 		currentShape = nullptr;
 		stats = {};
 	}
@@ -1092,6 +1126,7 @@ namespace Strands
 		currentPass = nullptr;
 		currentInstance = nullptr;
 		currentOrnament = nullptr;
+		currentCardsOnly.reset();
 		currentShape = nullptr;
 	}
 
@@ -1106,7 +1141,7 @@ namespace Strands
 			cardDepth = {};
 		}
 		std::scoped_lock lock(computeShaderMutex);
-		for (auto* slot : { &skinShader, &cardSkinShader, &simShader, &gridShader, &bodySkinShader, &bodySplatShader, &bodyFinalizeShader }) {
+		for (auto* slot : { &skinShader, &cardSkinShader, &simShader, &gridShader, &bodySkinShader, &bodySplatShader, &bodyFinalizeShader, &sheetFinalizeShader }) {
 			slot->shader = nullptr;
 			slot->requested = false;
 			slot->failed = false;
@@ -1155,6 +1190,7 @@ namespace Strands
 			view.subdivisions = instance->subdivisions;
 			view.drawn = DrawsStrands(*instance);
 			view.carried = instance->asset && instance->asset->carried;
+			view.locks = view.carried && instance->locks;
 			const auto& shown = instance->nextAsset ? instance->nextAsset : instance->asset;
 			using Status = InstanceView::Status;
 			if (!instance->converted)
@@ -1193,9 +1229,12 @@ namespace Strands
 		currentPass = nullptr;
 		currentInstance = nullptr;
 		currentOrnament = nullptr;
+		currentCardsOnly.reset();
 		currentShape = nullptr;
 		currentVariant = nullptr;
 		currentDepthOnly = false;
+
+		RunSimulations();
 
 		// Simulation clock, once per frame: fixed steps shared by all hair, so every hair's steps end
 		// at the same times. Paused, no step runs and the hair holds still.
@@ -1246,6 +1285,8 @@ namespace Strands
 				continue;
 			}
 			auto data = asset->job.get();
+			const CardMesh cards = std::move(asset->cards);
+			asset->cards = {};
 			const StrandColourImage colourImage = std::move(asset->colourImage);
 			asset->colourImage = {};
 			if (!data) {
@@ -1258,6 +1299,7 @@ namespace Strands
 			asset->seedingUsed = data->seedingUsed;
 			asset->paintedCurl = data->paintedCurl;
 			asset->guideCount = data->guideCount;
+			asset->guidePointCount = data->guidePointCount;
 			asset->headBone = data->headBone;
 			asset->headCentre = data->headCentre;
 			asset->headRadius = data->headRadius;
@@ -1272,12 +1314,11 @@ namespace Strands
 			asset->still = asset->carried && data->chains.empty() && std::ranges::none_of(data->cardVertices, [](const CardVertex& a_v) { return a_v.Carried(); });
 			asset->cardVertexCount = static_cast<uint32_t>(data->cardVertices.size());
 			asset->cardIndexCount = data->HairIndexCount();
-			asset->lockFirstVertex = data->lockFirstVertex;
-			asset->lockFirstIndex = data->lockFirstIndex;
-			asset->lockIndexCount = data->lockFirstIndex ? static_cast<uint32_t>(data->cardIndices.size()) - data->lockFirstIndex - data->strayCount * StrandAssetData::kStrayIndices : 0;
-			asset->strayCount = data->strayCount;
-			asset->hairVertexCount = !data->ornaments.empty() ? data->ornaments.front().firstVertex : data->lockFirstIndex ? data->lockFirstVertex :
-			                                                                                                                 asset->cardVertexCount;
+			asset->indexCount = static_cast<uint32_t>(data->cardIndices.size());
+			asset->lockSets = data->lockSets;
+			asset->moverCount = static_cast<uint32_t>(cards.movers.size());
+			asset->ornamentFirstMover = cards.ornamentFirstMover;
+			asset->lockFirstMovers = cards.lockFirstMovers;
 			asset->ornaments = data->ornaments;
 			asset->chains = std::move(data->chains);
 			asset->chainBoneBase = data->chainBoneBase;
@@ -1291,10 +1332,18 @@ namespace Strands
 					asset->restPoints->CreateSRV(BufferSRVDesc(static_cast<uint32_t>(data->points.size())));
 					asset->strandInfo = std::make_unique<Buffer>(StructuredDesc(sizeof(StrandInfo), asset->strandCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &strandsInit, "HairStrands::StrandInfo");
 					asset->strandInfo->CreateSRV(BufferSRVDesc(asset->strandCount));
+					if (!data->guidePoints.empty()) {
+						D3D11_SUBRESOURCE_DATA guidesInit{ data->guidePoints.data(), 0, 0 };
+						const auto count = static_cast<uint32_t>(data->guidePoints.size());
+						asset->guideRest = std::make_unique<Buffer>(StructuredDesc(sizeof(RestPoint), count, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &guidesInit, "HairStrands::GuideRestPoints");
+						asset->guideRest->CreateSRV(BufferSRVDesc(count));
+					}
 				}
 				if (asset->cardIndexCount > 0 && asset->cardVertexCount > 0) {
-					D3D11_SUBRESOURCE_DATA verticesInit{ data->cardVertices.data(), 0, 0 };
-					asset->cardVertices = std::make_unique<Buffer>(StructuredDesc(sizeof(CardVertex), asset->cardVertexCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &verticesInit, "HairStrands::CardVertices");
+					D3D11_SUBRESOURCE_DATA verticesInit{ cards.vertices.data(), 0, 0 }, moversInit{ cards.movers.data(), 0, 0 };
+					asset->cardMovers = std::make_unique<Buffer>(StructuredDesc(sizeof(CardMover), asset->moverCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &moversInit, "HairStrands::CardMovers");
+					asset->cardMovers->CreateSRV(BufferSRVDesc(asset->moverCount));
+					asset->cardVertices = std::make_unique<Buffer>(StructuredDesc(sizeof(DrawnCardVertex), asset->cardVertexCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &verticesInit, "HairStrands::CardVertices");
 					asset->cardVertices->CreateSRV(BufferSRVDesc(asset->cardVertexCount));
 					D3D11_BUFFER_DESC indexDesc{};
 					indexDesc.ByteWidth = static_cast<uint32_t>(data->cardIndices.size() * sizeof(uint32_t));
@@ -1310,7 +1359,9 @@ namespace Strands
 				} else {
 					asset->cardIndexCount = 0;
 					asset->cardVertexCount = 0;
-					asset->lockIndexCount = 0;
+					asset->moverCount = 0;
+					asset->indexCount = 0;
+					asset->lockSets.clear();
 					asset->ornaments.clear();
 				}
 				if (!colourImage.Empty() && asset->strandCount > 0 && !asset->carried)
@@ -1387,21 +1438,36 @@ namespace Strands
 							if (!DecodeFlow(asset->flowReadback, asset->mesh.flow, flowError))
 								logger::warn("[HairStrands] {}: flow map: {}; flow follows the texture", asset->key, flowError);
 						}
-						const auto cacheKey = asset->useCache ? AssetCache::MakeKey(asset->mesh, asset->style.GenerationHash()) : CacheKey{};
-						if (asset->useCache)
-							asset->hit = cache.Load(asset->mesh, cacheKey, *data);
-						ok = asset->hit != AssetCache::Hit::None;
-						if (!ok) {
-							ok = GenerateStrands(asset->mesh, asset->style, *data, error);
-							if (ok && asset->useCache && asset->keep && !cache.Store(asset->mesh, cacheKey, *data))
-								logger::warn("[HairStrands] {}: the conversion could not be added to the cache", asset->key);
+						const auto convert = [&](const StrandStyle& a_style, StrandAssetData& o_data, std::string& o_error) {
+							const auto cacheKey = asset->useCache ? AssetCache::MakeKey(asset->mesh, a_style.GenerationHash()) : CacheKey{};
+							const auto hit = asset->useCache ? cache.Load(asset->mesh, cacheKey, o_data) : AssetCache::Hit::None;
+							if (hit == AssetCache::Hit::None) {
+								if (!GenerateStrands(asset->mesh, a_style, o_data, o_error))
+									return false;
+								if (asset->useCache && asset->keep && !cache.Store(asset->mesh, cacheKey, o_data))
+									logger::warn("[HairStrands] {}: the conversion could not be added to the cache", asset->key);
+							}
+							asset->hit = hit;
+							return true;
+						};
+						ok = convert(asset->style, *data, error);
+						// What is painted on the cards, and so what suits them, is known once they are converted.
+						const bool woven = std::ranges::any_of(asset->shapes, [](const auto& a_shape) { return IsWovenName(a_shape.name); });
+						if (ok && asset->style.look == HairLook::Auto && !woven && ChooseLook(asset->style, *data) == HairLook::Generated) {
+							auto generated = std::make_unique<StrandAssetData>();
+							if (std::string why; !convert(GeneratedStyle(asset->style), *generated, why))
+								logger::info("[HairStrands] {}: strands cannot be generated for it: {}", asset->key, why);
+							else if (ChooseLook(asset->style, *generated) == HairLook::Generated)
+								data = std::move(generated);
+							else
+								logger::info("[HairStrands] {}: its tight curls lie flat on the head; it stays cards cut into strands", asset->key);
 						}
 					}
 					asset->flowReadback = {};
-					if (ok)
+					if (ok && data->carried)
 						for (uint32_t id = 0; id < asset->ornamentMeshes.size(); ++id)
 							WearOrnament(asset->ornamentMeshes[id], id, *data);
-					if (ok && asset->style.look == HairLook::Strands)
+					if (ok && data->carried && asset->style.look != HairLook::Cards)
 						CutLocks(*data);
 				} catch (const std::exception& e) {
 					error = e.what();  // bad_alloc on an absurd mesh must not reach the render thread
@@ -1414,10 +1480,16 @@ namespace Strands
 					return nullptr;
 				}
 				data->BindGuides();
+				asset->cards = BuildCardMesh(*data);
 				return data;
 			});
 			++running;
 		}
+
+		// Hair whose new look is ready takes it here: all of a frame's passes draw the same.
+		for (auto& [geometry, instance] : instances)
+			if (instance->nextAsset && instance->nextAsset->state == Asset::State::Ready)
+				instance->asset = std::move(instance->nextAsset);
 
 		// Forget hair not drawn for a while (actors unloaded), and assets nobody uses.
 		std::erase_if(instances, [&](const auto& item) { return frame - item.second->lastSeenFrame > kInstanceEvictFrames; });
@@ -1433,7 +1505,8 @@ namespace Strands
 			return asset->state != Asset::State::Running && asset->state != Asset::State::Queued && frame - asset->lastUsedFrame > kAssetEvictFrames;
 		});
 
-		// Budget: the player first, then the nearest converted hair seen last frame.
+		// Budget: the player first, then the nearest converted hair seen last frame. An actor whose hair is
+		// several shapes counts once.
 		std::vector<Instance*> candidates;
 		for (auto& [geometry, instance] : instances) {
 			instance->allowed = false;
@@ -1444,16 +1517,18 @@ namespace Strands
 			return a->isPlayer != b->isPlayer ? a->isPlayer : a->distance < b->distance;
 		});
 		uint64_t budget = settings.maxStrandsPerFrame;
-		uint32_t actors = 0;
+		std::set<RE::FormID> actors;
 		for (auto* instance : candidates) {
-			if (actors >= settings.maxActors || budget < kMinDrawnStrands)
+			if (budget < kMinDrawnStrands)
 				break;
+			if (!actors.contains(instance->actorId) && actors.size() >= settings.maxActors)
+				continue;
+			actors.insert(instance->actorId);
 			const uint64_t wanted = instance->asset->carried ? 0 : instance->lodActive ? std::max<uint32_t>(instance->activeStrands, kMinDrawnStrands) :
 			                                                                             instance->asset->strandCount;
 			instance->allowed = true;
 			instance->budgetScale = wanted > budget ? static_cast<float>(budget) / wanted : 1.0f;
 			budget -= std::min<uint64_t>(budget, wanted);
-			++actors;
 		}
 
 		// Statistics for the previous frame.
@@ -1463,16 +1538,15 @@ namespace Strands
 		stats.bodyActors = body.actors;
 		stats.bodyTriangles = body.triangles;
 		stats.bodyFields = body.fieldsBuilt;
-		stats.cardFields = cardField->TakeFieldCount();
-		stats.gpuBytes = body.gpuBytes + cardField->GpuBytes();
-		if (guideGrid)
-			stats.gpuBytes += guideGrid->desc.ByteWidth;
+		stats.cardFields = std::exchange(cardFieldsBuilt, 0u);
+		stats.gpuBytes = body.gpuBytes + fieldBuilder.GpuBytes();
 		for (const auto& [geometry, instance] : instances) {
 			if (!instance->isHair || frame - instance->lastSeenFrame > 2)
 				continue;
 			++stats.trackedHair;
 			stats.convertedHair += instance->converted ? 1 : 0;
-			stats.gpuBytes += static_cast<uint64_t>(instance->skinnedCapacity) * sizeof(SkinnedPoint) + static_cast<uint64_t>(instance->skinnedCardCapacity) * sizeof(SkinnedCard) + static_cast<uint64_t>(instance->guideCapacity) * sizeof(GuidePoint);
+			stats.gpuBytes += static_cast<uint64_t>(instance->skinnedCapacity) * sizeof(SkinnedPoint) + static_cast<uint64_t>(instance->movedCardCapacity) * sizeof(MovedCard) + static_cast<uint64_t>(instance->guideCapacity) * (sizeof(GuidePoint) + sizeof(GuideJoint)) +
+			                  (instance->guideGrid ? kGridCells * kGridStride : 0u) + instance->cardField.GpuBytes();
 		}
 		for (const auto& [key, asset] : assets) {
 			++stats.assets;
@@ -1647,15 +1721,18 @@ namespace Strands
 		const auto look = settings.look[static_cast<size_t>(a_instance.owner)];
 		a_instance.converted = look != ActorLook::Game && a_instance.style.enabled && (a_instance.authored || a_instance.edited || settings.autoConvert);
 		a_instance.chosen = a_instance.style;
-		// A designer's strands have no cards: where cards are wanted the hair is converted.
-		if (look == ActorLook::Cards)
-			a_instance.style.asset.clear();
 		if (look == ActorLook::Cards)
 			a_instance.style.look = HairLook::Cards;
-		else if (look == ActorLook::Generated && a_instance.style.look == HairLook::Strands)
+		else if (look == ActorLook::Strands)
+			a_instance.style.look = HairLook::Strands;
+		else if (look == ActorLook::Generated)
 			a_instance.style.look = HairLook::Generated;
+		// A designer's strands have no cards: where cards are wanted the hair is converted.
+		if (a_instance.style.look == HairLook::Cards)
+			a_instance.style.asset.clear();
 		// Strands are not generated for woven hair unasked; as cards it swings like any other.
-		if (!a_instance.authored && !a_instance.edited && a_instance.style.look == HairLook::Generated && IsWovenName(a_instance.key.shape))
+		const bool unasked = a_instance.style.look == HairLook::Auto || (a_instance.style.look == HairLook::Generated && !a_instance.authored && !a_instance.edited);
+		if (unasked && IsWovenName(a_instance.key.shape))
 			a_instance.style.look = HairLook::Strands;
 	}
 
@@ -1695,7 +1772,8 @@ namespace Strands
 		for (const auto& ornament : ornaments)
 			shapes += std::format(" with {} ({:016X})", ornament.name, ornament.signature);
 		// Locks take several times the cards' memory: only hair that shows them has them.
-		const std::string key = std::format("{}{}#{}#{:016X}#{:016X}{}", a_instance.key.ToString(), shapes, a_instance.diffuse, a_instance.signature, a_instance.style.GenerationHash(), a_instance.style.look == HairLook::Strands ? "#locks" : "");
+		const std::string key = std::format("{}{}#{}#{:016X}#{:016X}{}", a_instance.key.ToString(), shapes, a_instance.diffuse, a_instance.signature, a_instance.style.GenerationHash(), a_instance.style.look == HairLook::Strands ? "#locks" : a_instance.style.look == HairLook::Auto ? "#auto" :
+																																																																						   "");
 		if (auto it = assets.find(key); it != assets.end())
 			return it->second;
 
@@ -1886,14 +1964,16 @@ namespace Strands
 			return;
 		a_instance.lookFrame = RenderFrame();
 		const float end = settings.strandDistance * (a_instance.wantsLocks ? kLodHysteresis : 1.0f);
-		a_instance.wantsLocks = a_instance.asset->lockIndexCount > 0 && a_instance.style.look == HairLook::Strands && (a_instance.isPlayer || a_instance.distance <= end);
+		a_instance.wantsLocks = !a_instance.asset->lockSets.empty() && (a_instance.isPlayer || a_instance.distance <= end);
 		a_instance.locks = a_instance.wantsLocks && HasCardVariant(a_instance.strandDescriptor, true) && GetCardDepthShader(true);
+		const float fine = settings.lockPixels * (a_instance.lockSet == 0 ? 1.0f : kLodHysteresis);
+		a_instance.lockSet = a_instance.asset->lockSets.size() > 1 && a_instance.pixelsPerUnit > 0.0f && a_instance.pixelsPerUnit * kFineLockWidth < fine ? 1 : 0;
 	}
 
 	bool StrandRenderer::Simulates(const Instance& a_instance) const
 	{
 		const auto& asset = *a_instance.asset;
-		return settings.physics && a_instance.style.simulate && a_instance.simWeight > 0.0f && asset.guideCount > 0 && asset.pointsPerStrand >= 3 && asset.seedingUsed != SeedMode::Area;
+		return settings.physics && a_instance.style.simulate && a_instance.simWeight > 0.0f && asset.guideRest && asset.pointsPerStrand >= 3 && asset.seedingUsed != SeedMode::Area;
 	}
 
 	winrt::com_ptr<ID3D11ComputeShader> StrandRenderer::EnsureComputeShader(ComputeShader& a_slot, const wchar_t* a_path, const char* a_entry, const char* a_failure)
@@ -1930,6 +2010,7 @@ namespace Strands
 		programs.skin = EnsureComputeShader(bodySkinShader, kBodySdfShaderPath, "SkinVertices", kBodySdfShaderFailure);
 		programs.splat = EnsureComputeShader(bodySplatShader, kBodySdfShaderPath, "Splat", kBodySdfShaderFailure);
 		programs.finalize = EnsureComputeShader(bodyFinalizeShader, kBodySdfShaderPath, "Finalize", kBodySdfShaderFailure);
+		programs.finalizeSheet = EnsureComputeShader(sheetFinalizeShader, kBodySdfShaderPath, "FinalizeSheet", kBodySdfShaderFailure);
 		return programs;
 	}
 
@@ -1937,16 +2018,16 @@ namespace Strands
 	{
 		// Strands that carry the cards are not drawn: their simulation is all that is wanted of them.
 		const uint32_t points = a_instance.asset->carried ? 0 : a_instance.asset->strandCount * a_instance.asset->pointsPerStrand;
-		const uint32_t cards = a_instance.asset->lockIndexCount == 0 || a_instance.locks ? a_instance.asset->cardVertexCount : a_instance.asset->lockFirstVertex;
-		if ((a_instance.skinned || points == 0) && a_instance.skinnedCapacity == points && (a_instance.skinnedCards || cards == 0) && a_instance.skinnedCardCapacity == cards && drawCB)
+		const uint32_t cards = a_instance.asset->moverCount;
+		if ((a_instance.skinned || points == 0) && a_instance.skinnedCapacity == points && (a_instance.movedCards || cards == 0) && a_instance.movedCardCapacity == cards && drawCB)
 			return true;
 		// Cards alone change size with the look, and the simulation goes on over that.
 		if (a_instance.skinnedCapacity != points)
 			a_instance.previousAbsolute.clear();
 		a_instance.skinned.reset();
 		a_instance.skinnedCapacity = 0;
-		a_instance.skinnedCards.reset();
-		a_instance.skinnedCardCapacity = 0;
+		a_instance.movedCards.reset();
+		a_instance.movedCardCapacity = 0;
 		a_instance.cardHistory = false;
 		try {
 			// A hair kept wholly as cards has no strands to skin.
@@ -1957,22 +2038,24 @@ namespace Strands
 			}
 			a_instance.skinnedCapacity = points;
 			if (cards > 0) {
-				a_instance.skinnedCards = std::make_unique<Buffer>(StructuredDesc(sizeof(SkinnedCard), cards, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::SkinnedCards");
-				a_instance.skinnedCards->CreateSRV(BufferSRVDesc(cards));
-				a_instance.skinnedCards->CreateUAV(BufferUAVDesc(cards));
+				a_instance.movedCards = std::make_unique<Buffer>(StructuredDesc(sizeof(MovedCard), cards, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::MovedCards");
+				a_instance.movedCards->CreateSRV(BufferSRVDesc(cards));
+				a_instance.movedCards->CreateUAV(BufferUAVDesc(cards));
 			}
-			a_instance.skinnedCardCapacity = cards;
+			a_instance.movedCardCapacity = cards;
 			if (!cardCB)
 				cardCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CardDrawCB>(), "HairStrands::CardDrawCB");
 			if (!drawCB)
 				drawCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<StrandDrawCB>(), "HairStrands::StrandDrawCB");
 			if (!skinCB)
 				skinCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SkinCB>(), "HairStrands::SkinCB");
+			if (!cardFieldCB)
+				cardFieldCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CardFieldCB>(), "HairStrands::CardFieldCB");
 		} catch (const std::exception& e) {
 			a_instance.skinned.reset();
 			a_instance.skinnedCapacity = 0;
-			a_instance.skinnedCards.reset();
-			a_instance.skinnedCardCapacity = 0;
+			a_instance.movedCards.reset();
+			a_instance.movedCardCapacity = 0;
 			logger::error("[HairStrands] Could not create the strand buffers: {}", e.what());
 			return false;
 		}
@@ -1998,15 +2081,17 @@ namespace Strands
 		const auto* graphicsState = globals::game::graphicsState;
 		const float renderHeight = Util::ConvertToDynamic(float2(static_cast<float>(graphicsState->screenWidth), static_cast<float>(graphicsState->screenHeight)), true).y;
 		const float pixelsPerUnitAtOne = 0.5f * renderHeight * std::max(proj11, 1e-3f);
+		a_instance.pixelsPerUnit = pixelsPerUnitAtOne / std::max(a_instance.distance, 1.0f);
 		if (asset.carried) {
 			a_instance.activeStrands = 0;
 			// Single hairs thinner than a pixel are drawn that wide, and as many fewer of them.
 			a_instance.strayPixel = 0.5f * kStrayPixels / pixelsPerUnitAtOne;
 			const float thin = std::min(kStrayHalfWidth / std::max(a_instance.strayPixel * a_instance.distance, 1e-6f), 1.0f);
-			a_instance.strays = static_cast<uint32_t>(std::lround(static_cast<float>(asset.strayCount) * std::clamp(style.flyaways / kAllFlyaways, 0.0f, 1.0f) * thin));
+			a_instance.strays = static_cast<uint32_t>(std::lround(static_cast<float>(asset.lockSets.empty() ? 0 : asset.lockSets[a_instance.lockSet].strayCount) * std::clamp(style.flyaways / kAllFlyaways, 0.0f, 1.0f) * thin));
 			return true;
 		}
-		const float fade = Smoothstep(settings.lodStart, settings.lodEnd, a_instance.distance);
+		const float thinned = std::min(settings.strandDistance, settings.lodEnd);
+		const float fade = Smoothstep(std::min(settings.lodStart, thinned), thinned, a_instance.distance);
 		a_instance.previousWidthScale = a_instance.widthScale;
 		a_instance.previousMinWidthPerDistance = a_instance.minWidthPerDistance;
 
@@ -2113,13 +2198,14 @@ namespace Strands
 		std::memcpy(mapped.pData, a_instance.paletteData.data(), a_instance.paletteData.size() * sizeof(float4));
 		context->Unmap(a_instance.palette->resource.get(), 0);
 
-		// The palette is on the GPU: from here on the frame is skinned (and simulated).
+		// The palette is on the GPU: from here on the frame is skinned.
 		SkinCB cb{};
 		cb.pointCount = a_instance.activeStrands * a_instance.asset->pointsPerStrand;
 		cb.boneCount = paletteBones;
 		cb.chainBoneBase = a_instance.asset->chainBoneCount > 0 ? paletteBones - a_instance.asset->chainBoneCount : paletteBones;
 		cb.pointsPerStrand = a_instance.asset->pointsPerStrand;
 		cb.guideCount = a_instance.asset->guideCount;
+		cb.guidePoints = a_instance.asset->guidePointCount;
 		// The prefix drawn last frame still holds its final contact-corrected
 		// positions. A new asset, camera discontinuity or buffer loses that history.
 		const bool haveHistory = havePrevious && a_instance.historySerial == a_instance.asset->serial && a_instance.skinEye == previousEye;
@@ -2131,13 +2217,17 @@ namespace Strands
 		}
 		a_instance.historyPoints = 0;
 		const auto simProgram = settings.physics && a_instance.asset->restPoints && (cb.pointCount > 0 || a_instance.asset->carried) ? EnsureComputeShader(simShader, kSimShaderPath, "main", kSimShaderFailure) : nullptr;
-		BodyRequest bodyRequest;
-		const bool simulate = simProgram && PrepareSimulation(a_instance, absolute, eye, previousEye, cb, bodyRequest);
+		// What it leaves the hair with is drawn next frame, when all hair has been simulated together
+		// (RunSimulations); this frame's draw goes by the last one's.
+		const bool simulate = simProgram && QueueSimulation(a_instance, absolute, eye, previousEye, cb);
 		if (!simulate) {
+			a_instance.queued.reset();
 			a_instance.lastSimFrame = UINT32_MAX;
 			// Physics off for this hair: free its guide state. Past the physics distance it is kept.
 			if (!settings.physics || !a_instance.style.simulate) {
 				a_instance.guideState.reset();
+				a_instance.guideJoints.reset();
+				a_instance.guideGrid.reset();
 				a_instance.guideCapacity = 0;
 			}
 		}
@@ -2147,183 +2237,222 @@ namespace Strands
 		a_instance.skinEye = eye;
 		a_instance.skinPreviousEye = previousEye;
 		const bool skinStrands = haveStrands && cb.pointCount > 0;
-		if (!skinStrands && !a_instance.skinnedCards)
+		if (!skinStrands && !a_instance.movedCards)
 			return true;
 
-		// Mid-pass dispatches: put back every compute binding they touch.
-		constexpr UINT kSRVs = 11;
-		constexpr UINT kUAVs = 4;
-		constexpr UINT kCBs = 2;
-		constexpr UINT kSamplers = 1;
-		winrt::com_ptr<ID3D11ComputeShader> oldShader;
-		context->CSGetShader(oldShader.put(), nullptr, nullptr);
-		ID3D11Buffer* oldCBs[kCBs]{};
-		context->CSGetConstantBuffers(0, kCBs, oldCBs);
-		ID3D11ShaderResourceView* oldSRVs[kSRVs]{};
-		context->CSGetShaderResources(0, kSRVs, oldSRVs);
-		ID3D11UnorderedAccessView* oldUAVs[kUAVs]{};
-		context->CSGetUnorderedAccessViews(0, kUAVs, oldUAVs);
-		ID3D11SamplerState* oldSamplers[kSamplers]{};
-		context->CSGetSamplers(0, kSamplers, oldSamplers);
-
-		// The actor's body field first, for this frame: the guides and the followers collide with it.
-		BodyFieldView body;
-		if (simulate && bodyRequest.wanted && bodyCollision->Prepare(a_instance.actorId, eye, bodyRequest.centre, bodyRequest.reach, GetBodyPrograms(), body)) {
-			cb.flags |= SkinCB::kBodyField;
-			// Hair met the body late (its collision mesh takes some frames to build): it starts again, over it.
-			if (!std::exchange(a_instance.metBody, true))
-				cb.flags |= SkinCB::kReset;
-			for (int r = 0; r < 3; ++r)
-				cb.bodyToGrid[r] = body.toGrid[r];
-			cb.bodyGridSize = body.size;
-			cb.bodyTexel = body.texel;
-			cb.bodyTrust = body.trust;
-			for (int r = 0; r < 3; ++r)
-				cb.bodyRootMove[r] = body.rootMove[r];
-		} else if (simulate && bodyRequest.wanted) {
-			// A mesh was available but the field could not be built this frame.
-			cb.colliderCount = a_instance.colliderCount;
-		}
-		// Then the cards the hair keeps, where its braids swing to this frame.
-		CardFieldView cards;
 		const auto& asset = *a_instance.asset;
-		if (simulate && settings.collision && settings.cardCollision && asset.cardCollision && bodyRequest.reach > 0.0f) {
-			CardFieldRequest request;
-			request.mesh = asset.cardCollision.get();
-			request.palette = &a_instance.paletteData;
-			request.bones = paletteBones;
-			request.headBone = cb.headBone;
-			request.previousToCurrent = previousEye - eye;
-			for (const auto& sim : a_instance.chainSims)
-				request.chainJoints.push_back(&sim.Joints());
-			request.reachCentre = bodyRequest.centre;
-			request.reach = bodyRequest.reach;
-			if (cardField->Prepare(request, GetBodyPrograms(), cards))
-				cb.flags |= SkinCB::kCardField;
-		}
-		// One scratch grid, shared by all actors on the immediate context. Imported
-		// .skhair files can exceed the generator limit used for fixed-point sums.
-		winrt::com_ptr<ID3D11ComputeShader> gridProgram;
-		if (simulate && settings.collision && !settings.simpleCollision && cb.steps && !(cb.flags & SkinCB::kReset) &&
-			cb.cohesion > 0.0f && cb.guideCount > 1 && cb.guideCount <= CardsToStrands::Limits::kMaxGuides && !gridAllocationFailed) {
-			gridProgram = EnsureComputeShader(gridShader, kGridShaderPath, "main", kGridShaderFailure);
-			if (gridProgram && !guideGrid) {
-				try {
-					guideGrid = std::make_unique<Buffer>(StructuredDesc(kGridStride, kGridCells, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::GuideGrid");
-					guideGrid->CreateSRV(BufferSRVDesc(kGridCells));
-					guideGrid->CreateUAV(BufferUAVDesc(kGridCells));
-				} catch (const std::exception& e) {
-					guideGrid.reset();
-					gridProgram = nullptr;
-					gridAllocationFailed = true;
-					logger::error("[HairStrands] Guides will simulate independently: {}", e.what());
-				}
-			}
-			if (gridProgram)
-				cb.flags |= SkinCB::kGrid;
+		const ComputeBindings bindings;  // mid-pass dispatches: every compute binding is put back
+		const bool follow = simulate && (cb.flags & SkinCB::kFollow);
+		BodyFieldView body;
+		if (follow && a_instance.queued->wantsBody && bodyCollision->View(a_instance.actorId, eye, body))
+			SetBody(cb, body);
+		CardFieldView cards;
+		if (follow && a_instance.queued->cards.mesh && a_instance.cardField.View(a_instance.queued->cards, cards)) {
+			cb.flags |= SkinCB::kCardField;
+			cardFieldCB->Update(cards.constants);
 		}
 		skinCB->Update(cb);
 
-		ID3D11Buffer* cbBuffers[kCBs] = { skinCB->CB(), cards.constants };
+		ID3D11Buffer* cbBuffers[2] = { skinCB->CB(), cardFieldCB->CB() };
 		ID3D11ShaderResourceView* headField = (cb.flags & SkinCB::kHeadField) ? a_instance.headField->srv.get() : nullptr;
-		ID3D11ShaderResourceView* srvs[kSRVs] = { asset.restPoints ? asset.restPoints->srv.get() : nullptr, a_instance.palette->srv.get(), asset.strandInfo ? asset.strandInfo->srv.get() : nullptr, nullptr, headField,
-			body.motion, body.surface, cards.motion, cards.surface, nullptr, asset.cardVertices ? asset.cardVertices->srv.get() : nullptr };
-		ID3D11SamplerState* samplers[kSamplers] = { body.sampler };
-		context->CSSetConstantBuffers(0, kCBs, cbBuffers);
-		context->CSSetShaderResources(0, kSRVs, srvs);
-		context->CSSetSamplers(0, kSamplers, samplers);
-		if (simulate) {
-			// The guides first: every strand follows one.
-			globals::profiler->BeginPass("HairStrands::Simulation");
-			ID3D11UnorderedAccessView* guideUAV = a_instance.guideState->uav.get();
-			// One step per dispatch, and one dispatch without any: it draws the guides between steps.
-			const uint32_t dispatches = cb.flags & SkinCB::kReset ? 1 : std::max(cb.steps, 1u);
-			for (uint32_t step = 0; step < dispatches; ++step) {
-				if (step > 0) {
-					// The state is this frame's camera's from the first dispatch on.
-					cb.step = step;
-					cb.eyeShift = float3();
-					skinCB->Update(cb);
-				}
-				ID3D11ShaderResourceView* none = nullptr;
-				if (gridProgram) {
-					// Scatter and consume one snapshot per fixed step, including at 30 fps.
-					constexpr UINT zero[4]{};
-					context->CSSetShaderResources(9, 1, &none);
-					ID3D11UnorderedAccessView* gridUAV = guideGrid->uav.get();
-					context->ClearUnorderedAccessViewUint(gridUAV, zero);
-					context->CSSetUnorderedAccessViews(0, 1, &gridUAV, nullptr);
-					ID3D11ShaderResourceView* guides = a_instance.guideState->srv.get();
-					context->CSSetShaderResources(3, 1, &guides);
-					context->CSSetShader(gridProgram.get(), nullptr, 0);
-					context->Dispatch((cb.guideCount * cb.pointsPerStrand + 63) / 64, 1, 1);
-					context->CSSetShaderResources(3, 1, &none);
-				}
-				context->CSSetUnorderedAccessViews(0, 1, &guideUAV, nullptr);
-				if (gridProgram) {
-					ID3D11ShaderResourceView* grid = guideGrid->srv.get();
-					context->CSSetShaderResources(9, 1, &grid);
-				}
-				context->CSSetShader(simProgram.get(), nullptr, 0);
-				// One guide per thread.
-				context->Dispatch((cb.guideCount + 31) / 32, 1, 1);
-			}
-			globals::profiler->EndPass();
-		}
-		// The guide state moves from the UAV slot to t3: unbind it as a UAV first.
+		ID3D11ShaderResourceView* srvs[ComputeBindings::kSRVs] = { asset.restPoints ? asset.restPoints->srv.get() : nullptr, a_instance.palette->srv.get(), asset.strandInfo ? asset.strandInfo->srv.get() : nullptr, nullptr, headField,
+			body.motion, body.surface, cards.motion, cards.surface, nullptr, asset.cardMovers ? asset.cardMovers->srv.get() : nullptr };
+		context->CSSetConstantBuffers(0, 2, cbBuffers);
+		context->CSSetShaderResources(0, ComputeBindings::kSRVs, srvs);
+		context->CSSetSamplers(0, 1, &body.sampler);
 		globals::profiler->BeginPass("HairStrands::Skinning");
-		ID3D11ShaderResourceView* guideSRV = simulate ? a_instance.guideState->srv.get() : nullptr;
 		if (skinStrands) {
 			ID3D11UnorderedAccessView* skinnedUAV = a_instance.skinned->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &skinnedUAV, nullptr);
-			context->CSSetShaderResources(3, 1, &guideSRV);
+			ID3D11ShaderResourceView* guides = follow ? a_instance.guideState->srv.get() : nullptr;
+			context->CSSetShaderResources(3, 1, &guides);
 			context->CSSetShader(skinProgram.get(), nullptr, 0);
-			const uint32_t skinThreads = simulate ? a_instance.activeStrands : cb.pointCount;
+			const uint32_t skinThreads = follow ? a_instance.activeStrands : cb.pointCount;
 			context->Dispatch((skinThreads + 63) / 64, 1, 1);
 			a_instance.historyPoints = cb.pointCount;
 		}
-		if (a_instance.skinnedCards) {
+		if (a_instance.movedCards) {
 			// The cards and what is worn on them, or what is worn and the locks.
-			const uint32_t first = a_instance.locks ? asset.hairVertexCount : 0;
-			cb.firstPoint = first;
-			const uint32_t strays = (asset.strayCount - (a_instance.locks ? a_instance.strays : 0)) * 2 * StrandAssetData::kStrayPoints;
-			cb.pointCount = a_instance.locks || asset.lockIndexCount == 0 ? asset.cardVertexCount - strays : asset.lockFirstVertex;
-			cb.historyPoints = haveHistory && a_instance.cardHistory && a_instance.cardHistoryLocks == a_instance.locks ? std::min(cb.pointCount, a_instance.cardHistoryPoints) : 0;
-			skinCB->Update(cb);
-			ID3D11UnorderedAccessView* cardUAV = a_instance.skinnedCards->uav.get();
+			const uint32_t part = a_instance.locks ? 1 + a_instance.lockSet : 0;
+			const bool cardHistory = haveHistory && a_instance.cardHistory && a_instance.cardHistoryPart == part;
+			ID3D11UnorderedAccessView* cardUAV = a_instance.movedCards->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &cardUAV, nullptr);
-			context->CSSetShaderResources(3, 1, &guideSRV);
+			ID3D11ShaderResourceView* joints = follow ? a_instance.guideJoints->srv.get() : nullptr;
+			context->CSSetShaderResources(3, 1, &joints);
 			context->CSSetShader(cardProgram.get(), nullptr, 0);
-			context->Dispatch((cb.pointCount - first + 63) / 64, 1, 1);
+			const auto move = [&](uint32_t a_first, uint32_t a_end) {
+				if (a_first >= a_end)
+					return;
+				cb.firstPoint = a_first;
+				cb.pointCount = a_end;
+				cb.historyPoints = cardHistory ? a_end : 0;
+				skinCB->Update(cb);
+				context->Dispatch((a_end - a_first + 63) / 64, 1, 1);
+			};
+			const auto& locks = asset.lockFirstMovers;
+			const uint32_t cardsEnd = locks.empty() ? asset.moverCount : locks.front();
+			if (a_instance.locks) {
+				move(asset.ornamentFirstMover, cardsEnd);
+				move(locks[a_instance.lockSet], a_instance.lockSet + 1 < locks.size() ? locks[a_instance.lockSet + 1] : asset.moverCount);
+			} else {
+				move(0, cardsEnd);
+			}
 			a_instance.cardHistory = true;
-			a_instance.cardHistoryLocks = a_instance.locks;
-			a_instance.cardHistoryPoints = cb.pointCount;
+			a_instance.cardHistoryPart = part;
 		}
 		a_instance.historySerial = asset.serial;
 		globals::profiler->EndPass();
-
-		context->CSSetUnorderedAccessViews(0, kUAVs, oldUAVs, nullptr);
-		context->CSSetShaderResources(0, kSRVs, oldSRVs);
-		context->CSSetSamplers(0, kSamplers, oldSamplers);
-		context->CSSetConstantBuffers(0, kCBs, oldCBs);
-		context->CSSetShader(oldShader.get(), nullptr, 0);
-		for (auto* srv : oldSRVs) {
-			if (srv)
-				srv->Release();
-		}
-		for (auto* uav : oldUAVs) {
-			if (uav)
-				uav->Release();
-		}
-		for (auto* sampler : oldSamplers) {
-			if (sampler)
-				sampler->Release();
-		}
-		for (auto* buffer : oldCBs) {
-			if (buffer)
-				buffer->Release();
-		}
 		return true;
+	}
+
+	void StrandRenderer::SetBody(SkinCB& o_cb, const BodyFieldView& a_body)
+	{
+		o_cb.flags |= SkinCB::kBodyField | (a_body.motion ? SkinCB::kBodyMoves : 0u);
+		std::ranges::copy(a_body.toGrid, o_cb.bodyToGrid);
+		o_cb.bodyGridSize = a_body.size;
+		o_cb.bodyTexel = a_body.texel;
+		o_cb.bodyMotionTexel = a_body.motionTexel;
+		o_cb.bodyTrust = a_body.trust;
+		std::ranges::copy(a_body.rootMove, o_cb.bodyRootMove);
+	}
+
+	void StrandRenderer::RunSimulations()
+	{
+		struct Simulation
+		{
+			Instance& instance;
+			Instance::Queued queued;
+			BodyFieldView body;
+			CardFieldView cards;
+			uint32_t steps = 1;  // dispatches: one without any draws the guides between steps
+		};
+		std::vector<Simulation> simulations;
+		const auto program = EnsureComputeShader(simShader, kSimShaderPath, "main", kSimShaderFailure);
+		for (auto& [geometry, instance] : instances) {
+			if (instance->queued && instance->guideState && program)
+				simulations.push_back({ *instance, std::move(*instance->queued) });
+			instance->queued.reset();
+		}
+		if (simulations.empty())
+			return;
+		auto* context = globals::d3d::context;
+		const ComputeBindings bindings;
+
+		// What they collide with first: the actors' bodies, and the cards hair keeps.
+		bodyCollision->Build(fieldBuilder);
+		for (auto& sim : simulations)
+			if (sim.queued.cards.mesh && sim.instance.cardField.Build(sim.queued.cards, fieldBuilder))
+				++cardFieldsBuilt;
+		fieldBuilder.Run(GetBodyPrograms());
+
+		const auto gridProgram = EnsureComputeShader(gridShader, kGridShaderPath, "main", kGridShaderFailure);
+		uint32_t steps = 1;
+		for (auto& sim : simulations) {
+			auto& cb = sim.queued.constants;
+			auto& instance = sim.instance;
+			if (sim.queued.wantsBody) {
+				if (bodyCollision->View(instance.actorId, sim.queued.eye, sim.body)) {
+					SetBody(cb, sim.body);
+					// Hair met the body late (its collision mesh takes some frames to build): it starts again, over it.
+					if (!std::exchange(instance.metBody, true))
+						cb.flags |= SkinCB::kReset;
+				} else {
+					cb.colliderCount = instance.colliderCount;
+				}
+			}
+			if (sim.queued.cards.mesh && instance.cardField.View(sim.queued.cards, sim.cards))
+				cb.flags |= SkinCB::kCardField;
+			// Imported .skhair files can exceed the generator limit used for the grid's fixed-point sums.
+			if (settings.collision && !settings.simpleCollision && gridProgram && cb.steps && !(cb.flags & SkinCB::kReset) && cb.cohesion > 0.0f && cb.guideCount > 1 &&
+				cb.guideCount <= CardsToStrands::Limits::kMaxGuides && EnsureGuideGrid(instance))
+				cb.flags |= SkinCB::kGrid;
+			sim.steps = cb.flags & SkinCB::kReset ? 1 : std::max(cb.steps, 1u);
+			steps = std::max(steps, sim.steps);
+		}
+
+		// Then a step of all of them at a time. Those of one pass write to nothing another of it uses, so
+		// the GPU works on them side by side: a crowd takes little longer than one.
+		globals::profiler->BeginPass("HairStrands::Simulation");
+		for (uint32_t step = 0; step < steps; ++step) {
+			const auto each = [&](bool a_grid, auto&& a_run) {
+				for (auto& sim : simulations)
+					if (step < sim.steps && (!a_grid || (sim.queued.constants.flags & SkinCB::kGrid)))
+						a_run(sim);
+				ID3D11UnorderedAccessView* noUAVs[2]{};
+				context->CSSetUnorderedAccessViews(0, 2, noUAVs, nullptr);
+				ID3D11ShaderResourceView* noSRVs[ComputeBindings::kSRVs]{};
+				context->CSSetShaderResources(0, ComputeBindings::kSRVs, noSRVs);
+			};
+			const auto bind = [&](Simulation& a_sim) {
+				skinCB->Update(a_sim.queued.constants);
+				cardFieldCB->Update(a_sim.cards.constants);
+				ID3D11Buffer* buffers[2] = { skinCB->CB(), cardFieldCB->CB() };
+				context->CSSetConstantBuffers(0, 2, buffers);
+			};
+			for (auto& sim : simulations) {
+				if (step > 0) {
+					// The state is this camera's from the first dispatch on.
+					sim.queued.constants.step = step;
+					sim.queued.constants.eyeShift = float3();
+				}
+			}
+			each(true, [&](Simulation& a_sim) {
+				constexpr UINT zero[4]{};
+				context->ClearUnorderedAccessViewUint(a_sim.instance.guideGrid->uav.get(), zero);
+			});
+			if (gridProgram)
+				context->CSSetShader(gridProgram.get(), nullptr, 0);
+			each(true, [&](Simulation& a_sim) {
+				bind(a_sim);
+				const auto& asset = *a_sim.queued.asset;
+				ID3D11UnorderedAccessView* grid = a_sim.instance.guideGrid->uav.get();
+				context->CSSetUnorderedAccessViews(0, 1, &grid, nullptr);
+				ID3D11ShaderResourceView* srvs[4] = { asset.guideRest->srv.get(), a_sim.instance.palette->srv.get(), asset.strandInfo->srv.get(), a_sim.instance.guideState->srv.get() };
+				context->CSSetShaderResources(0, 4, srvs);
+				context->Dispatch((a_sim.queued.constants.guideCount * a_sim.queued.constants.guidePoints + 63) / 64, 1, 1);
+			});
+			context->CSSetShader(program.get(), nullptr, 0);
+			each(false, [&](Simulation& a_sim) {
+				bind(a_sim);
+				const auto& asset = *a_sim.queued.asset;
+				auto& instance = a_sim.instance;
+				const uint32_t flags = a_sim.queued.constants.flags;
+				ID3D11UnorderedAccessView* uavs[2] = { instance.guideState->uav.get(), instance.guideJoints->uav.get() };
+				context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+				ID3D11ShaderResourceView* srvs[10] = { asset.guideRest->srv.get(), instance.palette->srv.get(), asset.strandInfo->srv.get(), nullptr, (flags & SkinCB::kHeadField) ? instance.headField->srv.get() : nullptr,
+					a_sim.body.motion, a_sim.body.surface, a_sim.cards.motion, a_sim.cards.surface, (flags & SkinCB::kGrid) ? instance.guideGrid->srv.get() : nullptr };
+				context->CSSetShaderResources(0, 10, srvs);
+				context->CSSetSamplers(0, 1, &a_sim.body.sampler);
+				// One guide per thread.
+				context->Dispatch((a_sim.queued.constants.guideCount + 31) / 32, 1, 1);
+			});
+		}
+		globals::profiler->EndPass();
+		fieldBuilder.Finish();
+
+		for (auto& sim : simulations) {
+			sim.instance.simEye = sim.queued.eye;
+			sim.instance.lastSimFrame = sim.queued.frame;
+			sim.instance.simAssetSerial = sim.queued.asset->serial;
+			++simulatedThisFrame;
+			guidesThisFrame += sim.queued.constants.guideCount;
+		}
+	}
+
+	bool StrandRenderer::EnsureGuideGrid(Instance& a_instance)
+	{
+		if (a_instance.guideGrid || gridAllocationFailed)
+			return a_instance.guideGrid != nullptr;
+		try {
+			auto grid = std::make_unique<Buffer>(StructuredDesc(kGridStride, kGridCells, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::GuideGrid");
+			grid->CreateSRV(BufferSRVDesc(kGridCells));
+			grid->CreateUAV(BufferUAVDesc(kGridCells));
+			a_instance.guideGrid = std::move(grid);
+		} catch (const std::exception& e) {
+			gridAllocationFailed = true;
+			logger::error("[HairStrands] Guides will simulate independently: {}", e.what());
+		}
+		return a_instance.guideGrid != nullptr;
 	}
 
 	uint32_t StrandRenderer::SimulateChains(Instance& a_instance, std::vector<float4>& io_palette, uint32_t a_bones, const float3& a_eye)
@@ -2447,24 +2576,28 @@ namespace Strands
 		return total;
 	}
 
-	bool StrandRenderer::PrepareSimulation(Instance& a_instance, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb, BodyRequest& o_body)
+	bool StrandRenderer::QueueSimulation(Instance& a_instance, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb)
 	{
 		const auto& asset = *a_instance.asset;
 		const auto& style = a_instance.style;
 		// Short hair (area seeding) barely moves: it keeps plain skinning. The first two points of a
 		// strand are pinned, so it needs a third to move.
-		if (!style.simulate || asset.guideCount == 0 || asset.pointsPerStrand < 3 || asset.seedingUsed == SeedMode::Area || a_instance.simWeight <= 0.0f)
+		if (!style.simulate || !asset.guideRest || asset.pointsPerStrand < 3 || asset.seedingUsed == SeedMode::Area || a_instance.simWeight <= 0.0f)
 			return false;
 
-		const uint32_t guidePoints = asset.guideCount * asset.pointsPerStrand;
+		const uint32_t guidePoints = asset.guideCount * asset.guidePointCount;
 		if (!a_instance.guideState || a_instance.guideCapacity != guidePoints) {
 			a_instance.guideState.reset();
+			a_instance.guideJoints.reset();
 			a_instance.guideCapacity = 0;
 			a_instance.lastSimFrame = UINT32_MAX;
 			try {
 				a_instance.guideState = std::make_unique<Buffer>(StructuredDesc(sizeof(GuidePoint), guidePoints, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::GuideState");
 				a_instance.guideState->CreateSRV(BufferSRVDesc(guidePoints));
 				a_instance.guideState->CreateUAV(BufferUAVDesc(guidePoints));
+				a_instance.guideJoints = std::make_unique<Buffer>(StructuredDesc(sizeof(GuideJoint), guidePoints, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::GuideJoints");
+				a_instance.guideJoints->CreateSRV(BufferSRVDesc(guidePoints));
+				a_instance.guideJoints->CreateUAV(BufferUAVDesc(guidePoints));
 				a_instance.guideCapacity = guidePoints;
 			} catch (const std::exception& e) {
 				a_instance.guideState.reset();
@@ -2489,6 +2622,7 @@ namespace Strands
 		o_cb.eyeShift = reset ? float3() : a_instance.simEye - a_eye;
 		o_cb.previousToCurrent = a_previousEye - a_eye;
 		o_cb.steps = simFrame.steps;
+		o_cb.stepIndex = simFrame.index;
 		o_cb.firstStep = simFrame.firstStep;
 		o_cb.stepFraction = simFrame.stepFraction;
 		o_cb.displayAlpha = simFrame.displayAlpha;
@@ -2521,7 +2655,7 @@ namespace Strands
 		o_cb.excessFrom = { turn.excessFrom.x, turn.excessFrom.y, turn.excessFrom.z };
 		o_cb.excessTo = { turn.excessTo.x, turn.excessTo.y, turn.excessTo.z };
 
-		// The body: its distance field where the actor has a collision mesh (built in Skin), else the
+		// The body: its distance field where the actor has a collision mesh (RunSimulations), else the
 		// bone capsules (always, with simple physics). The head sphere, without a head field, is the
 		// first of them and stays.
 		const bool bodyMesh = settings.collision && !settings.simpleCollision && haveHead && bodyCollision->HasMesh(a_instance.actorId) && GetBodyPrograms().Ready();
@@ -2535,24 +2669,44 @@ namespace Strands
 				o_cb.previousColliders[k] = { start.x, start.y, start.z, previous.w };
 			}
 		}
+		Instance::Queued queued;
 		if (haveHead) {
 			const float4* rows = &a_palette[frameBone * 3];
 			const float scale = float3(rows[0].x, rows[1].x, rows[2].x).Length();
 			const float4 centre(asset.headCentre.x, asset.headCentre.y, asset.headCentre.z, 1.0f);
-			o_body.centre = float3(rows[0].Dot(centre), rows[1].Dot(centre), rows[2].Dot(centre)) - a_eye;
-			o_body.reach = (asset.reach * kReachStretch + kReachMargin) * scale;
+			const float3 reachCentre = float3(rows[0].Dot(centre), rows[1].Dot(centre), rows[2].Dot(centre)) - a_eye;
+			const float reach = (asset.reach * kReachStretch + kReachMargin) * scale;
+			if (settings.collision && settings.cardCollision && asset.cardCollision) {
+				auto& cards = queued.cards;
+				cards.mesh = asset.cardCollision.get();
+				cards.palette = &a_instance.paletteData;
+				cards.bones = o_cb.boneCount;
+				cards.headBone = frameBone;
+				cards.previousToCurrent = a_previousEye - a_eye;
+				for (const auto& sim : a_instance.chainSims)
+					cards.chainJoints.push_back(&sim.Joints());
+				cards.reachCentre = reachCentre;
+				cards.reach = reach;
+			}
 			if (bodyMesh) {
-				o_body.wanted = true;
+				queued.wantsBody = true;
+				bodyCollision->Request(a_instance.actorId, a_eye, reachCentre, reach, a_instance.distance, a_instance.isPlayer);
 				o_cb.bodyMinClearance = kBodyMinClearance * scale;
 				o_cb.bodyMaxClearance = (asset.carried ? kBodyCardClearance : kBodyMaxClearance) * scale;
 			}
 		}
 
-		a_instance.simEye = a_eye;
-		a_instance.lastSimFrame = RenderFrame();
-		a_instance.simAssetSerial = asset.serial;
-		++simulatedThisFrame;
-		guidesThisFrame += asset.guideCount;
+		queued.asset = a_instance.asset;
+		queued.constants = o_cb;
+		queued.eye = a_eye;
+		queued.frame = RenderFrame();
+		a_instance.queued = std::move(queued);
+		// Nothing to follow before the first simulation is done: this frame's draw is as the game would have it.
+		o_cb.flags &= ~SkinCB::kReset;
+		if (reset) {
+			o_cb.flags = 0;
+			o_cb.simWeight = 0.0f;
+		}
 		return true;
 	}
 
@@ -2717,7 +2871,8 @@ namespace Strands
 
 		// The body, from the head bone down its humanoid skeleton. The radii are well inside a body,
 		// and a point is never pushed further out than its own target lies.
-		const BodySkeleton skeleton = FindBodySkeleton(haveHead && a_skin->bones ? a_skin->bones[asset.headBone] : nullptr);
+		const bool capsules = settings.simpleCollision || !asset.chains.empty() || !bodyCollision->HasField(a_instance.actorId);
+		const BodySkeleton skeleton = FindBodySkeleton(capsules && haveHead && a_skin->bones ? a_skin->bones[asset.headBone] : nullptr);
 		if (skeleton.Has(BodySlot::Neck)) {
 			const float scale = skeleton.end[static_cast<uint32_t>(BodySlot::Neck)]->world.scale;  // the head's
 			const auto capsule = [&](BodySlot a_slot, float a_radius) {
@@ -2747,7 +2902,7 @@ namespace Strands
 			return;
 		auto* head = a_skin->bones[asset.headBone];
 		if (head)
-			bodyCollision->Update(actor, head, FindFaceGeometry(actor), a_instance.isPlayer);
+			bodyCollision->Update(actor, head, bodyCollision->Reads(actor->GetFormID()) ? FindFaceGeometry(actor) : nullptr, a_instance.isPlayer);
 	}
 
 	ID3D11RasterizerState* StrandRenderer::GetNoCullState(ID3D11RasterizerState* a_current)
@@ -2947,23 +3102,23 @@ namespace Strands
 		DrawCards(a_instance, a_viewport, a_depthOnly);
 	}
 
-	void StrandRenderer::DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly, Instance* a_shape, const HairOrnament* a_ornament)
+	void StrandRenderer::DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly, Instance* a_shape, const HairOrnament* a_ornament, std::optional<uint32_t> a_descriptor)
 	{
 		Instance& drawn = a_shape ? *a_shape : a_instance;
 		const auto& asset = *a_instance.asset;
-		if (asset.cardIndexCount == 0 || !asset.cardVertices || !asset.cardIndices || !a_instance.skinnedCards || !cardCB)
+		if (asset.cardIndexCount == 0 || !asset.cardVertices || !asset.cardIndices || !a_instance.movedCards || !cardCB)
 			return;
 		// The card shaders of the lighting permutation that drew the hair (requested in its lighting
 		// pass); in the depth prepass, its vertex shader with the alpha-testing depth shader, or with
 		// none when the pass does not alpha-test (depth alone, as the game writes it). Cards whose
 		// depth the prepass drew must be shaded: while this permutation compiles, the lighting pass
 		// uses the one that drew their depth.
-		const bool locks = a_instance.locks && !a_ornament;
+		const LockSet* locks = a_instance.locks && !a_ornament ? &asset.lockSets[a_instance.lockSet] : nullptr;
 		ShaderVariant* variant = nullptr;
-		uint32_t descriptor = drawn.strandDescriptor;
+		uint32_t descriptor = a_descriptor.value_or(drawn.strandDescriptor);
 		{
 			std::scoped_lock lock(variantMutex);
-			const auto& known = cardVariants[locks];
+			const auto& known = cardVariants[locks != nullptr];
 			auto it = known.find(descriptor);
 			if ((it == known.end() || !it->second->Ready()) && !a_depthOnly && drawn.cardDepthFrame == RenderFrame()) {
 				descriptor = drawn.cardDepthDescriptor;
@@ -2977,7 +3132,7 @@ namespace Strands
 		ID3D11PixelShader* pixelShader = variant->ps.get();
 		if (a_depthOnly) {
 			const bool alphaTest = globals::state->currentPixelDescriptor & static_cast<uint32_t>(UtilityFlags::AlphaTest);
-			pixelShader = alphaTest ? GetCardDepthShader(locks) : nullptr;
+			pixelShader = alphaTest ? GetCardDepthShader(locks != nullptr) : nullptr;
 			if (alphaTest && !pixelShader)
 				return;
 		}
@@ -3019,7 +3174,7 @@ namespace Strands
 		context->RSGetViewports(&viewports, &oldViewport);
 
 		ID3D11Buffer* drawBuffer = cardCB->CB();
-		ID3D11ShaderResourceView* srvs[2] = { asset.cardVertices->srv.get(), a_instance.skinnedCards->srv.get() };
+		ID3D11ShaderResourceView* srvs[2] = { asset.cardVertices->srv.get(), a_instance.movedCards->srv.get() };
 		context->IASetInputLayout(nullptr);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		context->IASetIndexBuffer(asset.cardIndices.get(), DXGI_FORMAT_R32_UINT, 0);
@@ -3031,9 +3186,9 @@ namespace Strands
 		if (a_viewport)
 			context->RSSetViewports(1, a_viewport);
 
-		const uint32_t indexCount = a_ornament ? a_ornament->indexCount : locks ? asset.lockIndexCount + a_instance.strays * StrandAssetData::kStrayIndices :
+		const uint32_t indexCount = a_ornament ? a_ornament->indexCount : locks ? locks->indexCount + a_instance.strays * StrandAssetData::kStrayIndices :
 		                                                                          asset.cardIndexCount;
-		context->DrawIndexed(indexCount, a_ornament ? a_ornament->firstIndex : locks ? asset.lockFirstIndex :
+		context->DrawIndexed(indexCount, a_ornament ? a_ornament->firstIndex : locks ? locks->firstIndex :
 																					   0,
 			0);
 		cardTrianglesThisFrame += indexCount / 3;
@@ -3157,10 +3312,6 @@ namespace Strands
 		}
 		if (!instance->converted)
 			return;
-		if (instance->nextAsset && instance->nextAsset->state == Asset::State::Ready) {
-			instance->asset = std::move(instance->nextAsset);
-			instance->nextAsset.reset();
-		}
 		if (!instance->asset || instance->asset->state != Asset::State::Ready)
 			return;
 		// Hair without a style of its own waves and curls as its cards are painted.
@@ -3181,9 +3332,14 @@ namespace Strands
 		// A fading actor keeps its cards: strands have no alpha to fade with.
 		if (a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f)
 			return;
-		// Its alpha-tested layer drew the strands this frame: only the cards go.
+		// Its alpha-tested layer drew the strands this frame. Of the cards only those it keeps are left, whose
+		// soft edges and faintest hairs are in this pass alone.
 		if (instance->layerDrawFrame == RenderFrame()) {
 			HideCards(a_pass);
+			if (instance->asset->cardIndexCount > 0 && GetCardVariant(descriptor, false)) {
+				currentInstance = instance;
+				currentCardsOnly = descriptor;
+			}
 			return;
 		}
 
@@ -3296,6 +3452,7 @@ namespace Strands
 		currentPass = nullptr;
 		currentInstance = nullptr;
 		currentOrnament = nullptr;
+		currentCardsOnly.reset();
 		currentShape = nullptr;
 		currentVariant = nullptr;
 		currentDepthOnly = false;
@@ -3457,15 +3614,18 @@ namespace Strands
 			currentPass = nullptr;
 			currentInstance = nullptr;
 			currentOrnament = nullptr;
+			currentCardsOnly.reset();
 			currentShape = nullptr;
 			currentVariant = nullptr;
 			currentDepthOnly = false;
 			return;
 		}
-		if (currentInstance && (currentVariant || currentInstance->asset->carried)) {
+		if (currentInstance && (currentVariant || currentCardsOnly || currentInstance->asset->carried)) {
 			D3D11_VIEWPORT viewport{};
 			const bool haveViewport = cardsHidden && GetCardViewport(viewport);
-			if (currentOrnament)
+			if (currentCardsOnly)
+				DrawCards(*currentInstance, haveViewport ? &viewport : nullptr, false, nullptr, nullptr, currentCardsOnly);
+			else if (currentOrnament)
 				DrawCards(*currentInstance, haveViewport ? &viewport : nullptr, currentDepthOnly, currentShape, currentOrnament);
 			else
 				Draw(*currentInstance, currentVariant, haveViewport ? &viewport : nullptr, currentDepthOnly);
@@ -3479,6 +3639,7 @@ namespace Strands
 		currentPass = nullptr;
 		currentInstance = nullptr;
 		currentOrnament = nullptr;
+		currentCardsOnly.reset();
 		currentShape = nullptr;
 		currentVariant = nullptr;
 		currentDepthOnly = false;

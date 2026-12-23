@@ -1,5 +1,5 @@
 // Hair Strands: the actor's body and everything it wears as a narrow-band signed distance field,
-// built every frame from its collision mesh (BodySdf.cpp) for the strand simulation. TressFX 4.1
+// built from its collision mesh (BodySdf.cpp, DistanceField.cpp) for the strand simulation. TressFX 4.1
 // builds one the same way from its collision mesh (TressFXSDFCollision.hlsl): skin the mesh, then
 // per triangle the distance to every grid cell near it, the nearest kept with an atomic minimum,
 // then per cell the signed distance to that nearest triangle. HairStrandsSkin::BodyDistance and
@@ -26,7 +26,8 @@
 //    between frames and for contact, and a weight: 1 where the field has a value, 0 elsewhere, so
 //    linear filtering averages only cells with values.
 //
-// Entry points: SkinVertices, Splat, Finalize. The cells are cleared to 0xFFFFFFFF in between
+// Entry points: SkinVertices, Splat, Finalize, and in place of that for the cards a hair keeps, which are
+// sheets (CardField.cpp), FinalizeSheet. The cells are cleared to 0xFFFFFFFF in between
 // with ClearUnorderedAccessViewUint.
 
 // Mirrors Strands::CollisionVertex (BodySdf.h).
@@ -87,6 +88,7 @@ RWStructuredBuffer<SkinnedCollisionVertex> SkinnedOut : register(u0);
 RWTexture3D<uint> Cells : register(u1);
 RWTexture3D<float4> MotionOut : register(u2);   // (the surface's move over the frame x W, W)
 RWTexture3D<float2> SurfaceOut : register(u3);  // (signed distance x W, W)
+RWTexture3D<float4> SheetOut : register(u4);    // (distance, the way off the nearest sheet in the grid's axes); 0 without one
 
 #define BODY_SDF_EMPTY 0xFFFFFFFF
 #define BODY_SDF_TRIANGLE_BITS 20
@@ -377,4 +379,27 @@ namespace HairStrandsBody
 	else known = HairStrandsBody::MeasureDeep(dispatchID, distance, move);
 	MotionOut[dispatchID] = known ? float4(move, 1.0) : 0.0;
 	SurfaceOut[dispatchID] = known ? float2(distance * CellSize, 1.0) : 0.0;
+};
+
+// The same for sheets. Next to one the slope of the distances is lost between the cells either side of it,
+// so each keeps the way off it (CardField.hlsli).
+[numthreads(4, 4, 4)] void FinalizeSheet(uint3 dispatchID : SV_DispatchThreadID) {
+	if (any(dispatchID >= GridSize))
+		return;
+	const uint key = Cells[dispatchID];
+	float4 motion = 0, surface = 0;
+	[branch] if (key != BODY_SDF_EMPTY)
+	{
+		const uint4 corners = Triangles[min(key & BODY_SDF_TRIANGLE_MASK, TriangleCount - 1)];
+		const float3 a = SkinnedIn[corners.x].Position, b = SkinnedIn[corners.y].Position, c = SkinnedIn[corners.z].Position;
+		const float3 centre = float3(dispatchID) + 0.5;
+		float3 weights, move;
+		const float3 offset = centre - HairStrandsBody::ClosestOnTriangle(centre, a, b, c, weights);
+		const float distance = abs(HairStrandsBody::Measure(dispatchID, key, move));
+		const float3 face = HairStrandsBody::SafeNormalize(cross(b - a, c - a), float3(0.0, 0.0, 1.0));
+		motion = float4(move, 1.0);
+		surface = float4(distance * CellSize, distance > 1e-3 ? offset / distance : face);
+	}
+	MotionOut[dispatchID] = motion;
+	SheetOut[dispatchID] = surface;
 };

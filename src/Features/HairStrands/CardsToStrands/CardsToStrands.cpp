@@ -416,6 +416,14 @@ namespace CardsToStrands
 		constexpr float kPaintOverlap = 0.45f;   // strands spread this far into the lock beside theirs, so no gap shows between
 		constexpr float kPaintLift = 1.5f;       // a strand further off its card than this is not laid along it
 
+		// Sheets lying flat on the head (HoldFlat).
+		constexpr float kFlatHeight = 1.0f;       // units off the innermost hair there...
+		constexpr float kFlatShare = 0.85f;       // ...at most, over this much of the painted sheet
+		constexpr float kFlatHighest = 4.0f;      // units off the fitted scalp: further out hair hangs, whatever is under it
+		constexpr float kFlatLowest = -0.7f;      // sine of the angle up from the skull's centre, at the jaw: hair below it hangs
+		constexpr uint32_t kFlatAzimuths = 48;    // directions round the head...
+		constexpr uint32_t kFlatElevations = 24;  // ...and up it, the innermost hair is known in
+
 		// Waves and curls painted on the cards (MeasureCurl).
 		constexpr float kCurlStep = 0.1f;              // the painted direction is read this often along a card guide
 		constexpr int kCurlTrend = 30;                 // steps to either side whose mean direction is the lock's own, not its curl
@@ -1054,6 +1062,8 @@ namespace CardsToStrands
 			void HangSolids();
 			/** @brief Gives scraps of loose hair lying in held or woven hair to it, and held hair hanging on a braid to the braid. */
 			void AbsorbPatches();
+			/** @brief Holds the loose sheets lying flat on the head from end to end (Settings::keepFlat). */
+			void HoldFlat(const std::vector<std::vector<uint32_t>>& a_sheets, const Scalp& a_scalp);
 			/** @brief Whether much of a piece hangs, and well below the head: longer than any bun. */
 			bool HangsLow(const std::vector<uint32_t>& a_tris) const;
 			/** @brief Joins the hanging pieces nearest one another until each can have a chain. */
@@ -4486,6 +4496,40 @@ namespace CardsToStrands
 			return hanging >= kLowShare * area && lowest < headCentre.z - kLowBelow && highest - lowest > kLowLength;
 		}
 
+		void Generator::HoldFlat(const std::vector<std::vector<uint32_t>>& a_sheets, const Scalp& a_scalp)
+		{
+			// Off the innermost hair in each direction: the fitted scalp is only a sphere over the forehead,
+			// well inside the head there.
+			const auto binOf = [&](uint32_t a_tri) {
+				const Vec3 d = (triCentre[a_tri] - a_scalp.centre).Normalized();
+				const auto around = static_cast<uint32_t>(std::clamp((std::atan2(d.y, d.x) / (2.0f * kPi) + 0.5f) * kFlatAzimuths, 0.0f, kFlatAzimuths - 1.0f));
+				const auto up = static_cast<uint32_t>(std::clamp((d.z * 0.5f + 0.5f) * kFlatElevations, 0.0f, kFlatElevations - 1.0f));
+				return static_cast<size_t>(up) * kFlatAzimuths + around;
+			};
+			std::vector<float> innermost(static_cast<size_t>(kFlatAzimuths) * kFlatElevations, FLT_MAX);
+			for (const auto& sheet : a_sheets)
+				for (uint32_t t : sheet)
+					if (HasCoverage(t))
+						innermost[binOf(t)] = std::min(innermost[binOf(t)], triHeight[t]);
+			for (const auto& sheet : a_sheets) {
+				// Judged by its painted part; hair as faint as the finest at the hairline by all of it.
+				const bool painted = std::ranges::any_of(sheet, [&](uint32_t t) { return HasCoverage(t); });
+				float area = 0.0f, flat = 0.0f;
+				for (uint32_t t : sheet) {
+					if (painted && !HasCoverage(t))
+						continue;
+					const Vec3 d = triCentre[t] - a_scalp.centre;
+					area += tris[t].area;
+					flat += triHeight[t] < std::min(innermost[binOf(t)] + kFlatHeight, kFlatHighest) && d.z > kFlatLowest * d.Length() ? tris[t].area : 0.0f;
+				}
+				if (area <= 0.0f || flat < kFlatShare * area)
+					continue;
+				for (uint32_t t : sheet)
+					if (worn[t] == Worn::Loose)
+						worn[t] = Worn::Gathered;
+			}
+		}
+
 		void Generator::FindWoven(const Scalp& a_scalp)
 		{
 			const auto triCount = static_cast<uint32_t>(tris.size());
@@ -4831,6 +4875,8 @@ namespace CardsToStrands
 				woven.clear();
 				HangSolids();
 				AbsorbPatches();
+				if (settings.keepFlat)
+					HoldFlat(members, a_scalp);
 				WovenPiece gathered;
 				gathered.gathered = true;
 				std::vector<uint32_t> tight;

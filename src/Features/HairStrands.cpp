@@ -16,6 +16,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FollowerLook,
 	OtherLook,
 	StrandDistance,
+	LockPixels,
 	FlyawayScale,
 	MaxActors,
 	DensityScale,
@@ -38,8 +39,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 namespace
 {
-	constexpr float kMaxLodDistance = 4000.0f;
+	constexpr float kUnitsPerMetre = 70.0f;
+	constexpr float kMaxLodDistance = 150.0f * kUnitsPerMetre;
 	constexpr uint kMaxActorsLimit = 32;
+	constexpr float kMinLockPixels = 0.5f;
+	constexpr float kMaxLockPixels = 6.0f;
 	constexpr uint kMaxSubdivisionsLimit = 8;
 	constexpr uint kMinStrandBudget = 10000;
 	constexpr uint kMaxStrandBudget = 1000000;
@@ -47,7 +51,7 @@ namespace
 	constexpr float kMinPixelWidthLimit = 0.25f;
 	constexpr float kMaxPixelWidthLimit = 4.0f;
 	constexpr float kMaxWidthScaleLimit = 10.0f;
-	constexpr float kMaxPhysicsDistance = 2000.0f;
+	constexpr float kMaxPhysicsDistance = 100.0f * kUnitsPerMetre;
 	constexpr uint kPhysicsOff = 0;
 	constexpr uint kPhysicsSimple = 1;
 	constexpr uint kPhysicsAdvanced = 2;
@@ -73,17 +77,30 @@ namespace
 		uint actors;
 		uint strands;
 		uint subdivisions;
-		float lodEnd;
 		float minFraction;
-		float strandDistance;
+		float hairMetres;
+		float strandMetres;
+		float physicsMetres;
+		float lockPixels;
+		bool simplePhysics;
 	};
 	// Low, Medium, High (the defaults), Ultra.
 	constexpr QualityPreset kQualityPresets[] = {
-		{ 0.35f, 2, 60000, 2, 350.0f, 0.10f, 150.0f },
-		{ 0.6f, 4, 120000, 3, 500.0f, 0.15f, 300.0f },
-		{ 1.0f, 6, 200000, 4, 600.0f, 0.15f, 500.0f },
-		{ 1.0f, 10, 400000, 6, 900.0f, 0.25f, 900.0f },
+		{ 0.35f, 4, 60000, 2, 0.10f, 15.0f, 0.0f, 10.0f, 4.0f, true },
+		{ 0.6f, 8, 120000, 3, 0.15f, 30.0f, 8.0f, 15.0f, 2.0f, false },
+		{ 1.0f, 16, 200000, 4, 0.15f, 40.0f, 15.0f, 25.0f, 1.5f, false },
+		{ 1.0f, 32, 400000, 6, 0.25f, 80.0f, 30.0f, 50.0f, 1.0f, false },
 	};
+
+	/** A distance, set in metres. */
+	bool DistanceSlider(const char* a_label, float& io_units, float a_most)
+	{
+		float metres = io_units / kUnitsPerMetre;
+		if (!ImGui::SliderFloat(a_label, &metres, 0.0f, a_most / kUnitsPerMetre, T(TKEY("metres"), "%.0f m"), ImGuiSliderFlags_AlwaysClamp))
+			return false;
+		io_units = metres * kUnitsPerMetre;
+		return true;
+	}
 
 	template <class E>
 	bool EnumCombo(const char* a_label, E& a_value, std::initializer_list<const char*> a_names)
@@ -175,6 +192,7 @@ Strands::RenderSettings HairStrands::MakeRenderSettings() const
 	result.autoConvert = settings.AutoConvert;
 	result.look = { static_cast<Strands::ActorLook>(settings.PlayerLook), static_cast<Strands::ActorLook>(settings.FollowerLook), static_cast<Strands::ActorLook>(settings.OtherLook) };
 	result.strandDistance = settings.StrandDistance;
+	result.lockPixels = settings.LockPixels;
 	result.useCache = settings.Cache;
 	result.flyawayScale = settings.FlyawayScale;
 	result.maxActors = settings.MaxActors;
@@ -216,11 +234,16 @@ void HairStrands::StartPreparation()
 	logger::info("[HairStrands] Preparing hair in the background: {} files", forms.jobs.size());
 	Strands::Preparation::Settings run;
 	run.read = Strands::ReadGameFile;
-	run.resolve = [this, automatic = settings.AutoConvert](const Strands::HairKey& a_key) -> std::optional<Strands::StrandStyle> {
+	// Hairstyles are drawn as they have it themselves only where a look is left to Auto (StrandRenderer::ResolveStyle).
+	std::optional<Strands::HairLook> look;
+	if (const std::array looks{ settings.PlayerLook, settings.FollowerLook, settings.OtherLook }; std::ranges::find(looks, static_cast<uint>(Strands::ActorLook::Auto)) == looks.end())
+		look = std::ranges::find(looks, static_cast<uint>(Strands::ActorLook::Generated)) == looks.end() ? Strands::HairLook::Strands : Strands::HairLook::Generated;
+	run.resolve = [this, look, automatic = settings.AutoConvert](const Strands::HairKey& a_key) -> std::optional<Strands::StrandStyle> {
 		auto resolved = library.Resolve(a_key, 1.0f);
 		// Hair with an asset file is loaded from it.
 		if (!resolved.style.enabled || !resolved.style.asset.empty() || !(resolved.authored || automatic))
 			return std::nullopt;
+		resolved.style.look = look.value_or(resolved.style.look);
 		return std::move(resolved.style);
 	};
 	run.parts = std::move(forms.parts);
@@ -294,16 +317,19 @@ void HairStrands::DrawSettings()
 	}
 
 	ImGui::SeparatorText(T(TKEY("looks"), "Appearance"));
-	const char* lookNames[] = { T(TKEY("look_game"), "As the game has it"), T(TKEY("look_cards"), "Cards, moving"), T(TKEY("look_strands"), "Strands"), T(TKEY("look_generated"), "Generated strands (experimental)") };
+	using Strands::ActorLook;
+	constexpr ActorLook looks[] = { ActorLook::Auto, ActorLook::Strands, ActorLook::Generated, ActorLook::Cards, ActorLook::Game };
+	const char* lookNames[] = { T(TKEY("look_auto"), "Auto"), T(TKEY("look_strands"), "Strands"), T(TKEY("look_generated"), "Generated strands (experimental)"), T(TKEY("look_cards"), "Cards, moving"), T(TKEY("look_game"), "As the game has it") };
+	static_assert(IM_ARRAYSIZE(looks) == static_cast<size_t>(ActorLook::Count) && IM_ARRAYSIZE(lookNames) == IM_ARRAYSIZE(looks));
 	const auto lookCombo = [&](const char* a_label, uint& io_look) {
-		int look = static_cast<int>(io_look);
+		int look = static_cast<int>(std::ranges::find(looks, static_cast<ActorLook>(io_look)) - std::begin(looks));
 		if (ImGui::Combo(a_label, &look, lookNames, IM_ARRAYSIZE(lookNames))) {
-			io_look = static_cast<uint>(look);
+			io_look = static_cast<uint>(looks[look]);
 			if (renderer)
 				renderer->InvalidateStyles();
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("look_tooltip"), "Strands: the hair is parted into fine locks along the hair painted on it, and single\nhairs are drawn on those. It lies as its artist made it and parts, sways and falls as\nhair does when it moves.\nCards, moving: the same motion, on the hairstyle's own cards. Costs less.\nGenerated strands: ribbons grown along the cards and drawn in place of them. Further\nfrom the artist's look, and dearer.\nAs the game has it: not converted."));
+			ImGui::Text("%s", T(TKEY("look_tooltip"), "Auto: each hairstyle as suits it, generated strands for tight curls and strands for\nthe rest, or as chosen for it in the hairstyle editor below.\nStrands: the hair is parted into fine locks along the hair painted on it, and single\nhairs are drawn on those. It lies as its artist made it and parts, sways and falls as\nhair does when it moves.\nCards, moving: the same motion, on the hairstyle's own cards. Costs less.\nGenerated strands: ribbons grown along the cards and drawn in place of them. Further\nfrom the artist's look, and dearer.\nAs the game has it: not converted."));
 		}
 	};
 	lookCombo(T(TKEY("look_player"), "Player"), settings.PlayerLook);
@@ -344,14 +370,18 @@ void HairStrands::DrawPerformanceSettings()
 			settings.MaxActors = preset.actors;
 			settings.MaxStrandsPerFrame = preset.strands;
 			settings.MaxSubdivisions = preset.subdivisions;
-			settings.LodEnd = preset.lodEnd;
+			settings.LodEnd = preset.hairMetres * kUnitsPerMetre;
 			settings.MinStrandFraction = preset.minFraction;
-			settings.StrandDistance = preset.strandDistance;
+			settings.StrandDistance = preset.strandMetres * kUnitsPerMetre;
+			settings.PhysicsDistance = preset.physicsMetres * kUnitsPerMetre;
+			settings.LockPixels = preset.lockPixels;
+			if (settings.PhysicsMode != kPhysicsOff)
+				settings.PhysicsMode = preset.simplePhysics ? kPhysicsSimple : kPhysicsAdvanced;
 			settings.LodStart = std::min(settings.LodStart, settings.LodEnd);
 		}
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("quality_tooltip"), "Sets the options below to a quality level. High is the default."));
+		ImGui::Text("%s", T(TKEY("quality_tooltip"), "Sets the options below, and how hair is simulated, to a quality level. High is the\ndefault. Low is for weak graphics cards: only the player's hair is drawn as strands."));
 	}
 
 	int maxActors = static_cast<int>(settings.MaxActors);
@@ -360,11 +390,15 @@ void HairStrands::DrawPerformanceSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("max_actors_tooltip"), "Most characters whose hair is converted at once, nearest first (the player always\nfirst). The others' is left to the game."));
 	}
-	ImGui::SliderFloat(T(TKEY("strand_distance"), "Strand Distance"), &settings.StrandDistance, 0.0f, kMaxLodDistance, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	DistanceSlider(T(TKEY("strand_distance"), "Strand Distance"), settings.StrandDistance, kMaxLodDistance);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("strand_distance_tooltip"), "Distance (in units, about 1.4 cm each) up to which hair set to Strands is drawn that\nway. Past it the same hair is drawn as cards, which looks alike from there and costs\nless. The player's hair is not affected."));
+		ImGui::Text("%s", T(TKEY("strand_distance_tooltip"), "Distance up to which hair is drawn as strands. Past it the same hair is drawn as\ncards, which looks alike from there and costs less, and generated strands are down to\ntheir fewest. The player's hair stays strands."));
 	}
-	ImGui::SliderFloat(T(TKEY("hair_distance"), "Hair Distance"), &settings.LodEnd, 0.0f, kMaxLodDistance, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("lock_pixels"), "Finest Strand (Pixels)"), &settings.LockPixels, kMinLockPixels, kMaxLockPixels, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("lock_pixels_tooltip"), "Hair is parted into locks about three times as wide where the finest would be\nnarrower on screen than this. Higher costs less: drawing the finest locks is most of\nwhat hair costs up close."));
+	}
+	DistanceSlider(T(TKEY("hair_distance"), "Hair Distance"), settings.LodEnd, kMaxLodDistance);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("hair_distance_tooltip"), "Distance past which hair is left to the game: its own cards, which do not move by\nthemselves."));
 	}
@@ -391,14 +425,14 @@ void HairStrands::DrawPerformanceSettings()
 	}
 
 	if (ImGui::TreeNode(T(TKEY("lod"), "Level of Detail"))) {
-		ImGui::SliderFloat(T(TKEY("lod_start"), "Full Detail Distance"), &settings.LodStart, 0.0f, kMaxLodDistance, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		DistanceSlider(T(TKEY("lod_start"), "Full Detail Distance"), settings.LodStart, kMaxLodDistance);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("lod_start_tooltip"), "Distance (in units, about 1.4 cm each) up to which hair is drawn with every strand."));
+			ImGui::Text("%s", T(TKEY("lod_start_tooltip"), "Distance up to which hair is drawn with every strand."));
 		}
 		settings.LodStart = std::min(settings.LodStart, settings.LodEnd);
 		ImGui::SliderFloat(T(TKEY("min_fraction"), "Far Strand Fraction"), &settings.MinStrandFraction, 0.01f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("min_fraction_tooltip"), "Fraction of the strands still drawn at the hair distance."));
+			ImGui::Text("%s", T(TKEY("min_fraction_tooltip"), "Fraction of the strands still drawn at the strand distance and past it."));
 		}
 		ImGui::SliderFloat(T(TKEY("min_pixel_width"), "Minimum Width (Pixels)"), &settings.MinPixelWidth, kMinPixelWidthLimit, kMaxPixelWidthLimit, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -423,9 +457,9 @@ void HairStrands::DrawPhysicsSettings()
 		ImGui::Text("%s", T(TKEY("physics_enable_tooltip"), "Simulates the strands: they swing, stream and settle with gravity, inertia, wind and\ncollision with the head and body, and come back to the hairstyle's shape. Each\nhairstyle's motion is tuned in the hairstyle editor below.\nDisabled: the strands follow the hair's bones (and SMP physics) only.\nSimple: the body is capsules on the neck, spine, shoulders and upper arms. Cheaper,\nbut hair rests on a rough body shape and passes through armour, shields and weapons.\nAdvanced: the body is what the character wears, rebuilt every frame."));
 	}
 	auto _ = Util::DisableGuard(settings.PhysicsMode == kPhysicsOff);
-	ImGui::SliderFloat(T(TKEY("physics_distance"), "Physics Distance"), &settings.PhysicsDistance, 0.0f, kMaxPhysicsDistance, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	DistanceSlider(T(TKEY("physics_distance"), "Physics Distance"), settings.PhysicsDistance, kMaxPhysicsDistance);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("physics_distance_tooltip"), "Distance (in units, about 1.4 cm each) past which strands are no longer simulated.\nThe motion fades out over the last quarter."));
+		ImGui::Text("%s", T(TKEY("physics_distance_tooltip"), "Distance past which strands are no longer simulated.\nThe motion fades out over the last quarter."));
 	}
 	ImGui::SliderFloat(T(TKEY("physics_bones"), "Physics Bones"), &settings.PhysicsBones, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -548,9 +582,9 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 	changed |= ImGui::Checkbox(T(TKEY("style_enabled"), "Convert This Hair"), &a_style.enabled);
 	tooltip(T(TKEY("style_enabled_tooltip"), "Off keeps this hairstyle's cards even when automatic conversion is on."));
 
-	if (EnumCombo(T(TKEY("style_look"), "Appearance##style"), a_style.look, { T(TKEY("style_look_cards"), "Always its cards"), T(TKEY("style_look_strands"), "As chosen for the character"), T(TKEY("style_look_generated"), "Always generated strands") }))
+	if (EnumCombo(T(TKEY("style_look"), "Appearance##style"), a_style.look, { T(TKEY("style_look_auto"), "Auto (as suits the hair)"), T(TKEY("style_look_cards"), "Cards, moving"), T(TKEY("style_look_strands"), "Strands"), T(TKEY("style_look_generated"), "Generated strands") }))
 		changed = o_regenerate = true;
-	tooltip(T(TKEY("style_look_tooltip"), "Always its cards: never drawn as strands, for a hairstyle that suits it less.\nAlways generated strands: ribbons grown along the cards, unless the character is set\nto cards."));
+	tooltip(T(TKEY("style_look_tooltip"), "How this hairstyle is drawn on characters set to Auto under Appearance; Save keeps the\nchoice. Auto: generated strands for tight curls (as painted on the cards, or with the\nhair type Curly or Coily), strands for the rest."));
 
 	EnumCombo(T(TKEY("style_preset"), "Hair Type"), a_style.preset,
 		{ T(TKEY("preset_auto"), "Auto (from the hair's name)"), T(TKEY("preset_straight"), "Straight"), T(TKEY("preset_wavy"), "Wavy"), T(TKEY("preset_curly"), "Curly"),
@@ -565,6 +599,7 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 		preset.coverageThreshold = a_style.coverageThreshold;
 		preset.excludeUV = a_style.excludeUV;
 		preset.keepWoven = a_style.keepWoven;
+		preset.keepFlat = a_style.keepFlat;
 		preset.chainUV = a_style.chainUV;
 		preset.simulate = a_style.simulate;
 		a_style = preset;
@@ -706,6 +741,12 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 		if (ImGui::Checkbox(T(TKEY("style_keep_woven"), "Keep Braids and Ties as Cards"), &a_style.keepWoven))
 			changed = o_regenerate = true;
 		tooltip(T(TKEY("style_keep_woven_tooltip"), "Finds the parts that are not loose hair and keeps their cards: braids and twists, a\nponytail's tie and the hair pulled tight into it, buns. Braids hanging free swing on\nchains of their own; hair below a tie or a braid's end grows strands from there.\nOff, everything becomes strands."));
+		{
+			auto _ = Util::DisableGuard(!a_style.keepWoven || a_style.look != HairLook::Generated);
+			if (ImGui::Checkbox(T(TKEY("style_keep_flat"), "Keep Flat Hair as Cards"), &a_style.keepFlat))
+				changed = o_regenerate = true;
+			tooltip(T(TKEY("style_keep_flat_tooltip"), "With generated strands, also keeps the cards of hair lying flat on the head: cornrows,\nslicked back hair, the short hair along the forehead. Only what hangs loose becomes\nstrands. Auto always does this."));
+		}
 
 		// UV rectangle lists: triangles kept as cards, and triangles kept as cards on a chain.
 		const auto rectangles = [&](const char* a_id, const char* a_label, const char* a_tooltip, std::vector<UVRect>& io_rects) {
@@ -818,8 +859,9 @@ void HairStrands::DrawEditor()
 				ImGui::TextUnformatted(T(TKEY("status_generating"), "Generating"));
 				break;
 			case Status::Ready:
-				ImGui::TextUnformatted(view.drawn && view.carried ? T(TKEY("status_carried"), "Moving cards") : view.drawn ? T(TKEY("status_drawn"), "Strands") :
-																															 T(TKEY("status_ready"), "Ready (not drawn)"));
+				ImGui::TextUnformatted(!view.drawn ? T(TKEY("status_ready"), "Ready (not drawn)") : !view.carried ? T(TKEY("status_generated"), "Generated strands") :
+																								view.locks        ? T(TKEY("status_drawn"), "Strands") :
+																													T(TKEY("status_carried"), "Moving cards"));
 				break;
 			case Status::Failed:
 				ImGui::TextUnformatted(T(TKEY("status_failed"), "Failed"));
@@ -893,6 +935,7 @@ void HairStrands::LoadSettings(json& o_json)
 	for (uint* look : { &settings.PlayerLook, &settings.FollowerLook, &settings.OtherLook })
 		*look = std::min(*look, static_cast<uint>(Strands::ActorLook::Count) - 1);
 	settings.StrandDistance = std::clamp(settings.StrandDistance, 0.0f, kMaxLodDistance);
+	settings.LockPixels = std::clamp(settings.LockPixels, kMinLockPixels, kMaxLockPixels);
 	settings.MaxActors = std::clamp(settings.MaxActors, 1u, kMaxActorsLimit);
 	settings.DensityScale = std::clamp(settings.DensityScale, kMinDensityScale, 1.0f);
 	settings.LodEnd = std::clamp(settings.LodEnd, 0.0f, kMaxLodDistance);

@@ -30,16 +30,13 @@ namespace Strands
 	};
 	static_assert(sizeof(SkinnedPoint) == 48);
 
-	/** @brief Mirrors SkinnedCard in HairStrands/Common.hlsli. */
-	struct SkinnedCard
+	/** @brief Mirrors MovedCard in HairStrands/Common.hlsli. */
+	struct MovedCard
 	{
-		float3 position;
-		float3 previousPosition;
-		uint32_t normal;
-		uint32_t tangent;
-		uint32_t bitangent;
+		float4 rows[3];
+		float4 previousRows[3];
 	};
-	static_assert(sizeof(SkinnedCard) == 36);
+	static_assert(sizeof(MovedCard) == 96);
 
 	/** @brief Mirrors cbuffer StrandDraw (b7) in HairStrands/StrandLighting.hlsl. */
 	struct alignas(16) StrandDrawCB
@@ -104,6 +101,13 @@ namespace Strands
 	};
 	static_assert(sizeof(GuidePoint) == 112);
 
+	/** @brief Mirrors GuideJoint in HairStrands/Common.hlsli: what a simulated guide point does to the cards (GPU only). */
+	struct GuideJoint
+	{
+		float4 rows[3];
+	};
+	static_assert(sizeof(GuideJoint) == 48);
+
 	inline constexpr uint32_t kMaxColliders = 8;
 
 	/** @brief Mirrors cbuffer SkinCB (b0) in HairStrands/Skinning.hlsli, shared by both strand compute shaders. */
@@ -118,6 +122,7 @@ namespace Strands
 			kBodyField = 16,  // every strand keeps off the body's distance field (t5, t6)
 			kCardField = 32,  // every strand keeps off the kept cards' field (b1, t7, t8)
 			kGrid = 64,       // guide interaction grid (t9)
+			kBodyMoves = 128  // t5 holds the body's own moves over this frame
 		};
 
 		uint32_t pointCount;
@@ -156,9 +161,9 @@ namespace Strands
 		float4 carriedTurn;
 		float4 excessTurn;
 		float3 excessFrom;
-		uint32_t firstPoint;  // of the card vertices skinned
+		uint32_t firstPoint;  // of the card movers moved
 		float3 excessTo;
-		float excessPad1;
+		uint32_t stepIndex;  // of the frame's first step (CardsToStrands::SimFrame::index)
 
 		float3 wind;  // units/s
 		float windTime;
@@ -173,16 +178,19 @@ namespace Strands
 
 		float4 colliders[kMaxColliders * 2];
 		float4 previousColliders[kMaxColliders * 2];  // last frame's, taken along by the turn's excess
-		// The body's distance field (BodySdf.h), this frame's.
+		// The body's distance field (BodySdf.h), where the actor is this frame.
 		float4 bodyToGrid[3];  // camera-relative position to grid cells
 		float3 bodyGridSize;
 		float bodyMaxClearance;  // units
 		float3 bodyTexel;
 		float bodyTrust;         // units
 		float4 bodyRootMove[3];  // a camera-relative point's move with the actor's root over the frame
+
+		uint32_t guidePoints;  // points a guide is simulated with
+		float3 bodyMotionTexel;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SkinCB);
-	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 128);
+	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 144);
 
 	/** @brief Whose hair it is: each has a look of its own. */
 	enum class ActorGroup : uint32_t
@@ -200,6 +208,7 @@ namespace Strands
 		Cards,      // its cards, moved by simulated strands
 		Strands,    // the same cut into locks and drawn as single hairs
 		Generated,  // ribbons generated along the cards, in place of them (HairLook::Generated)
+		Auto,       // each hair as its style has it, else as suits it (HairLook)
 		Count
 	};
 
@@ -207,14 +216,15 @@ namespace Strands
 	struct RenderSettings
 	{
 		bool autoConvert = true;
-		std::array<ActorLook, static_cast<size_t>(ActorGroup::Count)> look{ ActorLook::Strands, ActorLook::Strands, ActorLook::Strands };
-		float strandDistance = 500.0f;  // past this others' hair is drawn as cards
-		bool useCache = true;           // look conversions up in the asset cache, and add new ones
-		float flyawayScale = 1.0f;      // scales the frizz and flyaways of hair without a style of its own
-		uint32_t maxActors = 6;
+		std::array<ActorLook, static_cast<size_t>(ActorGroup::Count)> look{ ActorLook::Auto, ActorLook::Auto, ActorLook::Auto };
+		float strandDistance = 1050.0f;  // past this others' hair is drawn as cards, and generated strands are thinned out
+		float lockPixels = 1.5f;         // fine locks narrower than this on screen give way to wide ones
+		bool useCache = true;            // look conversions up in the asset cache, and add new ones
+		float flyawayScale = 1.0f;       // scales the frizz and flyaways of hair without a style of its own
+		uint32_t maxActors = 16;
 		float densityScale = 1.0f;
-		float lodStart = 150.0f;
-		float lodEnd = 600.0f;
+		float lodStart = 140.0f;
+		float lodEnd = 2800.0f;
 		float minStrandFraction = 0.15f;
 		float minPixelWidth = 0.8f;
 		float maxWidthScale = 4.0f;
@@ -222,8 +232,8 @@ namespace Strands
 		uint32_t maxStrandsPerFrame = 200000;
 
 		bool physics = true;
-		float physicsDistance = 400.0f;  // simulation fades out over the last quarter of this
-		float physicsBones = 0.0f;       // how much the bones a physics mod gives hair move it: else they go with the head
+		float physicsDistance = 1750.0f;  // simulation fades out over the last quarter of this
+		float physicsBones = 0.0f;        // how much the bones a physics mod gives hair move it: else they go with the head
 		float windStrength = 1.0f;
 		bool collision = true;
 		bool simpleCollision = false;  // simple physics: the body is bone capsules, no collision mesh is built
@@ -255,7 +265,8 @@ namespace Strands
 		uint32_t activeStrands = 0;
 		uint32_t subdivisions = 0;
 		bool drawn = false;    // converted hair is drawn in place of the game's
-		bool carried = false;  // its cards, carried by the strands
+		bool carried = false;  // its cards, carried by the strands...
+		bool locks = false;    // ...and cut into locks
 		float distance = 0.0f;
 	};
 
@@ -406,9 +417,10 @@ namespace Strands
 		uint32_t SimulateChains(Instance& a_instance, std::vector<float4>& io_palette, uint32_t a_bones, const float3& a_eye);
 		/**
 		 * @brief Draws a hair's cards (Asset::cardVertices) with the pass's state; a_depthOnly: their alpha-tested depth only.
-		 * With a_shape and a_ornament, that shape worn on the hair, in place of the hair's own cards.
+		 * With a_shape and a_ornament, that shape worn on the hair, in place of the hair's own cards. a_descriptor: the lighting
+		 * permutation of a pass other than the one the hair's strands are drawn in.
 		 */
-		void DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly, Instance* a_shape = nullptr, const HairOrnament* a_ornament = nullptr);
+		void DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly, Instance* a_shape = nullptr, const HairOrnament* a_ornament = nullptr, std::optional<uint32_t> a_descriptor = {});
 		/** @brief The shader once compiled (null until then); requests the compile on first call. a_failure is logged if it fails. */
 		winrt::com_ptr<ID3D11ComputeShader> EnsureComputeShader(ComputeShader& a_slot, const wchar_t* a_path, const char* a_entry, const char* a_failure);
 		bool EnsureSkinShader();
@@ -417,21 +429,22 @@ namespace Strands
 		bool UpdateLod(Instance& a_instance, RE::BSGeometry* a_geometry);
 		bool Skin(Instance& a_instance, RE::NiSkinInstance* a_skin);
 
-		/** @brief What a simulated hair asks of its actor's body field this frame. */
-		struct BodyRequest
-		{
-			bool wanted = false;  // the actor has a collision mesh (no bone capsules were gathered)
-			float3 centre;        // camera-relative: the hair's skull centre (with a head bone)
-			float reach = 0.0f;   // units from it the hair can reach; 0 without a head bone
-		};
-
 		/**
-		 * @brief Fills the simulation part of a_cb for this frame.
+		 * @brief Queues this frame's simulation (Instance::queued) and fills its part of o_cb, as this frame's
+		 * draw has it: following the simulation of the frame before, if there was one.
 		 * @param a_palette This frame's skin-to-world rows, absolute translations.
-		 * @param o_body    Whether (and how far round the head) to build the body field.
 		 * @return false if the hair is not simulated this frame (plain skinning).
 		 */
-		bool PrepareSimulation(Instance& a_instance, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb, BodyRequest& o_body);
+		bool QueueSimulation(Instance& a_instance, const std::vector<float4>& a_palette, const float3& a_eye, const float3& a_previousEye, SkinCB& o_cb);
+		/**
+		 * @brief Simulates the hair drawn last frame, all of it together: first the distance fields it
+		 * collides with, then a step of every hair at a time. A hair's draw hooks alone can tell what it
+		 * needs, and come one after the other between the game's draws; simulated there, each would wait
+		 * for the last.
+		 */
+		void RunSimulations();
+		bool EnsureGuideGrid(Instance& a_instance);
+		static void SetBody(SkinCB& o_cb, const BodyFieldView& a_body);
 		/**
 		 * @brief Builds a_instance's head field from its actor's head mesh (the Face head part),
 		 * once per asset. Leaves it empty, and the head sphere in use, if the actor has no
@@ -494,14 +507,15 @@ namespace Strands
 		ComputeShader cardSkinShader;
 		ComputeShader simShader;
 		ComputeShader gridShader;
-		std::unique_ptr<Buffer> guideGrid;
 		bool gridAllocationFailed = false;
 		ComputeShader bodySkinShader;  // BodySdf.cs.hlsl's kernels
 		ComputeShader bodySplatShader;
 		ComputeShader bodyFinalizeShader;
+		ComputeShader sheetFinalizeShader;
 
 		std::unique_ptr<BodyCollision> bodyCollision;
-		std::unique_ptr<CardField> cardField;
+		FieldBuilder fieldBuilder;
+		uint32_t cardFieldsBuilt = 0;
 
 		// Simulation clock, advanced once per frame: fixed steps shared by all hair, none while paused.
 		CardsToStrands::SimClock simClock;
@@ -511,6 +525,7 @@ namespace Strands
 
 		std::unique_ptr<ConstantBuffer> drawCB;
 		std::unique_ptr<ConstantBuffer> skinCB;
+		std::unique_ptr<ConstantBuffer> cardFieldCB;
 		std::unique_ptr<ConstantBuffer> cardCB;
 		std::unordered_map<ID3D11RasterizerState*, winrt::com_ptr<ID3D11RasterizerState>> noCullStates;
 		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> strandDepthStates;
@@ -520,6 +535,7 @@ namespace Strands
 		RE::BSRenderPass* currentPass = nullptr;
 		Instance* currentInstance = nullptr;
 		const HairOrnament* currentOrnament = nullptr;  // the part of currentInstance's asset worn as currentShape, if that is drawn
+		std::optional<uint32_t> currentCardsOnly;       // only the cards currentInstance keeps beside its strands, in this lighting permutation
 		Instance* currentShape = nullptr;
 		ShaderVariant* currentVariant = nullptr;
 		bool currentDepthOnly = false;  // a Utility pass: the strands' depth, if it writes depth

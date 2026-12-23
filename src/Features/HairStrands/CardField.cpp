@@ -2,13 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <limits>
-#include <utility>
-
-#include "Globals.h"
-#include "State.h"
-#include "Utils/D3D.h"
 
 namespace Strands
 {
@@ -24,42 +18,11 @@ namespace Strands
 		constexpr uint32_t kMaxGridAxis = 128;
 		constexpr uint32_t kMaxGridCells = 512 * 1024;  // 10 MB of textures
 		constexpr uint32_t kMaxCoarsening = 8;          // the cells grow (x1.25) at most this often to fit
+		constexpr uint32_t kRefresh = 30;               // frames a field on no chain serves: what little its cards move on the head by
 		// BodySdf.cs.hlsl's sign tests: unused, as no card has an inside band.
 		constexpr float kInsideCos = -0.25f;
 		constexpr float kInsideBandCos = -0.7f;
 		constexpr float kInsideScale = 1.0f / 32.0f;
-
-		D3D11_BUFFER_DESC StructuredDesc(uint32_t a_stride, uint32_t a_count, D3D11_USAGE a_usage, UINT a_bind, UINT a_cpu)
-		{
-			D3D11_BUFFER_DESC desc{};
-			desc.ByteWidth = a_stride * a_count;
-			desc.Usage = a_usage;
-			desc.BindFlags = a_bind;
-			desc.CPUAccessFlags = a_cpu;
-			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-			desc.StructureByteStride = a_stride;
-			return desc;
-		}
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC BufferSRVDesc(uint32_t a_count)
-		{
-			D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			desc.Buffer.FirstElement = 0;
-			desc.Buffer.NumElements = a_count;
-			return desc;
-		}
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC BufferUAVDesc(uint32_t a_count)
-		{
-			D3D11_UNORDERED_ACCESS_VIEW_DESC desc{};
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			desc.Buffer.FirstElement = 0;
-			desc.Buffer.NumElements = a_count;
-			return desc;
-		}
 
 		float SegmentDistance(const CardsToStrands::Vec3& a_p, const CardsToStrands::Vec3& a_a, const CardsToStrands::Vec3& a_b)
 		{
@@ -130,98 +93,76 @@ namespace Strands
 		return mesh;
 	}
 
-	bool CardField::EnsureShared(uint32_t a_vertices, uint32_t a_entries, const std::array<uint32_t, 3>& a_cells)
+	namespace
 	{
-		try {
-			if (!buildConstants)
-				buildConstants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BodySdfCB>(), "HairStrands::CardFieldBuildCB");
-			if (!viewConstants)
-				viewConstants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CardFieldCB>(), "HairStrands::CardFieldCB");
-			if (!palette || paletteCapacity < a_entries) {
-				palette.reset();
-				paletteCapacity = 0;
-				const uint32_t capacity = (a_entries + 63) / 64 * 64;
-				palette = std::make_unique<Buffer>(StructuredDesc(sizeof(float4), capacity * 6, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE), nullptr, "HairStrands::CardFieldPalette");
-				palette->CreateSRV(BufferSRVDesc(capacity * 6));
-				paletteCapacity = capacity;
-			}
-			if (!skinned || skinnedCapacity < a_vertices) {
-				skinned.reset();
-				skinnedCapacity = 0;
-				const uint32_t capacity = (a_vertices + 4095) / 4096 * 4096;
-				skinned = std::make_unique<Buffer>(StructuredDesc(sizeof(SkinnedCollisionVertex), capacity, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::CardFieldSkinned");
-				skinned->CreateSRV(BufferSRVDesc(capacity));
-				skinned->CreateUAV(BufferUAVDesc(capacity));
-				skinnedCapacity = capacity;
-			}
-			if (!cells || a_cells[0] > fieldCapacity[0] || a_cells[1] > fieldCapacity[1] || a_cells[2] > fieldCapacity[2]) {
-				// Grown on every axis it must, kept on the others: hairs take turns with it.
-				std::array<uint32_t, 3> size;
-				for (int a = 0; a < 3; ++a)
-					size[a] = std::max(fieldCapacity[a], (a_cells[a] + 7) / 8 * 8);
-				cells.reset();
-				motion.reset();
-				surface.reset();
-				fieldCapacity = {};
-				cells = MakeVolume(size, DXGI_FORMAT_R32_UINT, false, "HairStrands::CardFieldCells");
-				motion = MakeVolume(size, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "HairStrands::CardFieldMotion");
-				surface = MakeVolume(size, DXGI_FORMAT_R16G16B16A16_FLOAT, true, "HairStrands::CardFieldSurface");
-				fieldCapacity = size;
-			}
-		} catch (const std::exception& e) {
-			logger::error("[HairStrands] Could not create the card field: {}", e.what());
-			Reset();
-			return false;
+		/** The head bone's pose in one frame's palette rows. */
+		struct Head
+		{
+			std::array<float3, 3> axes;  // columns
+			float3 origin;
+			float scale = 0.0f;
+		};
+
+		Head HeadPose(const float4* a_rows)
+		{
+			Head head;
+			head.scale = float3(a_rows[0].x, a_rows[1].x, a_rows[2].x).Length();
+			const float inverse = 1.0f / std::max(head.scale, 1e-6f);
+			head.axes = { float3(a_rows[0].x, a_rows[1].x, a_rows[2].x) * inverse, float3(a_rows[0].y, a_rows[1].y, a_rows[2].y) * inverse, float3(a_rows[0].z, a_rows[1].z, a_rows[2].z) * inverse };
+			head.origin = float3(a_rows[0].w, a_rows[1].w, a_rows[2].w);
+			return head;
 		}
-		return true;
+
+		bool Valid(const CardFieldRequest& a_request)
+		{
+			return a_request.mesh && a_request.palette && a_request.bones > 0 && a_request.headBone < a_request.bones && a_request.palette->size() >= static_cast<size_t>(a_request.bones) * 6 &&
+			       HeadPose(&(*a_request.palette)[static_cast<size_t>(a_request.headBone) * 3]).scale > 1e-4f;
+		}
 	}
 
-	bool CardField::Prepare(const CardFieldRequest& a_request, const BodySdfPrograms& a_programs, CardFieldView& o_view)
+	bool CardField::Build(const CardFieldRequest& a_request, FieldBuilder& a_builder)
 	{
-		const CardCollisionMesh* mesh = a_request.mesh;
-		if (!mesh || !a_programs.Ready() || !a_request.palette || a_request.bones == 0 || a_request.headBone >= a_request.bones ||
-			a_request.palette->size() < static_cast<size_t>(a_request.bones) * 6)
+		if (!Valid(a_request)) {
+			field.built = false;
 			return false;
+		}
+		if (field.built && of == a_request.mesh && a_request.chainJoints.empty() && ++age < kRefresh)
+			return false;
+		of = a_request.mesh;
+		age = 0;
+		field.built = false;
+		const CardCollisionMesh& mesh = *a_request.mesh;
 		const auto& rows = *a_request.palette;
 
 		// The head's axes and scale: the grid is fixed on the head, so the field holds still on it.
-		const float4* head = &rows[static_cast<size_t>(a_request.headBone) * 3];
-		const float scale = float3(head[0].x, head[1].x, head[2].x).Length();
-		if (!(scale > 1e-4f))
-			return false;
-		float axes[3][3];  // the head's rotation: column c is its axis c
-		for (int r = 0; r < 3; ++r) {
-			axes[r][0] = head[r].x / scale;
-			axes[r][1] = head[r].y / scale;
-			axes[r][2] = head[r].z / scale;
-		}
-		const float3 origin(head[0].w, head[1].w, head[2].w);  // camera-relative
+		const float4* headRows = &rows[static_cast<size_t>(a_request.headBone) * 3];
+		const Head head = HeadPose(headRows);
+		const float scale = head.scale;
 		const auto toLocal = [&](const float3& a_p) {
-			const float3 d = a_p - origin;
-			return float3(axes[0][0] * d.x + axes[1][0] * d.y + axes[2][0] * d.z, axes[0][1] * d.x + axes[1][1] * d.y + axes[2][1] * d.z,
-				axes[0][2] * d.x + axes[1][2] * d.y + axes[2][2] * d.z);
+			const float3 d = a_p - head.origin;
+			return float3(head.axes[0].Dot(d), head.axes[1].Dot(d), head.axes[2].Dot(d));
 		};
 		const auto skinToWorld = [&](const float3& a_p) {
 			const float4 p(a_p.x, a_p.y, a_p.z, 1.0f);
-			return float3(head[0].Dot(p), head[1].Dot(p), head[2].Dot(p));
+			return float3(headRows[0].Dot(p), headRows[1].Dot(p), headRows[2].Dot(p));
 		};
 
 		// Where the cards are: the head's round their skin-space box, each chain's round its joints.
 		float3 low(std::numeric_limits<float>::max());
 		float3 high(-std::numeric_limits<float>::max());
-		if (mesh->staticLow.x <= mesh->staticHigh.x) {
+		if (mesh.staticLow.x <= mesh.staticHigh.x) {
 			for (int corner = 0; corner < 8; ++corner) {
-				const float3 p((corner & 1) ? mesh->staticHigh.x : mesh->staticLow.x, (corner & 2) ? mesh->staticHigh.y : mesh->staticLow.y,
-					(corner & 4) ? mesh->staticHigh.z : mesh->staticLow.z);
+				const float3 p((corner & 1) ? mesh.staticHigh.x : mesh.staticLow.x, (corner & 2) ? mesh.staticHigh.y : mesh.staticLow.y,
+					(corner & 4) ? mesh.staticHigh.z : mesh.staticLow.z);
 				const float3 local = toLocal(skinToWorld(p));
 				low = float3::Min(low, local - float3(kStaticMargin * scale));
 				high = float3::Max(high, local + float3(kStaticMargin * scale));
 			}
 		}
-		for (size_t c = 0; c < a_request.chainJoints.size() && c < mesh->chainReach.size(); ++c) {
+		for (size_t c = 0; c < a_request.chainJoints.size() && c < mesh.chainReach.size(); ++c) {
 			if (!a_request.chainJoints[c])
 				continue;
-			const float margin = (mesh->chainReach[c] + kChainMargin) * scale;
+			const float margin = (mesh.chainReach[c] + kChainMargin) * scale;
 			for (const auto& joint : *a_request.chainJoints[c]) {
 				const float3 local = toLocal(float3(joint.x, joint.y, joint.z));
 				low = float3::Min(low, local - float3(margin));
@@ -251,21 +192,25 @@ namespace Strands
 				return false;
 			cellSize *= 1.25f;
 		}
-		if (!EnsureShared(mesh->vertexCount, a_request.bones, size))
-			return false;
+		field.start = start;
+		field.size = size;
+		field.cellSize = cellSize;
+		field.scale = scale;
 
-		// Camera-relative to grid cells: axes^T (p - origin) / cell - start.
-		BodySdfCB cb{};
-		const float3 originLocal = toLocal(float3());
-		for (int a = 0; a < 3; ++a) {
-			const float startAxis = a == 0 ? start.x : (a == 1 ? start.y : start.z);
-			const float originAxis = a == 0 ? originLocal.x : (a == 1 ? originLocal.y : originLocal.z);
-			cb.worldToGrid[a] = { axes[0][a] / cellSize, axes[1][a] / cellSize, axes[2][a] / cellSize, originAxis / cellSize - startAxis };
-			cb.gridToWorld[a] = { axes[a][0] * cellSize, axes[a][1] * cellSize, axes[a][2] * cellSize, 0.0f };
+		FieldBuild build;
+		build.vertices = mesh.vertices->srv.get();
+		build.triangles = mesh.triangles->srv.get();
+		build.sheet = true;
+		build.field = &field;
+		auto& cb = build.constants;
+		std::ranges::copy(field.ToGrid(head.axes, head.origin, scale), cb.worldToGrid);
+		for (int a = 0; a < 3; ++a)
 			cb.gridSize[a] = size[a];
-		}
-		cb.vertexCount = mesh->vertexCount;
-		cb.triangleCount = mesh->triangleCount;
+		cb.gridToWorld[0] = { head.axes[0].x * cellSize, head.axes[1].x * cellSize, head.axes[2].x * cellSize, 0.0f };
+		cb.gridToWorld[1] = { head.axes[0].y * cellSize, head.axes[1].y * cellSize, head.axes[2].y * cellSize, 0.0f };
+		cb.gridToWorld[2] = { head.axes[0].z * cellSize, head.axes[1].z * cellSize, head.axes[2].z * cellSize, 0.0f };
+		cb.vertexCount = mesh.vertexCount;
+		cb.triangleCount = mesh.triangleCount;
 		cb.entryCount = a_request.bones;
 		cb.outsideBand = kOutsideBand;
 		cb.insideScale = kInsideScale;
@@ -275,93 +220,47 @@ namespace Strands
 		// Cards are long and the cells small: a card may span the whole grid.
 		cb.maxExtent = static_cast<float>(std::max({ size[0], size[1], size[2] })) + 2.0f * kOutsideBand;
 		cb.insideBandCos = kInsideBandCos;
-		buildConstants->Update(cb);
 
 		// The palette: this frame's rows, then last frame's, both relative to this frame's camera.
-		auto* context = globals::d3d::context;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (FAILED(context->Map(palette->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-			return false;
-		auto* out = static_cast<float4*>(mapped.pData);
 		const size_t rowCount = static_cast<size_t>(a_request.bones) * 3;
 		const float shift[3] = { a_request.previousToCurrent.x, a_request.previousToCurrent.y, a_request.previousToCurrent.z };
-		std::memcpy(out, rows.data(), rowCount * sizeof(float4));
-		for (size_t i = 0; i < rowCount; ++i) {
-			out[rowCount + i] = rows[rowCount + i];
-			out[rowCount + i].w += shift[i % 3];
-		}
-		context->Unmap(palette->resource.get(), 0);
-
-		globals::profiler->BeginPass("HairStrands::CardField");
-		ID3D11Buffer* cbBuffer = buildConstants->CB();
-		context->CSSetConstantBuffers(0, 1, &cbBuffer);
-		ID3D11ShaderResourceView* srvs[4] = { mesh->vertices->srv.get(), palette->srv.get(), mesh->triangles->srv.get(), nullptr };
-		context->CSSetShaderResources(0, 4, srvs);
-		ID3D11UnorderedAccessView* uavs[4] = { skinned->uav.get(), nullptr, nullptr, nullptr };
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		context->CSSetShader(a_programs.skin.get(), nullptr, 0);
-		context->Dispatch((mesh->vertexCount + 63) / 64, 1, 1);
-
-		// The skinned vertices move from the UAV slot to t3.
-		uavs[0] = nullptr;
-		uavs[1] = cells->uav.get();
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		srvs[3] = skinned->srv.get();
-		context->CSSetShaderResources(0, 4, srvs);
-		const UINT empty[4] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
-		context->ClearUnorderedAccessViewUint(cells->uav.get(), empty);
-		context->CSSetShader(a_programs.splat.get(), nullptr, 0);
-		context->Dispatch((mesh->triangleCount + 63) / 64, 1, 1);
-
-		uavs[2] = motion->uav.get();
-		uavs[3] = surface->uav.get();
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		context->CSSetShader(a_programs.finalize.get(), nullptr, 0);
-		context->Dispatch((size[0] + 3) / 4, (size[1] + 3) / 4, (size[2] + 3) / 4);
-
-		ID3D11UnorderedAccessView* noUAVs[4]{};
-		context->CSSetUnorderedAccessViews(0, 4, noUAVs, nullptr);
-		ID3D11ShaderResourceView* noSRVs[4]{};
-		context->CSSetShaderResources(0, 4, noSRVs);
-		globals::profiler->EndPass();
-
-		CardFieldCB view{};
-		for (int a = 0; a < 3; ++a)
-			view.toGrid[a] = cb.worldToGrid[a];
-		view.gridSize = float3(static_cast<float>(size[0]), static_cast<float>(size[1]), static_cast<float>(size[2]));
-		view.minClearance = kMinClearance * scale;
-		view.maxClearance = kMaxClearance * scale;
-		view.trust = kOutsideBand * cellSize;
-		view.cellSize = cellSize;
-		viewConstants->Update(view);
-
-		o_view.constants = viewConstants->CB();
-		o_view.motion = motion->srv.get();
-		o_view.surface = surface->srv.get();
-		++fieldsBuilt;
+		build.palette.assign(rows.begin(), rows.begin() + rowCount * 2);
+		for (size_t i = 0; i < rowCount; ++i)
+			build.palette[rowCount + i].w += shift[i % 3];
+		a_builder.Add(std::move(build));
 		return true;
 	}
 
-	void CardField::Reset()
+	bool CardField::View(const CardFieldRequest& a_request, CardFieldView& o_view) const
 	{
-		palette.reset();
-		paletteCapacity = 0;
-		skinned.reset();
-		skinnedCapacity = 0;
-		cells.reset();
-		motion.reset();
-		surface.reset();
-		fieldCapacity = {};
-	}
+		if (!field.built || !Valid(a_request) || of != a_request.mesh)
+			return false;
+		const auto& rows = *a_request.palette;
+		const Head head = HeadPose(&rows[static_cast<size_t>(a_request.headBone) * 3]);
+		Head before = HeadPose(&rows[static_cast<size_t>(a_request.bones + a_request.headBone) * 3]);
+		before.origin += a_request.previousToCurrent;
 
-	uint32_t CardField::TakeFieldCount()
-	{
-		return std::exchange(fieldsBuilt, 0u);
-	}
-
-	uint64_t CardField::GpuBytes() const
-	{
-		const uint64_t cellCount = static_cast<uint64_t>(fieldCapacity[0]) * fieldCapacity[1] * fieldCapacity[2];
-		return cellCount * (4 + 8 + 8) + static_cast<uint64_t>(skinnedCapacity) * sizeof(SkinnedCollisionVertex) + static_cast<uint64_t>(paletteCapacity) * 6 * sizeof(float4);
+		auto& view = o_view.constants;
+		std::ranges::copy(field.ToGrid(head.axes, head.origin, head.scale), view.toGrid);
+		view.gridSize = float3(static_cast<float>(field.size[0]), static_cast<float>(field.size[1]), static_cast<float>(field.size[2]));
+		view.minClearance = kMinClearance * head.scale;
+		view.maxClearance = kMaxClearance * head.scale;
+		view.trust = kOutsideBand * field.cellSize;
+		view.cellSize = field.cellSize;
+		view.moves = field.motion ? 1u : 0u;
+		// The head's move over the frame, as a camera-relative point's: R (p - o0) + o1 - p, R = A1 A0^T.
+		const float3 jump = head.origin - before.origin;
+		if (jump.Length() <= kMaxMotion * head.scale) {
+			const auto axis = [](const float3& a_v, int a_r) { return a_r == 0 ? a_v.x : (a_r == 1 ? a_v.y : a_v.z); };
+			for (int r = 0; r < 3; ++r) {
+				float3 row;
+				for (int k = 0; k < 3; ++k)
+					row += before.axes[k] * axis(head.axes[k], r);
+				view.rootMove[r] = { row.x - (r == 0 ? 1.0f : 0.0f), row.y - (r == 1 ? 1.0f : 0.0f), row.z - (r == 2 ? 1.0f : 0.0f), axis(head.origin, r) - row.Dot(before.origin) };
+			}
+		}
+		o_view.motion = field.motion;
+		o_view.surface = field.surface->srv.get();
+		return true;
 	}
 }

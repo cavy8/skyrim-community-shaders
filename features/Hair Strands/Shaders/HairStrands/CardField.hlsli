@@ -2,10 +2,10 @@
 #define __HAIR_STRANDS_CARD_FIELD_HLSLI__
 
 // The cards a hair keeps (braids, ties, buns, the hair gathered into them) as a distance field,
-// built every frame by BodySdf.cs.hlsl's kernels from the cards skinned with the hair's own palette
-// (CardField.cpp), so a braid on a chain is where it swings to. A card is a sheet with nothing
-// behind it: each cell holds the distance to its nearest card (never negative) and the direction
-// away from it on the cell's side.
+// built by BodySdf.cs.hlsl's kernels from the cards skinned with the hair's own palette (CardField.cpp), so a
+// braid on a chain is where it swings to. A card is a sheet with nothing behind it: each cell holds the
+// distance to its nearest card (never negative) and the direction away from it on the cell's side. Both are
+// kept in the head's axes, so the field serves on while the head moves and turns.
 //
 // Linear filtering would blur that at the card itself: the cells either side point opposite ways,
 // so their mean distance never reaches 0 and their mean direction vanishes there. Each cell's value
@@ -25,12 +25,12 @@ cbuffer CardFieldCB : register(b1)
 	float CardMaxClearance;  // units: how far off the cards a point is kept (less where its target lies closer)
 	float CardTrust;         // units: how far from the cards the field reaches
 	float CardCellSize;      // units
-	float CardPad;
+	uint CardMoves;          // t7 holds the cards' own moves over this frame: the field was built for it
+	float4 CardRootMove[3];  // a camera-relative point's move with the head over the frame
 };
 
-// As BodyMotion and BodySurface (Skinning.hlsli), from BodySdf.cs.hlsl's Finalize: per cell (the
-// cards' move over the frame, W) and (distance in units, direction away from the nearest card);
-// W is 1 where the field has a value and 0 elsewhere.
+// From BodySdf.cs.hlsl's FinalizeSheet: per cell the cards' move over the frame, and (distance in units,
+// direction away from the nearest card in the grid's axes), which is 0 where the field has no value.
 Texture3D<float4> CardMotion : register(t7);
 Texture3D<float4> CardSurface : register(t8);
 
@@ -62,18 +62,16 @@ namespace HairStrandsCards
 			const int3 corner = int3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
 			const int3 c = min(base + corner, last);
 			const float3 t = corner != 0 ? f : 1.0 - f;
-			const float weight = t.x * t.y * t.z * saturate(CardMotion.Load(int4(c, 0)).w);
-			if (weight > best) {
+			const float weight = t.x * t.y * t.z;
+			const float3 away = CardSurface.Load(int4(c, 0)).yzw;
+			if (weight > best && any(away != 0)) {
 				best = weight;
-				facing = CardSurface.Load(int4(c, 0)).yzw;
+				facing = away;
 			}
 		}
 		if (!(best > 0.0))
 			return false;
 
-		// Cell offsets to units: the grid's axes are the head's, scaled by 1 / CardCellSize.
-		const float3x3 axes = (float3x3)toGrid;
-		const float toUnits = CardCellSize * CardCellSize;
 		float total = 0.0;
 		float side = 0.0;  // the point's distance along facing from the cards
 		float3 normal = 0;
@@ -83,22 +81,23 @@ namespace HairStrandsCards
 			const int3 corner = int3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
 			const int3 c = min(base + corner, last);
 			const float3 t = corner != 0 ? f : 1.0 - f;
-			const float4 motion = CardMotion.Load(int4(c, 0));
-			const float weight = t.x * t.y * t.z * saturate(motion.w);
 			const float4 surface = CardSurface.Load(int4(c, 0));
-			const float3 offset = mul(cell - ((float3)(base + corner) + 0.5), axes) * toUnits;
+			const float weight = any(surface.yzw != 0) ? t.x * t.y * t.z : 0.0;
+			const float3 offset = (centred - (float3)(base + corner)) * CardCellSize;
 			const float turn = dot(surface.yzw, facing) < 0.0 ? -weight : weight;
 			total += weight;
 			side += turn * (surface.x + dot(offset, surface.yzw));
 			normal += turn * surface.yzw;
-			move += weight * motion.xyz;
+			if (CardMoves)
+				move += weight * CardMotion.Load(int4(c, 0)).xyz;
 		}
 		if (!(total > HairStrandsSkin::MinBodyWeight))
 			return false;
 		side /= total;
-		o_move = move / total;
+		o_move = CardMoves ? move / total : mul(float3x4(CardRootMove[0], CardRootMove[1], CardRootMove[2]), float4(a_p, 1.0));
 		o_distance = abs(side);
-		o_normal = HairStrandsSkin::SafeNormalize(normal, facing) * (side < 0.0 ? -1.0 : 1.0);
+		// The grid's axes are the head's, scaled evenly.
+		o_normal = HairStrandsSkin::SafeNormalize(mul(HairStrandsSkin::SafeNormalize(normal, facing), (float3x3)toGrid), 0) * (side < 0.0 ? -1.0 : 1.0);
 		return any(o_normal != 0);
 	}
 
@@ -124,7 +123,7 @@ namespace HairStrandsCards
 	}
 
 	// Keeps camera-relative point io_p a_clearance off the cards: a point closer is put back along
-	// the direction away from them. The field is this frame's; a_ahead is the cards' move from the
+	// the direction away from them. The field is the frame's end's; a_ahead is the cards' move from the
 	// point's time to the frame's end (from CardsMove). Returns true on contact, with the distance read
 	// there, the direction and the cards' move over the frame.
 	bool CollideCards(inout float3 io_p, float3 a_ahead, float a_clearance, out float o_distance, out float3 o_normal, out float3 o_move)

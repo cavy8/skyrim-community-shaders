@@ -285,6 +285,9 @@ namespace CardsToStrands
 		// Find the parts that are not loose hair (braids, twists, ties, buns, the hair gathered into
 		// them) and keep them as cards; off, every triangle not chosen by hand becomes strands.
 		bool keepWoven = true;
+		// With keepWoven: sheets lying flat on the head from end to end (cornrows, hair slicked back, the
+		// short hair along the forehead) stay cards too, whose paint strands would lose.
+		bool keepFlat = false;
 		// Per mesh triangle, a region chosen by hand; empty, or Auto, lets the conversion decide.
 		// Wins over excludeUV and chainUV.
 		std::vector<RegionChoice> triangleRegions;

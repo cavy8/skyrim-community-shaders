@@ -1,5 +1,7 @@
 // Hair Strands: simulates the guide strands, one thread per guide and one step of StepTime per
-// dispatch. Every other strand follows up to three of them in StrandSkin.cs.hlsl.
+// dispatch. Strands follow up to three of them in StrandSkin.cs.hlsl, cards up to six in CardSkin.cs.hlsl.
+// A guide is the sweep of a strand, a few points along it (CardsToStrands::GuideSampling): its waves are
+// left to what follows it.
 //
 // CardsToStrands::StrandSimulator (Motion.h, Motion.cpp) is the reference for this shader: the same
 // method with the same constants, checked against what a lock of hair does in
@@ -37,14 +39,15 @@
 
 StructuredBuffer<HairStrandsGrid::Cell> Grid : register(t9);
 RWStructuredBuffer<HairStrands::GuidePoint> Guides : register(u0);
+RWStructuredBuffer<HairStrands::GuideJoint> Joints : register(u1);
 
-// CardsToStrands::Limits::kMaxPointsPerStrand.
-#define MAX_POINTS 32
+// CardsToStrands::GuideSampling::kMaxPoints.
+#define MAX_POINTS 16
 
 namespace HairStrandsSim
 {
 	// Mirrors the constants of Motion.cpp.
-	static const uint Substeps = 8;
+	static const uint Substeps = 2;
 	static const uint StretchIterations = 2;
 	static const float EarthGravity = 686.0;      // units/s^2
 	static const float PinnedHold = 0.99;         // hair held at least this firmly does not leave its place
@@ -76,6 +79,7 @@ namespace HairStrandsSim
 	static const float SunkDepth = 0.7;           // of BodyTrust: a point deeper in the body than this is sunk
 	static const float SunkSteps = 60.0;          // for this long: its strand is laid out over the body anew,
 	static const float SunkAtFirst = 4.0;         // and after no longer than this just after a restart: what is worn may come a few frames late
+	static const uint CheckEvery = 4;             // steps between a guide's looks for whether it lies stuck or sunk, a thread group at a time
 	static const float StillWind = 40.0;          // units/s: in more wind than this, its own or from running, none is stuck
 	static const float Stirred = 0.8;             // units/s: the change of the root's speed in a step that sets hair going,
 	static const float Swung = 0.08;              // and units: of a styled place about the root
@@ -104,7 +108,7 @@ namespace HairStrandsSim
 
 	int RodPoints()
 	{
-		return min(PointsPerStrand, MAX_POINTS);
+		return min(GuidePoints, MAX_POINTS);
 	}
 
 	bool Pinned(uint a_i)
@@ -686,7 +690,7 @@ namespace HairStrandsSim
 	// lead through a surface. The points it is held by stay in their places.
 	void LayOut(float3 a_target[MAX_POINTS], float a_hold[MAX_POINTS], bool a_body)
 	{
-		const int n = PointsPerStrand;
+		const int n = RodPoints();
 		int i;
 		[loop] for (i = 0; i < MAX_POINTS; ++i)
 			Laid[i] = a_target[i];
@@ -744,7 +748,7 @@ namespace HairStrandsSim
 	void Simulate(uint a_guide)
 	{
 		const int n = RodPoints();
-		const uint base = a_guide * PointsPerStrand;
+		const uint base = a_guide * GuidePoints;
 
 		// The step ends f of the way through the frame.
 		const float f = saturate(FirstStep + float(Step) * StepFraction);
@@ -826,7 +830,7 @@ namespace HairStrandsSim
 				const float3 air = Wind - rootMove;
 				const float tilt = distance(up, float3(0, 0, 1));
 				bool stirred = distance(rootMove, V[0]) > Stirred;
-				bool still = true, open = dot(air, air) < StillWind * StillWind, sunk = false;
+				bool still = true, open = dot(air, air) < StillWind * StillWind;
 				float beyond = 0.0, along = 0.0;
 				[loop] for (i = 2; i < n; ++i)
 				{
@@ -834,22 +838,29 @@ namespace HairStrandsSim
 					still = still && distance(stepOffset[i], previousStepOffset[i]) < StillSpeed * StepTime;
 					along += distance(stepTarget[i], stepTarget[i - 1]);
 					beyond = max(beyond, length(stepOffset[i]) - along * tilt);
-					if (open && hold[i] < PinnedHold)
-						open = OpenPlace(target[i], collideBody);
-					float depth;
-					if (collideBody && !sunk && hold[i] < PinnedHold && HairStrandsSkin::BodyDistance(X[i], depth))
-						sunk = depth < -SunkDepth * BodyTrust;
-					float3 normal;
-					if (collideBody && !sunk && hold[i] < PinnedHold)
-						sunk = ThroughBody(X[i - 1], X[i], normal);
-					if (collideBody && open && still && hold[i] < PinnedHold)
-						open = !ThroughBody(target[i - 1], target[i], normal);
 				}
-				const bool leaning = along * tilt > Leaning;
+				const bool leaning = along * tilt > Leaning, returning = stillSteps >= StillSteps && stillSteps != Spent;
+				const bool stuck = still && !leaning && beyond > OutOfPlace, looks = (StepIndex + Step + a_guide / 32) % CheckEvery == 0;
+				float3 normal;
+				// Whether its place is free is only worth knowing of a strand that would go there.
+				[branch] if (open && !stirred && (returning || (looks && stuck)))
+				{
+					[loop] for (i = 2; i < n && open; ++i)
+						open = hold[i] >= PinnedHold || (OpenPlace(target[i], collideBody) && !(collideBody && ThroughBody(target[i - 1], target[i], normal)));
+				}
+				bool sunk = false;
+				[branch] if (collideBody && looks && sunkSteps < SunkSteps)
+				{
+					[loop] for (i = 2; i < n && !sunk; ++i)
+					{
+						float depth;
+						sunk = hold[i] < PinnedHold && ((HairStrandsSkin::BodyDistance(X[i], depth) && depth < -SunkDepth * BodyTrust) || ThroughBody(X[i - 1], X[i], normal));
+					}
+				}
 				if (stirred)
 					stillSteps = 0.0;
 				else if (stillSteps < StillSteps)
-					stillSteps = open && still && !leaning && beyond > OutOfPlace ? stillSteps + 1.0 : 0.0;
+					stillSteps = open && stuck ? stillSteps + (looks ? float(CheckEvery) : 0.0) : 0.0;
 				else if (stillSteps != Spent)
 					stillSteps = open && !leaning ? min(stillSteps + 1.0, StillSteps + ReturnSteps) : Spent;
 				if (stillSteps >= StillSteps && stillSteps != Spent)
@@ -859,8 +870,10 @@ namespace HairStrandsSim
 				// it: a strand that sinks once more in an actor at rest would go up and down for ever.
 				if (sunkSteps == Spent)
 					sunkSteps = stirred ? 0.0 : Spent;
-				else
-					sunkSteps = sunk || sunkSteps >= SunkSteps ? sunkSteps + 1.0 : max(sunkSteps - 1.0, 0.0);
+				else if (sunkSteps >= SunkSteps)
+					sunkSteps += 1.0;
+				else if (looks)
+					sunkSteps = sunk ? min(sunkSteps + CheckEvery, SunkSteps) : max(sunkSteps - CheckEvery, 0.0);
 				if (sunkSteps >= SunkSteps + ReturnSteps)
 					sunkSteps = Spent;
 				else if (sunkSteps >= SunkSteps)
@@ -998,6 +1011,7 @@ namespace HairStrandsSim
 
 		// Drawn: the offsets interpolated from the step before the last to the last, at the time this
 		// frame is past the last step, and added to this frame's targets.
+		const float3x3 styled = (float3x3)HairStrandsSkin::LoadBone(HeadBone, 0);
 		float4 drawnFrame = float4(0, 0, 0, 1);
 		float3 drawnTangent = float3(0, 0, -1), restTangent = drawnTangent;
 		[loop] for (i = 0; i < n; ++i)
@@ -1026,6 +1040,7 @@ namespace HairStrandsSim
 			result.Pad2 = 0;
 			result.Pad3 = 0;
 			Guides[base + i] = result;
+			Joints[base + i] = HairStrandsSkin::MakeJoint(result, RestPoints[base + i].Position, styled);
 		}
 	}
 }

@@ -4,8 +4,8 @@
 //
 // Compiled with the defines of the hair's own Lighting permutation, as StrandLighting.hlsl is, so
 // its pixel shader is Lighting.hlsl's and shades the cards as the game does: the card texture, its
-// alpha test, the normal map, its blending. CardSkin.cs.hlsl has moved the vertices; every pass of
-// the hair reads the same ones, so the passes' depths agree.
+// alpha test, the normal map, its blending. CardSkin.cs.hlsl has worked out how the places on the cards
+// that the vertices go with move; every pass of the hair reads the same, so the passes' depths agree.
 //
 // With HAIR_LOCKS the cards are cut into locks (CutLocks) and drawn as strands: Lighting.hlsl draws single
 // hairs on them (Locks.hlsli) where the vertices say they lie, and lights them along the painted hair.
@@ -44,7 +44,7 @@ cbuffer CardPerFrame : register(b12)
 // Mirrors HairStrands::CardDrawCB (StrandRenderer.h).
 cbuffer CardDraw : register(b7)
 {
-	float3 EyeDelta;  // skinning camera to this pass's camera
+	float3 EyeDelta;   // skinning camera to this pass's camera
 	float StrayPixel;  // half the least width a single hair is drawn with, per unit of distance
 	float3 PreviousEyeDelta;
 	float CardPad1;
@@ -54,7 +54,7 @@ cbuffer CardDraw : register(b7)
 };
 
 StructuredBuffer<HairStrands::CardVertex> CardVertices : register(t0);
-StructuredBuffer<HairStrands::SkinnedCard> SkinnedCards : register(t1);
+StructuredBuffer<HairStrands::MovedCard> Movers : register(t1);
 
 // Half the width of a single hair at its root (units).
 static const float StrayHalfWidth = 0.012;
@@ -64,16 +64,22 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 	VS_OUTPUT vsout = (VS_OUTPUT)0;
 	const HairStrands::CardVertex vertex = CardVertices[vertexID];
 
-	const HairStrands::SkinnedCard skinned = SkinnedCards[vertexID];
+	const HairStrands::MovedCard mover = Movers[vertex.Mover], nextMover = Movers[vertex.NextMover];
 
 	// Exact, so that every permutation puts a vertex at the same depth.
-	precise float3 position = skinned.Position + EyeDelta;
-	float3 previousPosition = skinned.PreviousPosition + PreviousEyeDelta;
+	precise const float4 row0 = lerp(mover.Rows[0], nextMover.Rows[0], vertex.Share);
+	precise const float4 row1 = lerp(mover.Rows[1], nextMover.Rows[1], vertex.Share);
+	precise const float4 row2 = lerp(mover.Rows[2], nextMover.Rows[2], vertex.Share);
+	const float4 rest = float4(vertex.Position, 1.0);
+	precise float3 position = float3(dot(row0, rest), dot(row1, rest), dot(row2, rest)) + EyeDelta;
+	float3 previousPosition = PreviousEyeDelta + float3(dot(lerp(mover.PreviousRows[0], nextMover.PreviousRows[0], vertex.Share), rest),
+													 dot(lerp(mover.PreviousRows[1], nextMover.PreviousRows[1], vertex.Share), rest), dot(lerp(mover.PreviousRows[2], nextMover.PreviousRows[2], vertex.Share), rest));
+	precise const float3x3 turn = float3x3(row0.xyz, row1.xyz, row2.xyz);
 #	if defined(HAIR_LOCKS)
 	// A single hair is a line: it is given its width here, square to the view. No thinner than a pixel.
 	if (vertex.Hair & (2u << 24)) {
 		const float along = (vertex.Place >> 16) / 256.0;
-		precise const float3 across = cross(HairStrands::UnpackDirection(skinned.Bitangent), position);
+		precise const float3 across = cross(mul(turn, HairStrands::UnpackDirection(vertex.Bitangent)), position);
 		precise const float halfWidth = max(StrayHalfWidth * (1.0 - along * along), StrayPixel * length(position));
 		precise const float3 aside = across * (((vertex.Hair & (4u << 24)) ? halfWidth : -halfWidth) * rsqrt(max(dot(across, across), 1e-6)));
 		position += aside;
@@ -87,9 +93,9 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 
 #	if defined(SKINNED) || !defined(MODELSPACENORMALS)
 	// As Lighting.hlsl's skinned vertex shader: the TBN rows turned with the vertex, as columns.
-	const float3 normal = HairStrands::UnpackDirection(skinned.Normal);
-	const float3 tangent = HairStrands::UnpackDirection(skinned.Tangent);
-	const float3 bitangent = HairStrands::UnpackDirection(skinned.Bitangent);
+	const float3 normal = normalize(mul(turn, HairStrands::UnpackDirection(vertex.Normal)));
+	const float3 tangent = normalize(mul(turn, HairStrands::UnpackDirection(vertex.Tangent)));
+	const float3 bitangent = normalize(mul(turn, HairStrands::UnpackDirection(vertex.Bitangent)));
 	vsout.TBN0.xyz = float3(tangent.x, bitangent.x, normal.x);
 	vsout.TBN1.xyz = float3(tangent.y, bitangent.y, normal.y);
 	vsout.TBN2.xyz = float3(tangent.z, bitangent.z, normal.z);

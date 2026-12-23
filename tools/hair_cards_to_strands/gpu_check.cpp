@@ -13,7 +13,7 @@
 // The guides and the hair following them go through the same frames in both: a head that turns (in one
 // frame, too), nods, runs and stops, a camera that moves, uneven frame times, wind, shoulders and a head to collide
 // with, hair held at its end, and hair pulling its neighbours along. They must stay together, but
-// for the odd strand balanced on an edge: one that a second simulator, started a ten-thousandth of a
+// for the odd strand balanced on an edge: one that a second simulator, its targets a ten-thousandth of a
 // unit off, parts from too. Then hair shaken over a lumpy body, in a distance field like the game's
 // (which only the shader has), must stay out of it and come to rest on it.
 // Exit code 1 on failure.
@@ -114,7 +114,7 @@ namespace
 		Float3 excessFrom;
 		uint32_t firstPoint;
 		Float3 excessTo;
-		float excessPad1;
+		UINT stepIndex;
 		Float3 wind;
 		float windTime;
 		float inertia;
@@ -123,8 +123,10 @@ namespace
 		float bodyMinClearance;
 		float colliders[16][4], previousColliders[16][4];
 		float body[8][4];
+		UINT guidePoints;
+		Float3 bodyMotionTexel;
 	};
-	static_assert(sizeof(RestPoint) == 48 && sizeof(StrandInfo) == 40 && sizeof(GuidePoint) == 112 && sizeof(SkinnedPoint) == 48 && sizeof(Constants) == 864);
+	static_assert(sizeof(RestPoint) == 48 && sizeof(StrandInfo) == 40 && sizeof(GuidePoint) == 112 && sizeof(SkinnedPoint) == 48 && sizeof(Constants) == 880);
 	enum Flags : UINT
 	{
 		kFollow = 1,
@@ -132,7 +134,8 @@ namespace
 		kCollide = 4,
 		kHeadField = 8,
 		kBodyField = 16,
-		kGrid = 64
+		kGrid = 64,
+		kBodyMoves = 128
 	};
 
 	ComPtr<ID3D11Device> device;
@@ -185,6 +188,8 @@ namespace
 		context->Unmap(a_staging.resource.Get(), 0);
 		return values;
 	}
+
+	constexpr UINT kGridCells = 16 * 16 * 24, kGridStride = 28, kJointStride = 48;
 
 	constexpr float kSkullRadius = 7.4f;
 	const Vec3 kSkull(0.0f, 0.0f, 120.0f);
@@ -258,7 +263,7 @@ namespace
 	bool CheckMotion(const char* a_name, ID3D11ComputeShader* a_scatter, ID3D11ComputeShader* a_simulate, ID3D11ComputeShader* a_skin, const StrandMotion& a_motion, bool a_collide, const Vec3& a_wind)
 	{
 		context->ClearState();
-		constexpr uint32_t n = 24, guides = 96, strands = 480;
+		constexpr uint32_t n = 24, guides = 96, strands = 480, m = 14;  // points of a strand and of a guide
 		std::mt19937 random(7);
 		std::uniform_real_distribution<float> unit(0.0f, 1.0f);
 
@@ -272,6 +277,7 @@ namespace
 		std::vector<RestPoint> points(rest.size());
 		for (uint32_t s = 0; s < strands; ++s) {
 			auto& follower = followers[s];
+			follower.points = n;
 			follower.rest = &rest[s * n];
 			follower.hold = &hold[s * n];
 			follower.guides = { s, s, s };
@@ -292,7 +298,9 @@ namespace
 				follower.weights = { 1.0f - (second + third) / 65535.0f, second / 65535.0f, third / 65535.0f };
 			}
 			std::array<uint32_t, n> binding{};
-			BindStrand(&rest[s * n], &rest[static_cast<size_t>(info[s].guide) * n], n, binding.data());
+			BindStrand(&rest[s * n], n, binding.data());
+			for (size_t k = 0; k < 3; ++k)
+				follower.guideLengths[k] = lengths[follower.guides[k]];
 			for (uint32_t i = 0; i < n; ++i) {
 				auto& p = points[s * n + i];
 				p.position = F(rest[s * n + i]);
@@ -303,9 +311,21 @@ namespace
 		}
 
 		constexpr UINT read = D3D11_BIND_SHADER_RESOURCE, both = read | D3D11_BIND_UNORDERED_ACCESS;
-		constexpr UINT total = strands * n, simulated = guides * n;
-		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), grid(32 * 32 * 48, 28, both);
-		Buffer state(simulated, sizeof(GuidePoint), both), stateBack(simulated, sizeof(GuidePoint), 0);
+		constexpr UINT total = strands * n, simulated = guides * m;
+		std::vector<Vec3> guideRest(simulated);
+		std::vector<float> guideHold(simulated);
+		std::vector<RestPoint> guidePoints(simulated);
+		for (uint32_t g = 0; g < guides; ++g) {
+			GuideSampling::Sample(&rest[g * n], &hold[g * n], n, m, &guideRest[g * m], &guideHold[g * m]);
+			for (uint32_t i = g * m; i < (g + 1) * m; ++i) {
+				guideHold[i] = std::round(guideHold[i] * 255.0f) / 255.0f;
+				guidePoints[i].position = F(guideRest[i]);
+				guidePoints[i].weights = 255u | static_cast<uint32_t>(std::lround(guideHold[i] * 255.0f)) << 24;
+			}
+		}
+		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), grid(kGridCells, kGridStride, both);
+		Buffer state(simulated, sizeof(GuidePoint), both), stateBack(simulated, sizeof(GuidePoint), 0), joints(simulated, kJointStride, both);
+		Buffer guideBuffer(simulated, sizeof(RestPoint), read, guidePoints.data());
 		Buffer skinned(total, sizeof(SkinnedPoint), both), skinnedBack(total, sizeof(SkinnedPoint), 0);
 		Buffer restBuffer(total, sizeof(RestPoint), read, points.data()), palette(6, 16, read), strandInfo(strands, sizeof(StrandInfo), read, info.data());
 		const std::vector<float> field(64 * 64, kSkullRadius);
@@ -318,11 +338,13 @@ namespace
 		const std::array<Capsule, 3> body{ { { { -14.0f, -2.0f, 100.0f }, { 14.0f, -2.0f, 100.0f }, 4.0f }, { { 0.0f, -2.0f, 100.0f }, { 0.0f, -1.0f, 112.0f }, 3.0f }, { { 0.0f, -4.0f, 86.0f }, { 0.0f, -2.0f, 100.0f }, 6.0f } } };
 		StrandSimulator reference, twin;
 		SimClock clock;
-		std::vector<Vec3> targets(rest.size()), previous;
+		std::vector<Vec3> targets(rest.size()), guideTargets(simulated), previous;
 		Affine pose = HeadPose(0.0f);
 		const auto skinAll = [&] {
 			for (size_t i = 0; i < rest.size(); ++i)
 				targets[i] = pose.Apply(rest[i]);
+			for (size_t i = 0; i < guideRest.size(); ++i)
+				guideTargets[i] = pose.Apply(guideRest[i]);
 		};
 		skinAll();
 		std::vector<Difference> guidesApart(guides), strandsApart(strands);
@@ -339,7 +361,7 @@ namespace
 			const Vec3 eyeBefore = eye;
 			pose = HeadPose(time);
 			eye += Vec3(0.7f, 2.0f, -0.1f);
-			previous = targets;
+			previous = guideTargets;
 			skinAll();
 			const SimFrame now = clock.Advance(dt);
 			std::array<Capsule, 3> after = body, earlier = body;
@@ -349,7 +371,7 @@ namespace
 				earlier[c] = { body[c].a + b, body[c].b + b, body[c].radius };
 			}
 			StrandSimulator::Pose reach;
-			reach.targets = targets.data();
+			reach.targets = guideTargets.data();
 			reach.previousTargets = previous.data();
 			reach.head = pose;
 			reach.previousHead = before;
@@ -362,20 +384,20 @@ namespace
 			noHead.surface = nullptr;
 			if (!a_collide)
 				reach.headShape = &noHead;
+			std::vector<Vec3> nudged = guideTargets;
+			for (uint32_t i = 0; i < simulated; ++i)
+				nudged[i].x += i % m > 1 ? 1e-4f * (2.0f * unit(random) - 1.0f) : 0.0f;
 			if (frame == 0) {
-				const std::vector<Vec3> guideRest(rest.begin(), rest.begin() + simulated);
-				const std::vector<float> guideHold(hold.begin(), hold.begin() + simulated);
 				std::vector<float> guideStiffness;
 				for (uint32_t g = 0; g < guides; ++g)
 					guideStiffness.push_back(info[g].stiffness);
-				reference.Reset(guideRest, guideHold, n, targets.data(), guideStiffness);
-				std::vector<Vec3> nudged(targets.begin(), targets.begin() + simulated);
-				for (uint32_t i = 0; i < simulated; ++i)
-					nudged[i].x += i % n > 1 ? 1e-4f * (2.0f * unit(random) - 1.0f) : 0.0f;
-				twin.Reset(guideRest, guideHold, n, nudged.data(), guideStiffness);
+				reference.Reset(guideRest, guideHold, m, guideTargets.data(), guideStiffness);
+				twin.Reset(guideRest, guideHold, m, nudged.data(), guideStiffness);
 			} else {
 				reference.Frame(reach, now, a_motion);
-				twin.Frame(reach, now, a_motion);
+				StrandSimulator::Pose apart = reach;
+				apart.targets = nudged.data();
+				twin.Frame(apart, now, a_motion);
 			}
 
 			Constants c{};
@@ -383,6 +405,8 @@ namespace
 			c.boneCount = c.chainBoneBase = 1;
 			c.pointsPerStrand = n;
 			c.guideCount = guides;
+			c.guidePoints = m;
+			c.stepIndex = now.index;
 			c.flags = kFollow | (frame == 0 ? kReset : 0u) | (a_collide ? kCollide | kHeadField : 0u) | (a_motion.cohesion > 0.0f ? kGrid : 0u);
 			c.simWeight = 1.0f;
 			c.guidance = 0.35f;
@@ -442,6 +466,7 @@ namespace
 			ID3D11ShaderResourceView* noView = nullptr;
 			ID3D11UnorderedAccessView* noTarget = nullptr;
 			const auto started = std::chrono::steady_clock::now();
+			context->CSSetShaderResources(0, 1, guideBuffer.srv.GetAddressOf());
 			for (UINT step = 0; step < (frame ? std::max(now.steps, 1u) : 1u); ++step) {
 				c.step = step;
 				if (step)
@@ -457,11 +482,17 @@ namespace
 					context->Dispatch((simulated + 63) / 64, 1, 1);
 					context->CSSetShaderResources(3, 1, &noView);
 				}
-				context->CSSetUnorderedAccessViews(0, 1, state.uav.GetAddressOf(), nullptr);
+				ID3D11UnorderedAccessView* outputs[] = { state.uav.Get(), joints.uav.Get() };
+				context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
 				context->CSSetShaderResources(9, 1, grid.srv.GetAddressOf());
 				context->CSSetShader(a_simulate, nullptr, 0);
 				context->Dispatch((guides + 31) / 32, 1, 1);
 			}
+			// The game draws a frame later, past the next turn's excess; here it is drawn at once.
+			const float unturned[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			std::ranges::copy(unturned, c.excessTurn);
+			context->UpdateSubresource(cb.resource.Get(), 0, nullptr, &c, 0, 0);
+			context->CSSetShaderResources(0, 1, restBuffer.srv.GetAddressOf());
 			context->CSSetUnorderedAccessViews(0, 1, skinned.uav.GetAddressOf(), nullptr);
 			context->CSSetShaderResources(3, 1, state.srv.GetAddressOf());
 			context->CSSetShader(a_skin, nullptr, 0);
@@ -473,11 +504,11 @@ namespace
 			milliseconds += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 
 			for (uint32_t g = 0; g < guides; ++g)
-				for (uint32_t i = 0; i < n; ++i)
+				for (uint32_t i = 0; i < m; ++i)
 					balanced[g] = balanced[g] || (twin.Positions(g)[i] - reference.Positions(g)[i]).Length() > 0.5f;
 			for (uint32_t g = 0; g < guides; ++g)
-				for (uint32_t i = 0; i < n; ++i) {
-					const auto& p = guideState[g * n + i].position;
+				for (uint32_t i = 0; i < m; ++i) {
+					const auto& p = guideState[g * m + i].position;
 					guidesApart[g].Add((Vec3(p.x, p.y, p.z) + eye - reference.Positions(g)[i]).Length());
 				}
 			for (uint32_t s = 0; s < strands; ++s) {
@@ -540,11 +571,13 @@ namespace
 	bool CheckBody(ID3D11ComputeShader* a_scatter, ID3D11ComputeShader* a_simulate, const StrandMotion& a_motion)
 	{
 		context->ClearState();
-		constexpr uint32_t n = 32, guides = 512, total = guides * n;
+		constexpr uint32_t grown = 32, n = 14, guides = 512, total = guides * n;
 		std::mt19937 random(11);
-		std::vector<Vec3> rest;
-		std::vector<float> hold;
-		GrowHair(guides, n, random, rest, hold);
+		std::vector<Vec3> strands, rest(total);
+		std::vector<float> strandHold, hold(total);
+		GrowHair(guides, grown, random, strands, strandHold);
+		for (uint32_t g = 0; g < guides; ++g)
+			GuideSampling::Sample(&strands[g * grown], &strandHold[g * grown], grown, n, &rest[g * n], &hold[g * n]);
 		std::vector<RestPoint> points(total);
 		for (uint32_t i = 0; i < total; ++i) {
 			points[i].position = F(rest[i]);
@@ -578,8 +611,8 @@ namespace
 		Check(device->CreateSamplerState(&linear, &sampler));
 
 		constexpr UINT read = D3D11_BIND_SHADER_RESOURCE, both = read | D3D11_BIND_UNORDERED_ACCESS;
-		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), grid(32 * 32 * 48, 28, both);
-		Buffer state(total, sizeof(GuidePoint), both), stateBack(total, sizeof(GuidePoint), 0);
+		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), grid(kGridCells, kGridStride, both);
+		Buffer state(total, sizeof(GuidePoint), both), stateBack(total, sizeof(GuidePoint), 0), joints(total, kJointStride, both);
 		Buffer restBuffer(total, sizeof(RestPoint), read, points.data()), palette(6, 16, read);
 		const std::vector<float> field(64 * 64, kSkullRadius);
 		Buffer head(64 * 64, sizeof(float), read, field.data());
@@ -590,7 +623,7 @@ namespace
 		Constants c{};
 		c.pointCount = total;
 		c.boneCount = c.chainBoneBase = 1;
-		c.pointsPerStrand = n;
+		c.pointsPerStrand = c.guidePoints = n;
 		c.guideCount = guides;
 		c.simWeight = 1.0f;
 		c.steps = 1;
@@ -613,6 +646,7 @@ namespace
 			c.body[3][a] = static_cast<float>(size[a]);
 			c.body[4][a] = 1.0f / static_cast<float>(size[a]);
 		}
+		c.bodyMotionTexel = { c.body[4][0], c.body[4][1], c.body[4][2] };
 		c.body[3][3] = 0.35f;        // BodyMaxClearance
 		c.body[4][3] = 2.0f * cell;  // BodyTrust
 
@@ -633,8 +667,10 @@ namespace
 		float furthest = 0.0f;
 		for (int frame = 0; frame < frames; ++frame) {
 			const Affine before = poseAt(static_cast<float>(std::max(frame - 1, 0)) / 60.0f), pose = poseAt(static_cast<float>(frame) / 60.0f);
-			c.flags = kFollow | kCollide | kHeadField | kBodyField | kGrid | (frame == 0 ? kReset : 0u);
-			const HeadTurn turn = MeasureTurn(before, pose, kSkull, clock.Advance(1.0f / 60.0f), a_motion.inertia);
+			const SimFrame now = clock.Advance(1.0f / 60.0f);
+			c.stepIndex = now.index;
+			c.flags = kFollow | kCollide | kHeadField | kBodyField | kBodyMoves | kGrid | (frame == 0 ? kReset : 0u);
+			const HeadTurn turn = MeasureTurn(before, pose, kSkull, now, a_motion.inertia);
 			std::ranges::copy(turn.carried, c.carriedTurn);
 			std::ranges::copy(turn.excess, c.excessTurn);
 			c.excessFrom = F(turn.excessFrom);
@@ -659,7 +695,8 @@ namespace
 			context->CSSetShader(a_scatter, nullptr, 0);
 			context->Dispatch((total + 63) / 64, 1, 1);
 			context->CSSetShaderResources(3, 1, &noView);
-			context->CSSetUnorderedAccessViews(0, 1, state.uav.GetAddressOf(), nullptr);
+			ID3D11UnorderedAccessView* outputs[] = { state.uav.Get(), joints.uav.Get() };
+			context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
 			context->CSSetShaderResources(9, 1, grid.srv.GetAddressOf());
 			context->CSSetShader(a_simulate, nullptr, 0);
 			context->Dispatch((guides + 31) / 32, 1, 1);
@@ -733,6 +770,7 @@ namespace
 		settings.boneCount = settings.chainBoneBase = 1;
 		settings.pointsPerStrand = 3;
 		settings.guideCount = 1;
+		settings.guidePoints = 3;
 		settings.flags = 0;
 		RestPoint points[3]{};
 		for (auto& p : points)
