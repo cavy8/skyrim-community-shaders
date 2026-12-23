@@ -14,6 +14,9 @@ namespace Strands
 	/** @brief RestPoint::weights: bone weights (any sum; the fourth gets what the others leave) and hold. */
 	uint32_t PackSkin(const std::array<float, 4>& a_weights, float a_hold);
 
+	/** @brief CardVertex::weights: four unorm8 weights summing to 255, the rounding error on the strongest bone. */
+	uint32_t PackWeights(const std::array<float, 4>& a_weights);
+
 	/**
 	 * @brief Converts a hair mesh into strands that grow from the scalp.
 	 *

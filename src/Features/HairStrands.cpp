@@ -12,6 +12,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HairStrands::Settings,
 	Enable,
 	AutoConvert,
+	Look,
 	FlyawayScale,
 	PlayerOnly,
 	MaxActors,
@@ -169,6 +170,7 @@ Strands::RenderSettings HairStrands::MakeRenderSettings() const
 {
 	Strands::RenderSettings result;
 	result.autoConvert = settings.AutoConvert;
+	result.look = static_cast<Strands::HairLook>(settings.Look);
 	result.useCache = settings.Cache;
 	result.flyawayScale = settings.FlyawayScale;
 	result.playerOnly = settings.PlayerOnly;
@@ -211,8 +213,8 @@ void HairStrands::StartPreparation()
 	logger::info("[HairStrands] Preparing hair in the background: {} files", forms.jobs.size());
 	Strands::Preparation::Settings run;
 	run.read = Strands::ReadGameFile;
-	run.resolve = [this, automatic = settings.AutoConvert](const Strands::HairKey& a_key) -> std::optional<Strands::StrandStyle> {
-		auto resolved = library.Resolve(a_key, 1.0f);
+	run.resolve = [this, automatic = settings.AutoConvert, look = static_cast<Strands::HairLook>(settings.Look)](const Strands::HairKey& a_key) -> std::optional<Strands::StrandStyle> {
+		auto resolved = library.Resolve(a_key, look, 1.0f);
 		// Hair with an asset file is loaded from it.
 		if (!resolved.style.enabled || !resolved.style.asset.empty() || !(resolved.authored || automatic))
 			return std::nullopt;
@@ -288,11 +290,25 @@ void HairStrands::DrawSettings()
 		ImGui::Text("%s", T(TKEY("conversion_tooltip"), "All hair: every hairstyle is converted, using its authored style if it has one.\nAuthored styles only: only hairstyles with a style file entry (or edited in the\nhairstyle editor below) are converted; every other hair keeps its cards."));
 	}
 
+	int look = static_cast<int>(settings.Look);
+	const char* lookNames[] = { T(TKEY("look_cards"), "Original cards, moving"), T(TKEY("look_strands"), "Strands") };
+	if (ImGui::Combo(T(TKEY("look"), "Appearance"), &look, lookNames, 2)) {
+		settings.Look = static_cast<uint>(look);
+		if (renderer)
+			renderer->InvalidateStyles();
+		StartPreparation();
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("look_tooltip"), "Original cards, moving: hair looks exactly as its artist made it, and simulated strands\nyou do not see carry it: it swings, streams and falls round the body.\nStrands: strands are drawn in place of the cards. Suits high resolutions; costs more.\nHairstyles with a style of their own keep the appearance saved with it."));
+	}
+
+	ImGui::BeginDisabled(settings.Look != static_cast<uint>(Strands::HairLook::Strands));
 	if (ImGui::SliderFloat(T(TKEY("flyaway_scale"), "Flyaways and Frizz"), &settings.FlyawayScale, 0.0f, kMaxFlyawayScale, "%.2fx", ImGuiSliderFlags_AlwaysClamp) && renderer)
 		renderer->InvalidateStyles();
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("flyaway_scale_tooltip"), "Stray hairs on every hairstyle converted automatically, against the hair type's\ndefault. 0: none. Hairstyles with a style of their own keep the values saved with it."));
 	}
+	ImGui::EndDisabled();
 
 	ImGui::SeparatorText(T(TKEY("performance"), "Performance"));
 	DrawPerformanceSettings();
@@ -522,6 +538,10 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 	changed |= ImGui::Checkbox(T(TKEY("style_enabled"), "Convert This Hair"), &a_style.enabled);
 	tooltip(T(TKEY("style_enabled_tooltip"), "Off keeps this hairstyle's cards even when automatic conversion is on."));
 
+	if (EnumCombo(T(TKEY("style_look"), "Appearance##style"), a_style.look, { T(TKEY("look_cards"), "Original cards, moving"), T(TKEY("look_strands"), "Strands") }))
+		changed = o_regenerate = true;
+	tooltip(T(TKEY("style_look_tooltip"), "Original cards, moving: the hairstyle's own cards, carried by simulated strands. Strand\nShape below has no effect. Strands: strands drawn in place of the cards."));
+
 	EnumCombo(T(TKEY("style_preset"), "Hair Type"), a_style.preset,
 		{ T(TKEY("preset_auto"), "Auto (from the hair's name)"), T(TKEY("preset_straight"), "Straight"), T(TKEY("preset_wavy"), "Wavy"), T(TKEY("preset_curly"), "Curly"),
 			T(TKEY("preset_coily"), "Coily (afro-textured)"), T(TKEY("preset_locs"), "Locs, braids and twists") });
@@ -530,6 +550,7 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 		StrandStyle preset = MakePresetStyle(a_style.preset == HairPreset::Auto ? HairPreset::Straight : a_style.preset);
 		preset.preset = a_style.preset;
 		preset.enabled = a_style.enabled;
+		preset.look = a_style.look;
 		preset.flowAxis = a_style.flowAxis;
 		preset.coverageThreshold = a_style.coverageThreshold;
 		preset.excludeUV = a_style.excludeUV;
@@ -787,7 +808,8 @@ void HairStrands::DrawEditor()
 				ImGui::TextUnformatted(T(TKEY("status_generating"), "Generating"));
 				break;
 			case Status::Ready:
-				ImGui::TextUnformatted(view.activeStrands ? T(TKEY("status_drawn"), "Strands") : T(TKEY("status_ready"), "Ready (not drawn)"));
+				ImGui::TextUnformatted(view.drawn && view.carried ? T(TKEY("status_carried"), "Moving cards") : view.drawn ? T(TKEY("status_drawn"), "Strands") :
+																															 T(TKEY("status_ready"), "Ready (not drawn)"));
 				break;
 			case Status::Failed:
 				ImGui::TextUnformatted(T(TKEY("status_failed"), "Failed"));
@@ -796,7 +818,9 @@ void HairStrands::DrawEditor()
 				break;
 			}
 			ImGui::TableNextColumn();
-			if (view.strands)
+			if (view.strands && view.carried)
+				ImGui::Text("%u x %u", view.strands, view.pointsPerStrand);
+			else if (view.strands)
 				ImGui::Text("%u / %u x %u", view.activeStrands, view.strands, view.pointsPerStrand);
 		}
 		ImGui::EndTable();
@@ -853,6 +877,7 @@ void HairStrands::LoadSettings(json& o_json)
 	if (o_json.is_object() && !o_json.contains("PhysicsMode") && o_json.contains("Physics") && o_json["Physics"].is_boolean())
 		settings.PhysicsMode = o_json["Physics"].get<bool>() ? kPhysicsAdvanced : kPhysicsOff;
 	settings.PhysicsMode = std::min(settings.PhysicsMode, kPhysicsAdvanced);
+	settings.Look = std::min(settings.Look, static_cast<uint>(Strands::HairLook::Count) - 1);
 	settings.MaxActors = std::clamp(settings.MaxActors, 1u, kMaxActorsLimit);
 	settings.DensityScale = std::clamp(settings.DensityScale, kMinDensityScale, 1.0f);
 	settings.LodEnd = std::clamp(settings.LodEnd, 0.0f, kMaxLodDistance);

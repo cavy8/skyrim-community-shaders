@@ -10,6 +10,7 @@ namespace Strands
 	namespace
 	{
 		constexpr std::array<std::string_view, static_cast<size_t>(HairPreset::Count)> kPresetNames{ "auto", "straight", "wavy", "curly", "coily", "locs" };
+		constexpr std::array<std::string_view, static_cast<size_t>(HairLook::Count)> kLookNames = { "cards", "strands" };
 		constexpr std::array<std::string_view, static_cast<size_t>(SeedMode::Count)> kSeedNames{ "auto", "roots", "area" };
 		constexpr std::array<std::string_view, static_cast<size_t>(FlowAxis::Count)> kFlowNames{ "auto", "v", "-v", "u", "-u" };
 
@@ -90,6 +91,7 @@ namespace Strands
 	uint64_t StrandStyle::GenerationHash() const
 	{
 		uint64_t hash = 0xCBF29CE484222325ull;
+		Hash(hash, look);
 		Hash(hash, seeding);
 		Hash(hash, flowAxis);
 		Hash(hash, density);
@@ -127,18 +129,35 @@ namespace Strands
 		return hash;
 	}
 
-	bool IsProtectedShapeName(std::string_view a_name)
+	namespace
 	{
-		const std::string name = ToLower(a_name);
-		return name.starts_with("virtual") ||
-		       std::ranges::any_of(std::array{ "collision", "collider", "proxy", "hairpin", "hairband", "hairtie", "barrette", "bead", "jewel",
-									   "ornament", "earring", "tiara", "dread", "locs", "cornrow", "braid", "plait" },
-				   [&](const char* a_token) { return name.find(a_token) != std::string::npos; });
+		template <size_t N>
+		bool Names(std::string_view a_name, const std::array<const char*, N>& a_tokens)
+		{
+			const std::string name = ToLower(a_name);
+			return std::ranges::any_of(a_tokens, [&](const char* a_token) { return name.find(a_token) != std::string::npos; });
+		}
+	}
+
+	bool IsProxyName(std::string_view a_name)
+	{
+		return ToLower(a_name).starts_with("virtual") || Names(a_name, std::array{ "collision", "collider", "proxy" });
+	}
+
+	bool IsOrnamentName(std::string_view a_name)
+	{
+		return Names(a_name, std::array{ "hairpin", "hairband", "hairtie", "barrette", "bead", "jewel", "ornament", "earring", "tiara" });
+	}
+
+	bool IsWovenName(std::string_view a_name)
+	{
+		return Names(a_name, std::array{ "dread", "locs", "cornrow", "braid", "plait" });
 	}
 
 	void Sanitize(StrandStyle& a_style)
 	{
 		a_style.preset = static_cast<HairPreset>(std::min(static_cast<uint32_t>(a_style.preset), static_cast<uint32_t>(HairPreset::Count) - 1));
+		a_style.look = static_cast<HairLook>(std::min(static_cast<uint32_t>(a_style.look), static_cast<uint32_t>(HairLook::Count) - 1));
 		a_style.seeding = static_cast<SeedMode>(std::min(static_cast<uint32_t>(a_style.seeding), static_cast<uint32_t>(SeedMode::Count) - 1));
 		a_style.flowAxis = static_cast<FlowAxis>(std::min(static_cast<uint32_t>(a_style.flowAxis), static_cast<uint32_t>(FlowAxis::Count) - 1));
 
@@ -327,6 +346,7 @@ namespace Strands
 	{
 		o_json["enabled"] = a_style.enabled;
 		o_json["preset"] = PresetName(a_style.preset);
+		o_json["look"] = kLookNames[static_cast<size_t>(a_style.look)];
 		o_json["seeding"] = kSeedNames[static_cast<size_t>(a_style.seeding)];
 		o_json["flowAxis"] = kFlowNames[static_cast<size_t>(a_style.flowAxis)];
 		o_json["density"] = a_style.density;
@@ -402,6 +422,7 @@ namespace Strands
 
 		if (auto it = a_json.find("enabled"); it != a_json.end() && it->is_boolean())
 			style.enabled = it->get<bool>();
+		style.look = EnumFromName(a_json, "look", kLookNames, style.look);
 		style.seeding = EnumFromName(a_json, "seeding", kSeedNames, style.seeding);
 		style.flowAxis = EnumFromName(a_json, "flowAxis", kFlowNames, style.flowAxis);
 
@@ -596,7 +617,7 @@ namespace Strands
 		++generation;
 	}
 
-	ResolvedStyle StyleLibrary::Resolve(const HairKey& a_key, float a_flyawayScale) const
+	ResolvedStyle StyleLibrary::Resolve(const HairKey& a_key, HairLook a_look, float a_flyawayScale) const
 	{
 		if (const auto entry = Find(a_key))
 			return { StyleFromJson(entry->style, GuessPreset(a_key.headPart, a_key.model, a_key.shape)), true, entry->sourceFile };
@@ -614,6 +635,8 @@ namespace Strands
 				result.source = result.style.asset;
 			}
 		}
+		if (!result.authored)
+			result.style.look = a_look;
 		return result;
 	}
 

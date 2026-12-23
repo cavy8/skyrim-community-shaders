@@ -309,16 +309,16 @@ namespace HairStrandsSkin
 	// The way off the body at camera-relative point a_p, a_distance off it (BodyDistance): the slope
 	// of that very distance (0 where it has none). Hair pushed any other way, along a normal of the
 	// mesh say, could gain by going round in a loop what it does not lose anywhere on it, and never
-	// come to rest.
-	float3 BodyNormal(float3 a_p, float a_distance)
+	// come to rest. a_spread: how far about the point it is taken (cells); wide, it is smoother.
+	float3 BodyNormal(float3 a_p, float a_distance, float a_spread = 0.25)
 	{
 		const float3 cell = BodyCell(a_p);
 		float3 slope = 0;
 		[unroll] for (uint k = 0; k < 4; ++k)
 		{
-			// The corners of a tetrahedron a quarter of a cell about the point.
+			// The corners of a tetrahedron about the point.
 			const float3 corner = float3(k == 0 || k == 3 ? 1 : -1, k == 1 || k == 3 ? 1 : -1, k == 2 || k == 3 ? 1 : -1);
-			const float2 surface = BodySurface.SampleLevel(BodySampler, (cell + corner * 0.25) * BodyTexel, 0);
+			const float2 surface = BodySurface.SampleLevel(BodySampler, (cell + corner * a_spread) * BodyTexel, 0);
 			if (surface.y > MinBodyWeight)
 				slope += corner * (surface.x / surface.y - a_distance);
 		}

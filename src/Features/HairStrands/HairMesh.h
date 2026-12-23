@@ -73,7 +73,7 @@ namespace Strands
 
 	/**
 	 * A CPU copy of a skinned hair shape in its bind pose (the shape's skin space), with
-	 * bone indices already resolved from partition-local to skin-instance bone indices.
+	 * the skin instance's bone indices.
 	 * Copied once on the render thread; the strand generator then runs on a worker. Body
 	 * collision decodes worn meshes into it too (without names, coverage or flow).
 	 */
@@ -86,6 +86,7 @@ namespace Strands
 		// fourth components) and the second (the tangent's xyz). Empty if the shape has none.
 		std::vector<float3> tangents;
 		std::vector<float3> bitangents;
+		std::vector<std::array<uint8_t, 4>> colours;  // RGBA; empty if the shape has none (white)
 		std::vector<float2> uvs;
 		std::vector<std::array<uint16_t, 4>> boneIndices;
 		std::vector<std::array<float, 4>> boneWeights;

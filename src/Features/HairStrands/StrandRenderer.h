@@ -30,6 +30,17 @@ namespace Strands
 	};
 	static_assert(sizeof(SkinnedPoint) == 48);
 
+	/** @brief Mirrors SkinnedCard in HairStrands/Common.hlsli. */
+	struct SkinnedCard
+	{
+		float3 position;
+		float3 previousPosition;
+		uint32_t normal;
+		uint32_t tangent;
+		uint32_t bitangent;
+	};
+	static_assert(sizeof(SkinnedCard) == 36);
+
 	/** @brief Mirrors cbuffer StrandDraw (b7) in HairStrands/StrandLighting.hlsl. */
 	struct alignas(16) StrandDrawCB
 	{
@@ -66,9 +77,9 @@ namespace Strands
 	struct alignas(16) CardDrawCB
 	{
 		float3 eyeDelta;  // skinning camera to this pass's camera
-		uint32_t boneCount;
-		float3 previousEyeDelta;
 		float pad0;
+		float3 previousEyeDelta;
+		float pad1;
 		float4 texcoordOffset;  // the material's UV offset (xy) and scale (zw)
 	};
 	STATIC_ASSERT_ALIGNAS_16(CardDrawCB);
@@ -177,8 +188,9 @@ namespace Strands
 	struct RenderSettings
 	{
 		bool autoConvert = true;
-		bool useCache = true;       // look conversions up in the asset cache, and add new ones
-		float flyawayScale = 1.0f;  // scales the frizz and flyaways of hair without a style of its own
+		HairLook look = HairLook::Cards;  // of hair without a style of its own
+		bool useCache = true;             // look conversions up in the asset cache, and add new ones
+		float flyawayScale = 1.0f;        // scales the frizz and flyaways of hair without a style of its own
 		bool playerOnly = false;
 		uint32_t maxActors = 6;
 		float densityScale = 1.0f;
@@ -223,6 +235,8 @@ namespace Strands
 		uint32_t pointsPerStrand = 0;
 		uint32_t activeStrands = 0;
 		uint32_t subdivisions = 0;
+		bool drawn = false;    // converted hair is drawn in place of the game's
+		bool carried = false;  // its cards, carried by the strands
 		float distance = 0.0f;
 	};
 
@@ -324,6 +338,14 @@ namespace Strands
 		 * depth prepass; its alpha-tested layer has both, as alpha-tested hair does.
 		 */
 		static bool DrawsTwin(const Instance& a_layer, const Instance& a_twin);
+		/**
+		 * @brief Draws a hair whose cards the strands carry in the pass being set up, in place of the pass's own
+		 * draw: every pass of such hair draws it, with that pass's state. False if its shaders are not ready;
+		 * the pass then draws the game's cards.
+		 */
+		bool SetupCarried(RE::BSRenderPass* a_pass, Instance& a_hair, RE::BSGeometry* a_geometry, RE::NiSkinInstance* a_skin, bool a_depthOnly, Instance* a_shape = nullptr, const HairOrnament* a_ornament = nullptr);
+		/** @brief SetupCarried for a_shape if it is worn on a hair and goes with it (WearOrnament); false if it draws as the game has it. */
+		bool SetupOrnament(RE::BSRenderPass* a_pass, Instance& a_shape, RE::BSGeometry* a_geometry, bool a_depthOnly);
 		/** @brief True if a_instance drew strands this frame or the last. */
 		static bool DrawsStrands(const Instance& a_instance);
 		/** @brief The shape that converts a_hosted's hair (the first of its group, same actor, same mesh counts), if seen. */
@@ -352,8 +374,11 @@ namespace Strands
 		 * @return The palette's bone count with the chains.
 		 */
 		uint32_t SimulateChains(Instance& a_instance, std::vector<float4>& io_palette, uint32_t a_bones, const float3& a_eye);
-		/** @brief Draws the cards a hair keeps, with the pass's state; a_depthOnly: their alpha-tested depth only. */
-		void DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly);
+		/**
+		 * @brief Draws a hair's cards (Asset::cardVertices) with the pass's state; a_depthOnly: their alpha-tested depth only.
+		 * With a_shape and a_ornament, that shape worn on the hair, in place of the hair's own cards.
+		 */
+		void DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly, Instance* a_shape = nullptr, const HairOrnament* a_ornament = nullptr);
 		/** @brief The shader once compiled (null until then); requests the compile on first call. a_failure is logged if it fails. */
 		winrt::com_ptr<ID3D11ComputeShader> EnsureComputeShader(ComputeShader& a_slot, const wchar_t* a_path, const char* a_entry, const char* a_failure);
 		bool EnsureSkinShader();
@@ -398,7 +423,7 @@ namespace Strands
 		 */
 		void GatherColliders(Instance& a_instance, RE::NiSkinInstance* a_skin, const std::vector<float4>& a_palette, uint32_t a_bones) const;
 		/** @brief Draws the strands with the bound pass state; a_depthOnly draws depth alone, and only if the pass writes depth. */
-		void Draw(Instance& a_instance, ShaderVariant& a_variant, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly);
+		void Draw(Instance& a_instance, ShaderVariant* a_variant, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly);
 		ID3D11RasterizerState* GetNoCullState(ID3D11RasterizerState* a_current);
 		/** @brief The pass's depth state with writes on and an equal test widened to less/greater-equal. */
 		ID3D11DepthStencilState* GetStrandDepthState(ID3D11DepthStencilState* a_current);
@@ -416,6 +441,15 @@ namespace Strands
 		// Discovery can visit each sibling from every shape on a shared atlas.
 		// Cache only for this frame, never retaining the geometry itself.
 		std::unordered_map<RE::BSGeometry*, uint64_t> shapeSignatures;
+		/** The hair a shape is worn on, by the shape's geometry (compared, never read). */
+		struct OrnamentHost
+		{
+			RE::BSGeometry* hair = nullptr;
+			const RE::NiSkinInstance* skinInstance = nullptr;  // the shape's, to tell another at the same address
+			uint32_t vertexCount = 0;
+			uint32_t id = 0;  // HairOrnament::id
+		};
+		std::unordered_map<RE::BSGeometry*, OrnamentHost> ornamentHosts;
 		std::unordered_map<std::string, std::shared_ptr<Asset>> assets;
 		std::unordered_map<std::string, StrandStyle> overrides;  // by HairKey::ToString()
 		std::vector<std::shared_ptr<Asset>> jobQueue;            // waiting for a free worker
@@ -427,6 +461,7 @@ namespace Strands
 
 		std::mutex computeShaderMutex;
 		ComputeShader skinShader;
+		ComputeShader cardSkinShader;
 		ComputeShader simShader;
 		ComputeShader gridShader;
 		std::unique_ptr<Buffer> guideGrid;
@@ -454,6 +489,8 @@ namespace Strands
 		// The pass between OnSetupGeometry and OnRestoreGeometry.
 		RE::BSRenderPass* currentPass = nullptr;
 		Instance* currentInstance = nullptr;
+		const HairOrnament* currentOrnament = nullptr;  // the part of currentInstance's asset worn as currentShape, if that is drawn
+		Instance* currentShape = nullptr;
 		ShaderVariant* currentVariant = nullptr;
 		bool currentDepthOnly = false;  // a Utility pass: the strands' depth, if it writes depth
 		bool cardsHidden = false;

@@ -1,7 +1,17 @@
 # Hair Strands
 
-Converts hair card meshes into strands at runtime and draws them inside the hair's own
-lighting pass, in place of the cards. Personal feature, added 2026-09-28 (Alpha).
+Makes hair move. Hair card meshes are converted into strands at runtime; the strands are simulated
+and either carry the hair's own cards or are drawn in place of them. Personal feature, added
+2026-09-28 (Alpha).
+
+A style's **Appearance** (`HairLook`) says which:
+
+-   **Original cards, moving** (`Cards`, the default): the game draws the hairstyle exactly as its
+    artist made it, texture, layering and tips included, and unseen strands move every vertex. At
+    rest nothing differs from the game's own hair. See [Carried cards](#carried-cards-cardskincshlsl-cardlightinghlsl).
+-   **Strands** (`Strands`): ribbons grown from the cards are drawn instead. Hair with a style of its
+    own or a `.skhair` from the designer keeps the appearance saved with it. What follows about
+    strand drawing, strand counts and strand shape is about this one.
 
 The first in-game run (2026-09-28, `0-1-0`) showed three faults, fixed in `0-1-1`:
 
@@ -329,6 +339,18 @@ going once something, usually a contact, had knocked it out of its shape:
 51 meshes on one player had coarsened its collision mesh from 1.25 to 2.81-unit cells. Update the
 plugin and shaders together. Not tested in game.
 
+`0-21-0` (2026-12-22) is the first version driven by on/off comparisons in the game itself, on some
+sixty NPCs in motion. What they showed:
+
+-   *Bones.* The vertex data all partitions of a skin share holds the skin instance's bone numbers. They
+    were read as positions in the partition's own bone list, which is the same for a shape with one
+    partition and wrong for many with more: hairlines stood off the head, and parts of armour collided
+    where they were not.
+-   *See-through hair.* Vertex colours the material does not use, cards coming through the ones over them,
+    and a second layer in an NPC's face mesh that its record does not list and the game drew unmoved.
+-   *Hair through clothes.* The field had gaps inside the body where hair stayed, and linings and skin
+    under clothes told hair that got in that it was outside.
+
 Earlier builds are build-verified, and the generator fixes are checked on real meshes (see
 [Verifying changes](#verifying-changes)). Work through
 [Unverified assumptions](#unverified-assumptions) first.
@@ -486,6 +508,10 @@ these hold:
    to a worn model or uses a hair or long-hair partition. Shape names indicating collision
    proxies, accessories, braids or locs are excluded, including when grouping siblings.
    A name covering an entire mixed hairstyle can keep loose hair as cards too.
+   `StrandStyle.cpp` sorts names into three: collision proxies are never touched (`IsProxyName`);
+   pins, ties, beads and jewellery are not hair but can be worn on it (`IsOrnamentName`); braids and
+   locs (`IsWovenName`) are left out of the Strands look only, unless a style asks for them. With
+   the cards look they convert like any hair, and swing.
 
 An extra hairline part keeps its original geometry unless a matching strand draw replaces
 it. A match needs the same actor, diffuse and signature of positions, UVs, triangles,
@@ -493,6 +519,10 @@ bone names, bind origins and skin influences. This also applies to two primary H
 shapes. Vertex counts alone cannot distinguish mirrored locks. Reordered copies can
 remain visible. When the matching layer is alpha-tested and the primary is blended,
 the alpha-tested passes draw the strands for depth and deferred lighting.
+
+An NPC's face mesh can hold a hair layer the NPC's record does not list. One hair-tinted, with alpha,
+and with the diffuse texture or the vertex count of the NPC's Hair part is taken for part of it
+(`FindUnlistedHair`).
 
 Since `0-8-0` a hair split into several shapes on one texture converts as one, as the hair
 designer converts it (`FindShapeGroup`): the shapes that pass the checks above under the same
@@ -505,6 +535,20 @@ and back as cards whenever it does not (past the LOD distance, over budget, fadi
 skinned to a bone the first shape is not converts on its own. Converting together matters for
 hair built in layers: an under-layer can merge onto the hair it lies on only when both are in
 the same conversion. The asset key lists the hosted shapes.
+
+A hairstyle can also come as several head parts: a main part and its *extra* parts (HDPT `HNAM`).
+With the cards look:
+
+-   An extra part on the same texture with the same alpha mode that hangs off the head
+    (`HangsOffHead`: a vertex over 14 units from the head bone, or no head bone in its skin at all) is
+    the hairstyle's own braid or tail. It joins the main part's group and is converted with it, its
+    bones the host lacks standing in as the nearest the host has.
+-   Any other shape worn with the hair (beads, ribbons, a second set of bangs on another texture) is an
+    *ornament* (`HairOrnaments.cpp`). Pieces of it lying on hair that moves are carried by the same
+    strands as the hair under them: small ones as rigid wholes, large ones vertex by vertex. A circlet,
+    horns or a scalp cap lies on still hair and stays with the head. An ornament keeps its own
+    material and is drawn in its own passes; its vertices follow the hair's own in the same buffers.
+    Ornaments are worked out at every load and are not in the cache.
 
 Within a converted hair, since `0-7-0`, only loose hair becomes strands. Braids, twists, ties,
 buns and the hair pulled tight into them keep their cards, and braids hanging free swing on
@@ -744,7 +788,10 @@ always uses its full skinning.
         and a plate thinner than a cell slips between them. A two-sided material is one sheet,
         turned to face out as most of its area does. Triangles with edges longer than two merge
         cells (2.5 units at first) are split. Each triangle gets an inside band (below).
-        Triangles on a vertex with no bone weight are left out: the GPU would skin it to the
+        Of all that is worn, only the outermost is kept (`KeepOutermost`): a face from which at most 2 of 16
+        rays get out past everything worn looks into a shut space, and a lining or skin under a
+        shirt would tell hair in there that it is outside. An arm shuts in nothing but itself, as it hangs
+        where it does only in the pose the mesh was copied in. Triangles on a vertex with no bone weight are left out: the GPU would skin it to the
         camera. Past 65,536 triangles the vertices are merged 1.5 times further apart, up to
         three times. The split length grows with the merge cell; at a fixed length the splits
         brought the triangles back. Still over the budget, the meshes last in the list lose
@@ -753,7 +800,9 @@ always uses its full skinning.
         skinned with its sources' bones this frame and last; each triangle splatted into the
         cells within 2 cells of it, and into the cells up to its inside band straight behind it
         (within 45°); then per cell, from its nearest triangle, the signed distance and the
-        surface's move over the frame. The grid is in the actor's own axes,
+        surface's move over the frame. A cell no triangle reached looks along the grid's six ways: if
+        the first cells reached lie inside on at least four, it does too (`MeasureDeep`). Such
+        gaps run along folds (an armpit) and through the middle of thick parts. The grid is in the actor's own axes,
         1.25 units a cell at its scale, snapped so cells stay fixed on the actor. It covers what
         the hair can reach (its furthest strand point from the skull centre, stretched 20%, plus
         2 units) where the body is. Every hair of an actor shares its field.
@@ -782,7 +831,8 @@ always uses its full skinning.
         back by as much, and one that was too near already climbs out at 10 units/s (`ClimbSpeed`):
         the field jumps where the nearest surface changes, and a point put out of such a depth at
         once would load the strand like a spring. The clearance is how far its target lies, between 0.14 and 0.35 units, so a styled
-        shape resting on the body rests as styled, and one styled into armour lies on the armour,
+        shape (up to 0.9 for strands that carry cards, about half a lock's thickness)
+        resting on the body rests as styled, and one styled into armour lies on the armour,
         however deep its target lies. Deep inside, the field is more often wrong (past a thin part,
         beyond its near side's reach, over an open neck) than the point is that deep, and pushing it
         out would throw it through the part: the push fades from 1 unit deep to none at 2.5
@@ -800,6 +850,10 @@ always uses its full skinning.
         normal there faces the other way, the point goes back there, on that side. Only inside: in
         a crease (an arm against the side) the nearest surface changes sides with nothing gone
         through.
+    -   *Sunk strands.* Hair styled for a bare neck can lead through a collar, and an arm can close on a
+        lock. A strand that starts, or has lain for a second, deeper in the body than 1.75 units or through one of
+        its surfaces (`ThroughBody`) is laid out anew over the body from its styled shape (`LayOut`) and drawn
+        there over a quarter of a second, once until something moves it again.
     -   *Followers.* Every drawn point but a strand's first two is kept off the field once more
         in `StrandSkin.cs.hlsl`, as far as its own target lies; its previous position against
         last frame's surface (this frame's, taken back by its move).
@@ -840,9 +894,42 @@ integer atomics on the four corners of the tetrahedron round each point keep the
 of order. It is rebuilt between the steps of slow frames. It needs collision on and physics at
 Advanced; assets with over 4,096 guides, and any hair while the shader compiles, go without.
 
+### Carried cards (`CardSkin.cs.hlsl`, `CardLighting.hlsl`)
+
+With the cards look the converter returns the whole mesh, its triangles divided finely enough to bend,
+and the simulated guides alone as strands
+([Hair cards to strands, Carried cards](hair-cards-to-strands.md#carried-cards-carrycards)). Each
+vertex names up to six guides, how much of each it takes, how far along each it lies, and how much
+of their motion it takes (`share`). `CardSkin.cs.hlsl` skins it as the game does and moves it as the
+guides have moved *and turned* from their styled places, then keeps it out of the head, off the
+body and off kept cards. With no motion the offset is exactly zero. Last frame's result gives motion
+vectors.
+
+Cards lie on one another, and where they are pressed that order must stay, or the ones below show
+through. So a push never flattens them:
+
+-   On the head a card keeps part of its styled height however hard it is pressed: three quarters of the first
+    1.5 units, 0.3 of the rest. Cards lying on the scalp take 0.35 of their guides' motion, and all
+    of it from 3.5 units up.
+-   On the body it keeps 0.4 of its clearance, and is never nearer than 0.4 units (`BodyFloor`):
+    between two vertices a card is flat and a shoulder is round. The push goes in up to three steps, as
+    over a fold the way out turns, along a slope taken over a whole cell. It is believed deeper than a
+    strand's (fading from 4.5 units to none at 7.5), since a card is placed, not thrown.
+-   A card styled inside the jaw or neck stays there until its guides move it.
+
+`CardLighting.hlsl` draws the moved cards in every pass that draws the hair (depth prepass, G-buffer,
+blended layers) with the material's own technique, so the hair is lit as the game's cards are. Vertex
+colours count only where the material uses them: some hairs hold zero alpha in a stream nothing
+reads.
+
+A braid is one guide through its middle (`RopeChains`), simulated with the rest of the hair. Being
+thick it is stiffer: `StrandInfo::Stiffness` scales the style's stiffness by the braid's thickness
+to the power 2/3 (as the length at which a beam bends under its weight does), up to 2.5 times. The
+CPU chains below are for the Strands look.
+
 ### Chains (hanging braids)
 
-A braid, plait or bound tail hanging free is kept as cards and skinned to a chain of joints
+With the Strands look, a braid, plait or bound tail hanging free is kept as cards and skinned to a chain of joints
 (`CardsToStrands::ChainCurve`, at most 16 joints, 16 chains per hair). `ChainSimulator` runs it on
 the CPU in `StrandRenderer::SimulateChains` as the same rod, on the same clock, with its own
 settings (`braidStiffness`, `braidDamping`, `braidInertia`, `braidGravity`). Joints lying on the
@@ -1113,6 +1200,13 @@ permutation bit.
         on it without shaking; 96 waves and coils shaken hard all come to rest, on their own and on a
         shoulder; cohesion keeps neighbours together.
     -   `chain_check.cpp` does the same for hanging braids.
+    -   `carry_check.cpp mesh.ctsm...` converts hairs for the cards look, shakes the head hard for 2.5 s and
+        measures how far the cards' edges stretch and how often a card comes through the one over
+        it. It fails a hair whose cards are not the mesh's own, of which 4% of the edges reach 1.5 times
+        their length, or whose cards come through a quarter of the time. Run it over many hairs: one hairstyle
+        breaking says more than the average.
+    -   `ornament_check.cpp hair.ctsm shape.ctsm...` puts shapes on a converted hair and prints how much of
+        each goes with it, and what tears.
     -   `gpu_check.cpp` runs `GuideGrid`, `StrandSim`, `StrandSkin` and `StrandLighting`'s vertex shader
         on D3D11 WARP through the same frames as the C++ solver, with and without cohesion,
         contacts and wind, and compares guides, followers and motion vectors. A strand a second C++
@@ -1138,7 +1232,7 @@ permutation bit.
     seeding and UV exclusion. Check strand *length*, not just validity: an early
     double-sided test passed while making 1.5-unit stubs. Eight generations take 0.25 s.
 -   Real meshes: a small Python NIF reader dumps a skinned shape (positions, UVs, normals,
-    bone weights mapped through the partition bone lists, triangles, bone names and bind
+    bone weights, triangles, bone names and bind
     origins) for the same harness. Measure strand lengths against the mesh's bounding box
     (looping streamlines) and each point's distance to the nearest mesh vertex (clumping or
     lift pulling strands off the hair). On 2026-09-28, KS Simonne went from 6-16 strands at
@@ -1213,8 +1307,9 @@ Check these first in game:
     overlays). A hair not listed there keeps its cards.
 -   The previous-frame convention (relative to `previousPosAdjust`) matches the game's
     skinned motion vectors. A mismatch would show as ghosting on moving hair with TAA or DLSS.
--   Motion (`0-20-1`) is checked against its C++ reference and over real bodies and armour on a
-    software device, not in game.
+-   Motion is checked against its C++ reference, over real bodies and armour on a software device, and
+    since `0-21-0` in game on turning NPCs. An arm lifted into long hair can hide the ends of a lock in its
+    sleeve for a moment.
     Standing still, hair should lie exactly as styled. Walking, long hair sways with a second or
     so to come to rest; a camera snap turns it with the head; jumping off something high lifts it.
     Hair that trembles at rest points at a contact (the body field against the styled shape);

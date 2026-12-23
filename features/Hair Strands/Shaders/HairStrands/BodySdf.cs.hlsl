@@ -19,6 +19,9 @@
 //    out, and one beside a forearm is not taken for the inside of its far side. A triangle with
 //    nothing solid behind it (band 0: an open shell's edge, a sheet) has no inside: it reaches
 //    OutsideBand on both sides and the field is the distance either side of it.
+//  - The inside bands leave gaps in the body's inside, along its folds (an armpit) and in the middle of
+//    its thickest parts. Finalize fills them (MeasureDeep), or hair in one would be left there while the
+//    hair beside it is pushed out.
 //  - Each cell also stores the surface's move over the frame at its closest point, for the steps
 //    between frames and for contact, and a weight: 1 where the field has a value, 0 elsewhere, so
 //    linear filtering averages only cells with values.
@@ -89,6 +92,11 @@ RWTexture3D<float2> SurfaceOut : register(u3);  // (signed distance x W, W)
 #define BODY_SDF_TRIANGLE_BITS 20
 #define BODY_SDF_TRIANGLE_MASK 0xFFFFF
 #define BODY_SDF_DISTANCE_STEPS 4095.0
+
+// How far a cell no triangle reached looks for one that is (cells), and how many of its six ways may
+// lead nowhere if it is to lie deep in the body: out at the neck, and on down past the grid's end.
+static const int DeepReach = 10;
+static const uint DeepOpen = 2;
 
 namespace HairStrandsBody
 {
@@ -290,38 +298,83 @@ namespace HairStrandsBody
 	}
 };
 
+namespace HairStrandsBody
+{
+	// The signed distance (cells) from a_cell's centre to its nearest triangle, a_key's, and the
+	// surface's move over the frame at the closest point.
+	float Measure(int3 a_cell, uint a_key, out float3 o_move)
+	{
+		const uint4 corners = Triangles[min(a_key & BODY_SDF_TRIANGLE_MASK, TriangleCount - 1)];
+		const SkinnedCollisionVertex a = SkinnedIn[corners.x];
+		const SkinnedCollisionVertex b = SkinnedIn[corners.y];
+		const SkinnedCollisionVertex c = SkinnedIn[corners.z];
+		const float3 centre = float3(a_cell) + 0.5;
+		float3 weights;
+		const float3 closest = ClosestOnTriangle(centre, a.Position, b.Position, c.Position, weights);
+		const float3 offset = centre - closest;
+		const float distance = length(offset);
+		const float3 faceNormal = SafeNormalize(cross(b.Position - a.Position, c.Position - a.Position), float3(0.0, 0.0, 1.0));
+		const float3 vertexNormal = SafeNormalize(weights.x * a.Normal + weights.y * b.Normal + weights.z * c.Normal, faceNormal);
+		const bool inside = InsideBand(corners.w) > 0.0 && distance > 1e-4 && dot(offset, vertexNormal) < InsideCos * distance;
+
+		const float3 previous = weights.x * a.PreviousPosition + weights.y * b.PreviousPosition + weights.z * c.PreviousPosition;
+		o_move = mul(GridToWorldAxes(), closest - previous);
+		if (!(length(o_move) <= MaxMotion))
+			o_move = 0;
+		return inside ? -distance : distance;
+	}
+
+	// The same for a cell no triangle reached, if it lies deep in the body: false if it does not. The
+	// nearest cells along the grid's axes that one did reach tell. In the open they lie in front of
+	// their surfaces, or there are none; in the middle of a trunk, or where an arm meets it, behind
+	// them, but for one way that may lead out at a neck. It lies as deep as the nearest of them is, and
+	// as far again as it is from there.
+	bool MeasureDeep(int3 a_cell, out float o_distance, out float3 o_move)
+	{
+		o_distance = -1e6;
+		o_move = 0;
+		uint open = 0;
+		[loop] for (uint way = 0; way < 6; ++way)
+		{
+			const int3 step = int3(uint3(way >> 1, way >> 1, way >> 1) == uint3(0, 1, 2)) * ((way & 1) ? 1 : -1);
+			bool behind = false;
+			[loop] for (int k = 1; k <= DeepReach; ++k)
+			{
+				const int3 cell = a_cell + step * k;
+				if (any(cell < 0) || any(cell >= (int3)GridSize))
+					break;
+				const uint key = Cells[cell];
+				if (key == BODY_SDF_EMPTY)
+					continue;
+				float3 move;
+				const float distance = Measure(cell, key, move);
+				behind = distance < 0.0;
+				if (behind && distance - k > o_distance) {
+					o_distance = distance - k;
+					o_move = move;
+				}
+				break;
+			}
+			open += behind ? 0 : 1;
+			if (open > DeepOpen)
+				return false;
+		}
+		return true;
+	}
+}
+
 // Per cell: the signed distance to its nearest triangle, and the surface's move over the frame at the
-// closest point; nothing (weight 0) where no triangle reached.
+// closest point; nothing (weight 0) where no triangle reached, but deep in the body.
 [numthreads(4, 4, 4)] void Finalize(uint3 dispatchID : SV_DispatchThreadID) {
 	if (any(dispatchID >= GridSize))
 		return;
 	const uint key = Cells[dispatchID];
-	float4 motion = 0;
-	float2 surface = 0;
-	if (key != BODY_SDF_EMPTY) {
-		const uint4 corners = Triangles[min(key & BODY_SDF_TRIANGLE_MASK, TriangleCount - 1)];
-		const SkinnedCollisionVertex a = SkinnedIn[corners.x];
-		const SkinnedCollisionVertex b = SkinnedIn[corners.y];
-		const SkinnedCollisionVertex c = SkinnedIn[corners.z];
-		const float3 centre = float3(dispatchID) + 0.5;
-		float3 weights;
-		const float3 closest = HairStrandsBody::ClosestOnTriangle(centre, a.Position, b.Position, c.Position, weights);
-		const float3 offset = centre - closest;
-		const float distance = length(offset);
-		const float3 faceNormal = HairStrandsBody::SafeNormalize(cross(b.Position - a.Position, c.Position - a.Position), float3(0.0, 0.0, 1.0));
-		const float3 vertexNormal = HairStrandsBody::SafeNormalize(weights.x * a.Normal + weights.y * b.Normal + weights.z * c.Normal, faceNormal);
-		const bool solid = HairStrandsBody::InsideBand(corners.w) > 0.0;
-		const bool inside = solid && distance > 1e-4 && dot(offset, vertexNormal) < InsideCos * distance;
-
-		const float3x3 toWorld = HairStrandsBody::GridToWorldAxes();
-		const float3 previous = weights.x * a.PreviousPosition + weights.y * b.PreviousPosition + weights.z * c.PreviousPosition;
-		float3 move = mul(toWorld, closest - previous);
-		const float moveLength = length(move);
-		if (!(moveLength <= MaxMotion))
-			move = 0;
-		motion = float4(move, 1.0);
-		surface = float2((inside ? -distance : distance) * CellSize, 1.0);
-	}
-	MotionOut[dispatchID] = motion;
-	SurfaceOut[dispatchID] = surface;
+	float distance;
+	float3 move;
+	bool known = true;
+	[branch] if (key != BODY_SDF_EMPTY)
+		distance = HairStrandsBody::Measure(dispatchID, key, move);
+	else known = HairStrandsBody::MeasureDeep(dispatchID, distance, move);
+	MotionOut[dispatchID] = known ? float4(move, 1.0) : 0.0;
+	SurfaceOut[dispatchID] = known ? float2(distance * CellSize, 1.0) : 0.0;
 };

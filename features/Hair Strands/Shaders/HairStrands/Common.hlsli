@@ -18,7 +18,8 @@ namespace HairStrands
 		uint Binding;  // own arc fraction (unorm16) | fractional guide index (5.11) << 16
 	};
 
-	// A vertex of the cards kept as cards (braids, ties, the hair gathered into them).
+	// A vertex of the cards drawn: kept cards (braids, ties, the hair gathered into them), which go
+	// with their bones, and hair carried by strands.
 	struct CardVertex
 	{
 		float3 Position;  // bind pose, skin space
@@ -29,9 +30,41 @@ namespace HairStrands
 		uint Bones01;      // palette bones, 16 bits each: skin-instance bones, then chain joints
 		float3 Bitangent;  // the second row
 		uint Bones23;
-		uint Weights;  // four unorm8 weights
-		uint3 Pad;
+		uint Weights;    // four unorm8 weights
+		uint Guides[3];  // the six simulated strands that carry it, 16 bits each
+		uint Along[3];   // where along each it is, in points, 5.11 bits each
+		uint Follow[2];  // how much of each, six unorm8 (0: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
+		uint Color;      // RGBA8
 	};
+
+	// A card vertex as drawn (CardSkin.cs.hlsl).
+	struct SkinnedCard
+	{
+		float3 Position;          // camera-relative, this frame
+		float3 PreviousPosition;  // relative to the previous frame's camera
+		uint Normal;              // PackDirection
+		uint Tangent;
+		uint Bitangent;
+	};
+
+	// Unit vectors as two snorm16 on an octahedron unfolded to a square.
+	uint PackDirection(float3 a_n)
+	{
+		float2 p = a_n.xy / max(abs(a_n.x) + abs(a_n.y) + abs(a_n.z), 1e-9);
+		if (a_n.z < 0.0)
+			p = (1.0 - abs(p.yx)) * (p >= 0.0 ? 1.0 : -1.0);
+		const int2 q = (int2)round(clamp(p, -1.0, 1.0) * 32767.0);
+		return (q.x & 0xFFFF) | (q.y << 16);
+	}
+
+	float3 UnpackDirection(uint a_packed)
+	{
+		const float2 p = float2((int)(a_packed << 16) >> 16, (int)a_packed >> 16) / 32767.0;
+		float3 n = float3(p, 1.0 - abs(p.x) - abs(p.y));
+		if (n.z < 0.0)
+			n.xy = (1.0 - abs(n.yx)) * (n.xy >= 0.0 ? 1.0 : -1.0);
+		return normalize(n);
+	}
 
 	struct StrandInfo
 	{
@@ -44,6 +77,7 @@ namespace HairStrands
 		float CurlShift;   // added to the distance from the root its waves and curls are drawn from
 		uint NearGuides;   // two more guides it follows, 16 bits each,
 		uint NearWeights;  // and how much (unorm16 each); the first guide has the rest
+		float Stiffness;   // scales the style's stiffness: a braid stands out further than loose hair
 	};
 
 	struct SkinnedPoint
@@ -61,16 +95,16 @@ namespace HairStrands
 	// for any camera.
 	struct GuidePoint
 	{
-		float4 Rotation;    // transported frame from the target to the drawn curve
-		float3 Position;    // at the last step
-		float Hold;         // the rest point's: 0 swings freely, 1 stays where it is styled
-		float3 Velocity;    // units/s
-		float Restarted;    // 1 if the strand restarted at its targets this frame
-		float3 StepOffset;  // Position - target at the last step
-		float Pad0;
+		float4 Rotation;            // transported frame from the target to the drawn curve
+		float3 Position;            // at the last step
+		float Hold;                 // the rest point's: 0 swings freely, 1 stays where it is styled
+		float3 Velocity;            // units/s
+		float Restarted;            // 1 if the strand restarted at its targets this frame
+		float3 StepOffset;          // Position - target at the last step
+		float StillSteps;           // of the strand: how long it has lain still out of its place, then how far on its way back it is (StrandSim.cs.hlsl)
 		float3 PreviousStepOffset;  // the same at the step before
-		float Pad1;
-		float3 Offset;  // drawn this frame: the step offsets interpolated to the frame
+		float SunkSteps;            // of the strand: how long it has lain deep in the body, then how far it is drawn out over it
+		float3 Offset;              // drawn this frame: the step offsets interpolated to the frame
 		float Pad2;
 		float3 PreviousOffset;  // drawn last frame (motion vectors)
 		float Pad3;

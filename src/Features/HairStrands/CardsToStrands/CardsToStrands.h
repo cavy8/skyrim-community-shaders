@@ -158,6 +158,7 @@ namespace CardsToStrands
 		// first and second rows of its TBN); empty if the mesh has none. Only the cards kept as cards use them.
 		std::vector<Vec3> tangents;
 		std::vector<Vec3> bitangents;
+		std::vector<std::array<uint8_t, 4>> colours;  // RGBA; empty: white
 		std::vector<Vec2> uvs;
 		std::vector<std::array<uint16_t, 4>> boneIndices;  // may be empty: every point on bone 0
 		std::vector<std::array<float, 4>> boneWeights;
@@ -296,6 +297,10 @@ namespace CardsToStrands
 		// fill above are for hair growing from a tie or a braid's end (round its own card guides,
 		// as clumps), and for area seeding; clumpSize also spaces the card guides traced.
 		GroomSettings groom;
+		// Keep every card, and let the strands carry them: the result's cards are the whole mesh in
+		// its own triangle order, divided finely enough to bend, and its strands are the simulated
+		// ones alone, not meant to be seen. Off, strands stand in for the loose hair's cards.
+		bool carryCards = false;
 	};
 
 	namespace Limits
@@ -339,6 +344,8 @@ namespace CardsToStrands
 		float clumpRandom = 0.0f;  // uniform [0, 1), shared by a clump
 		uint32_t cardGuide = 0;    // the card guide it was grown around, or (grown from guides) its guide was made from
 		bool scalpRooted = false;  // its root lies on the fitted scalp
+		int32_t chain = -1;        // Settings::carryCards: the hanging braid (ChainCurve) it is the middle of
+		float stiffness = 1.0f;    // scales StrandMotion::stiffness: a braid stands out further than loose hair, by its thickness
 		// Grown from guides (Grower): the cell of the surface it grew from, stable whatever the
 		// guides, and the guide it takes most after (Result::groomGuides). kNone otherwise.
 		uint32_t cell = kNone;
@@ -431,6 +438,8 @@ namespace CardsToStrands
 	/** @brief A vertex of the cards kept as cards (Region::Cards and Chain), skinned for drawing. */
 	struct CardVertex
 	{
+		static constexpr size_t kGuides = 6;
+
 		Vec3 position;  // bind pose
 		Vec3 normal;
 		Vec3 tangent;    // CardMesh::tangents, else along U
@@ -438,7 +447,17 @@ namespace CardsToStrands
 		Vec2 uv;
 		std::array<uint16_t, 4> bones{};  // mesh bones, or chain joints from Result::chainBoneBase
 		std::array<float, 4> weights{};
-		uint32_t source = 0;  // the mesh vertex it copies
+		std::array<uint8_t, 4> colour{ 255, 255, 255, 255 };  // CardMesh::colours
+		uint32_t source = 0;                                  // the mesh vertex it copies
+		// Settings::carryCards: the simulated strands that carry it, where along each (in points,
+		// 0 at the root) and how much of each. All 0: it goes with its bones alone.
+		std::array<uint32_t, kGuides> guides{};
+		std::array<float, kGuides> along{};
+		std::array<float, kGuides> guideWeights{};
+		float hold = 1.0f;   // StrandPoint::hold
+		float share = 0.0f;  // how much of those strands' motion it takes: less near hair that stays
+
+		bool Carried() const { return guideWeights[0] > 0.0f; }
 	};
 
 	/**
@@ -589,8 +608,8 @@ namespace CardsToStrands
 	 */
 	float LyingHold(float a_up, float a_height);
 
-	/** Raise when Convert gives other hair for the same mesh and settings: hair converted before is then converted again (AssetCache). */
-	inline constexpr uint32_t kConverterVersion = 1;
+	/** Raise when Convert gives other hair for the same mesh and settings, or meshes are read otherwise: hair converted before is then converted again (AssetCache). */
+	inline constexpr uint32_t kConverterVersion = 7;
 
 	/**
 	 * @brief Converts a hair-card mesh into strands. Pure CPU, no global state; safe on any thread.

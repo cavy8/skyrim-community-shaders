@@ -34,10 +34,14 @@ namespace Strands
 		float curlShift = 0.0f;       // added to the distance its waves and curls are drawn from (CardsToStrands::Strand::curlShift)
 		uint32_t nearGuides = 0;      // two more guides it follows, 16 bits each,
 		uint32_t nearWeights = 0;     // and how much (unorm16 each); the first guide has the rest
+		float stiffness = 1.0f;       // scales the style's stiffness (CardsToStrands::Strand::stiffness)
 	};
-	static_assert(sizeof(StrandInfo) == 36);
+	static_assert(sizeof(StrandInfo) == 40);
 
-	/** @brief Mirrors CardVertex in HairStrands/Common.hlsli: a vertex of the cards kept as cards (braids, ties, gathered hair). */
+	/**
+	 * @brief Mirrors CardVertex in HairStrands/Common.hlsli: a vertex of the cards drawn. Those of kept
+	 * cards (braids, ties, gathered hair) go with their bones; hair carried by strands goes with those too.
+	 */
 	struct CardVertex
 	{
 		float3 position;  // bind pose, skin space
@@ -48,12 +52,26 @@ namespace Strands
 		uint32_t bones01;  // palette bones 0 and 1 (16 bits each): skin-instance bones, then chain joints
 		float3 bitangent;  // the second row
 		uint32_t bones23;
-		uint32_t weights;  // four unorm8 weights
-		uint32_t pad0;
-		uint32_t pad1;
-		uint32_t pad2;
+		uint32_t weights;                                  // four unorm8 weights
+		std::array<uint32_t, 3> guides{};                  // the simulated strands that carry it (CardsToStrands::CardVertex), 16 bits each
+		std::array<uint32_t, 3> along{};                   // where along each it is, in points, 5.11 bits each
+		std::array<uint32_t, 2> follow{ 0, 0xFF000000u };  // how much of each, six unorm8 (none: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
+		uint32_t colour = 0xFFFFFFFFu;                     // RGBA8
+
+		bool Carried() const { return (follow[0] & 0xFFu) != 0; }
+
+		uint32_t Guide(size_t a_k) const { return (guides[a_k / 2] >> (16 * (a_k % 2))) & 0xFFFFu; }
 	};
-	static_assert(sizeof(CardVertex) == 80);
+	static_assert(sizeof(CardVertex) == 104);
+
+	/** @brief A shape worn on the hair (WearOrnament), drawn in its own passes with its own material. */
+	struct HairOrnament
+	{
+		uint32_t id = 0;           // the caller's name for the shape
+		uint32_t firstVertex = 0;  // of StrandAssetData::cardVertices, up to the next ornament's
+		uint32_t firstIndex = 0;   // of StrandAssetData::cardIndices
+		uint32_t indexCount = 0;
+	};
 
 	/** @brief A generated strand asset: strandCount strands of pointsPerStrand points each. */
 	struct StrandAssetData
@@ -78,11 +96,14 @@ namespace Strands
 		CardsToStrands::Stats conversion;  // how the card guides were bound to the scalp
 		CardsToStrands::PaintedCurl paintedCurl;
 
-		// The cards kept as cards (braids, ties, buns, the hair gathered into them), drawn in place
-		// of their part of the hair; and the chains the hanging braids among them swing on. A
+		// The cards drawn in place of the hair's own: with `carried`, all of them, moved by the
+		// strands, which are not drawn; else those kept as cards (braids, ties, buns, the hair
+		// gathered into them) beside the strands. And the chains the hanging braids among them swing on. A
 		// chain's joints are palette bones from chainBoneBase on, after the skin instance's.
+		bool carried = false;
 		std::vector<CardVertex> cardVertices;
 		std::vector<uint32_t> cardIndices;
+		std::vector<HairOrnament> ornaments;  // after the hair's own cards in both; not in the cache or a .skhair file
 		std::vector<CardsToStrands::ChainCurve> chains;
 		uint32_t chainBoneBase = 0;
 		uint32_t chainBoneCount = 0;
@@ -90,6 +111,8 @@ namespace Strands
 		std::string sourceFile;  // the .skhair file it was loaded from; empty if converted here
 
 		uint32_t StrandCount() const { return static_cast<uint32_t>(strands.size()); }
+		/** @brief How many of cardIndices are the hair's own cards. */
+		uint32_t HairIndexCount() const { return ornaments.empty() ? static_cast<uint32_t>(cardIndices.size()) : ornaments.front().firstIndex; }
 		void BindGuides();
 	};
 }

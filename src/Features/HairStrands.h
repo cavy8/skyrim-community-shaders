@@ -22,6 +22,7 @@ struct HairStrands : Feature
 	{
 		bool Enable = true;
 		bool AutoConvert = true;
+		uint Look = 0;              // Strands::HairLook of hair converted automatically
 		float FlyawayScale = 1.0f;  // of hair converted without a style of its own
 		bool PlayerOnly = false;
 		uint MaxActors = 6;
@@ -52,8 +53,8 @@ struct HairStrands : Feature
 	/** @brief Returns a description and list of key features for the UI summary. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.hair_strands.description", "Turns hair card meshes into individually rendered, lit and animated hair strands."),
-			{ T("feature.hair_strands.key_feature_1", "Automatic conversion that follows each hairstyle's texture flow"),
+		return { T("feature.hair_strands.description", "Makes hair move: simulated strands carry each hairstyle's own cards, or are drawn in their place."),
+			{ T("feature.hair_strands.key_feature_1", "Automatic conversion that keeps each hairstyle as its artist made it: loose hair swings, buns and ties hold, braids swing whole"),
 				T("feature.hair_strands.key_feature_2", "Straight, wavy, curly, coily and locs presets, tuned per hairstyle"),
 				T("feature.hair_strands.key_feature_3", "In-game hairstyle editor; authored styles can replace automatic conversion"),
 				T("feature.hair_strands.key_feature_4", "Follows the hair's bones and physics, and uses every hair lighting feature"),

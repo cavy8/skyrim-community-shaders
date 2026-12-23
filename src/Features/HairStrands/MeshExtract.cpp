@@ -47,8 +47,10 @@ namespace Strands
 				offset += 4;
 			}
 		}
-		if (a_desc.HasFlag(Vertex::VF_COLORS))
+		if (a_desc.HasFlag(Vertex::VF_COLORS)) {
+			layout.colour = static_cast<int32_t>(offset);
 			offset += 4;
+		}
 		if (a_desc.HasFlag(Vertex::VF_SKINNED)) {
 			layout.skinning = static_cast<int32_t>(offset);
 			offset += 12;
@@ -188,13 +190,8 @@ namespace Strands
 			}
 		}
 
-		// Triangles, and each vertex's partition (its bone indices are partition-local).
-		o_copy.vertexPartition.assign(vertexCount, -1);
-		o_copy.partitionBones.resize(partition->numPartitions);
 		for (uint32_t p = 0; p < partition->numPartitions; ++p) {
 			const auto& part = partition->partitions[p];
-			if (part.bones)
-				o_copy.partitionBones[p].assign(part.bones, part.bones + part.numBones);
 			if (!part.triList || part.triangles == 0)
 				continue;
 			const uint32_t indexCount = part.triangles * 3u;
@@ -212,8 +209,6 @@ namespace Strands
 					return false;
 				}
 				o_copy.indices.push_back(index);
-				if (o_copy.vertexPartition[index] < 0)
-					o_copy.vertexPartition[index] = static_cast<int32_t>(p);
 			}
 		}
 		if (o_copy.indices.empty()) {
@@ -261,6 +256,8 @@ namespace Strands
 			o_mesh.uvs.resize(vertexCount);
 		if (layout.normal >= 0)
 			o_mesh.normals.resize(vertexCount);
+		if (layout.colour >= 0)
+			o_mesh.colours.resize(vertexCount);
 		o_mesh.boneIndices.assign(vertexCount, { 0, 0, 0, 0 });
 		o_mesh.boneWeights.assign(vertexCount, { 0.0f, 0.0f, 0.0f, 0.0f });
 
@@ -283,6 +280,8 @@ namespace Strands
 				normal.Normalize();
 				o_mesh.normals[v] = normal;
 			}
+			if (layout.colour >= 0)
+				std::memcpy(o_mesh.colours[v].data(), vertex + layout.colour, 4);
 			if (frame) {
 				// As Lighting.hlsl's vertex shader reads them: TBN rows (position.w, normal.w,
 				// tangent.w) and the tangent's xyz.
@@ -293,20 +292,13 @@ namespace Strands
 				o_mesh.bitangents[v] = { UnpackByte(t[0]), UnpackByte(t[1]), UnpackByte(t[2]) };
 			}
 
-			// Weights over the bones of the vertex's partition, as skin-instance bones.
-			const int32_t p = v < a_copy.vertexPartition.size() ? a_copy.vertexPartition[v] : -1;
-			if (p < 0 || static_cast<size_t>(p) >= a_copy.partitionBones.size())
-				continue;
-			const auto& bones = a_copy.partitionBones[p];
+			// The vertex data all partitions share has the skin instance's bones, not a partition's own.
 			const uint8_t* skin = vertex + layout.skinning;
 			float total = 0.0f;
 			for (int i = 0; i < 4; ++i) {
 				const float weight = Half(skin + i * 2);
-				const uint8_t local = skin[8 + i];
-				if (!(weight > 0.0f) || local >= bones.size())
-					continue;
-				const uint16_t bone = bones[local];
-				if (bone >= a_copy.boneCount)
+				const uint8_t bone = skin[8 + i];
+				if (!(weight > 0.0f) || bone >= a_copy.boneCount)
 					continue;
 				o_mesh.boneIndices[v][i] = bone;
 				o_mesh.boneWeights[v][i] = weight;

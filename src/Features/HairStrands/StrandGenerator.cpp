@@ -1,5 +1,7 @@
 #include "StrandGenerator.h"
 
+#include <bit>
+
 namespace Strands
 {
 	namespace
@@ -20,6 +22,7 @@ namespace Strands
 				mesh.tangents.push_back(ToVec3(t));
 			for (const auto& b : a_mesh.bitangents)
 				mesh.bitangents.push_back(ToVec3(b));
+			mesh.colours = a_mesh.colours;
 			mesh.uvs.reserve(a_mesh.uvs.size());
 			for (const auto& uv : a_mesh.uvs)
 				mesh.uvs.push_back({ uv.x, uv.y });
@@ -90,20 +93,8 @@ namespace Strands
 			for (const auto& r : a_style.chainUV)
 				settings.chainUV.push_back({ r.minU, r.minV, r.maxU, r.maxV });
 			settings.keepWoven = a_style.keepWoven;
+			settings.carryCards = a_style.look == HairLook::Cards;
 			return settings;
-		}
-
-		/** Unorm8 weights summing to 255, the rounding error on the strongest bone. */
-		uint32_t PackWeights(const std::array<float, 4>& a_weights)
-		{
-			std::array<uint32_t, 4> packed{};
-			uint32_t packedTotal = 0;
-			for (size_t i = 0; i < 4; ++i) {
-				packed[i] = static_cast<uint32_t>(std::lround(std::clamp(a_weights[i], 0.0f, 1.0f) * 255.0f));
-				packedTotal += packed[i];
-			}
-			packed[0] = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(packed[0]) + 255 - static_cast<int>(packedTotal), 0, 255));
-			return packed[0] | (packed[1] << 8) | (packed[2] << 16) | (packed[3] << 24);
 		}
 
 		RestPoint Pack(const CardsToStrands::StrandPoint& a_point)
@@ -131,8 +122,32 @@ namespace Strands
 			vertex.bones01 = a_vertex.bones[0] | (static_cast<uint32_t>(a_vertex.bones[1]) << 16);
 			vertex.bones23 = a_vertex.bones[2] | (static_cast<uint32_t>(a_vertex.bones[3]) << 16);
 			vertex.weights = PackWeights(a_vertex.weights);
+			vertex.colour = std::bit_cast<uint32_t>(a_vertex.colour);
+			if (a_vertex.Carried()) {
+				const auto unorm8 = [](float a_value) { return static_cast<uint32_t>(std::lround(std::clamp(a_value, 0.0f, 1.0f) * 255.0f)); };
+				vertex.follow = { 0, (unorm8(a_vertex.share) << 16) | (unorm8(a_vertex.hold) << 24) };
+				for (size_t k = 0; k < CardsToStrands::CardVertex::kGuides; ++k) {
+					const uint32_t shift = 16 * (k % 2);
+					vertex.guides[k / 2] |= a_vertex.guides[k] << shift;
+					vertex.along[k / 2] |= static_cast<uint32_t>(std::clamp(a_vertex.along[k], 0.0f, 31.99f) * 2048.0f) << shift;
+					// The shader divides by their sum, so rounding loses nothing.
+					vertex.follow[k / 4] |= std::max(unorm8(a_vertex.guideWeights[k]), k == 0 ? 1u : 0u) << (8 * (k % 4));
+				}
+			}
 			return vertex;
 		}
+	}
+
+	uint32_t PackWeights(const std::array<float, 4>& a_weights)
+	{
+		std::array<uint32_t, 4> packed{};
+		uint32_t packedTotal = 0;
+		for (size_t i = 0; i < 4; ++i) {
+			packed[i] = static_cast<uint32_t>(std::lround(std::clamp(a_weights[i], 0.0f, 1.0f) * 255.0f));
+			packedTotal += packed[i];
+		}
+		packed[0] = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(packed[0]) + 255 - static_cast<int>(packedTotal), 0, 255));
+		return packed[0] | (packed[1] << 8) | (packed[2] << 16) | (packed[3] << 24);
 	}
 
 	uint32_t PackSkin(const std::array<float, 4>& a_weights, float a_hold)
@@ -195,7 +210,7 @@ namespace Strands
 			// Weights in [0, 1] adding to at most one, so the first guide's rest is never negative.
 			const auto share = [&](size_t a_near) { return static_cast<uint32_t>(std::clamp(strand.nearWeights[a_near], 0.0f, 1.0f) * 65535.0f); };
 			o_asset.strands.push_back({ strand.length, strand.random, strand.guide, strand.clumpRandom, 1.0f, curl, strand.curlShift,
-				strand.nearGuides[0] | (strand.nearGuides[1] << 16), share(0) | (share(1) << 16) });
+				strand.nearGuides[0] | (strand.nearGuides[1] << 16), share(0) | (share(1) << 16), strand.stiffness });
 		}
 		o_asset.guideCount = result.guideCount;
 		o_asset.headBone = result.headBone;
@@ -212,6 +227,7 @@ namespace Strands
 		for (const auto& vertex : result.cardVertices)
 			o_asset.cardVertices.push_back(Pack(vertex));
 		o_asset.cardIndices = std::move(result.cardIndices);
+		o_asset.carried = a_style.look == HairLook::Cards;
 		o_asset.chains = std::move(result.chains);
 		o_asset.chainBoneBase = result.chainBoneBase;
 		o_asset.chainBoneCount = result.chainBoneCount;

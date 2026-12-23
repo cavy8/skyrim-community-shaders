@@ -43,6 +43,7 @@ namespace Strands
 		int32_t uv = -1;        // two halves
 		int32_t normal = -1;    // three unorm8 in [-1, 1]
 		int32_t tangent = -1;   // three unorm8 in [-1, 1] (with a normal only)
+		int32_t colour = -1;
 		int32_t skinning = -1;  // four half weights, four bone bytes
 		uint32_t stride = 0;
 	};
@@ -77,13 +78,11 @@ namespace Strands
 		RE::BSGraphics::VertexDesc vertexDesc{};
 		uint32_t vertexCount = 0;
 		uint32_t boneCount = 0;
-		std::vector<uint8_t> vertices;                      // vertexCount x the layout's stride
-		BufferReadback vertexReadback;                      // in flight in their place when no partition kept a CPU copy
-		std::vector<float3> dynamicPositions;               // a dynamic shape's (head parts): kept outside the vertex data
-		std::vector<float> dynamicBitangentX;               // and the fourth component kept with each
-		std::vector<uint32_t> indices;                      // triangle list, shape vertex indices
-		std::vector<int32_t> vertexPartition;               // the partition whose bone table a vertex uses; -1: in no triangle
-		std::vector<std::vector<uint16_t>> partitionBones;  // per partition: its bones as skin-instance bones
+		std::vector<uint8_t> vertices;         // vertexCount x the layout's stride
+		BufferReadback vertexReadback;         // in flight in their place when no partition kept a CPU copy
+		std::vector<float3> dynamicPositions;  // a dynamic shape's (head parts): kept outside the vertex data
+		std::vector<float> dynamicBitangentX;  // and the fourth component kept with each
+		std::vector<uint32_t> indices;         // triangle list, shape vertex indices
 	};
 
 	/**

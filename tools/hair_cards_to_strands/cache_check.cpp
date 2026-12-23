@@ -127,7 +127,7 @@ int main(int a_argc, char** a_argv)
 			place.Add((a.position - b.position).Length());
 			normal.Add(std::max({ (a.normal - b.normal).Length(), (a.tangent - b.tangent).Length(), (a.bitangent - b.bitangent).Length() }));
 			uv.Add(std::max(std::abs(a.u - b.u), std::abs(a.v - b.v)));
-			same = a.bones01 == b.bones01 && a.bones23 == b.bones23 && a.weights == b.weights;
+			same = a.bones01 == b.bones01 && a.bones23 == b.bones23 && a.weights == b.weights && a.guides == b.guides && a.along == b.along && a.follow == b.follow && a.colour == b.colour;
 		}
 		if (!same || place.most > 0.002f || normal.most > 0.01f || uv.most > 1e-4f)
 			fail(std::format("changed: same {} place {:.4f} normal {:.4f} uv {:.6f}", same, place.most, normal.most, uv.most));

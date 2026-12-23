@@ -138,6 +138,9 @@ with `seed` and clearance capped at 0.1 units, fading to zero at roots. The game
 - `ties`: where hair is gathered and tails grow from (a ponytail's tie, a braid's end).
 - `cardVertices`, `cardIndices`: the triangles kept as cards, as a mesh to draw, with the
   chain triangles skinned to their chain's joints. Joints are bones `chainBoneBase` on.
+- With `Settings::carryCards`: `cardVertices` is the whole mesh and `strands` only the simulated guides;
+  each vertex has `guides`, `guideWeights`, `along`, `share` and `hold`. See
+  [Carried cards](#carried-cards-carrycards).
 - `stats`: triangles, flow-map share, what happened to the card guides (traced, repeats
   dropped, rooted, continued, merged, bridged, dropped, gathered, tied), woven pieces found,
   and the triangles kept as cards and on chains.
@@ -542,7 +545,10 @@ locks disagree turns piece by piece, by the part of the texture each shows.
 
 Held hair is one piece, all cards. Each connected set of woven hair is a piece and is split: what
 lies on the head (within 2 units of the scalp, and above the skull, direction z from its centre
-above -0.6) stays with the head bone as cards, and what hangs swings. Braids and locs built as tubes
+above -0.6) stays with the head bone as cards, and what hangs swings. A low knot can have loose
+ends that make its line long: a part over 1.6 units thick is still a knot if its line rolls over (its
+ends less than 0.85 of its length apart), comes down less than 4 of its radii, and its hair spreads
+about as wide as it is tall. Braids and locs built as tubes
 hang each on their own, joined where one carries on another. The rest splits by contact, and where
 two long parts meet only near the head (`Branches`): measured from all the hair on the head it hangs
 from, so each of two pigtails is a part of its own though the hair between them touches. A mass of
@@ -673,6 +679,35 @@ as its first sample, `Tied` to a tie at the point (`AttachGuides`). The ties are
 `FindTies` (`TieAttached`), so none pulls other hair in; a point within `kGatherReach` of a
 chain's triangles puts its tie on that chain, and the hair swings with the braid. Attached hair
 takes no other part in binding.
+
+### Carried cards (`CarryCards`)
+
+With `Settings::carryCards` no strand is meant to be seen: the strands say how the cards move.
+
+- **Mesh.** Every triangle is kept, in the mesh's order. Edges of hair that can move are halved until
+  none is longer than 1.5 units. Vertices at one position are one *place*, so sheets welded in the
+  mesh cannot part.
+- **Guides** (`Shuffle`). At most 768 strands, no two running closer than 2.4 units on average: a
+  card's corners then share guides, and a card bends instead of tearing between two.
+- **Which guides carry a place.** The 6 nearest strands running its way, each with the guides it
+  follows. The result is averaged over the sheet, 220 rounds between patches 1.4 units across and 30 between
+  vertices, so the weights change gradually along
+  a card, then cut to 6 guides, the seventh's weight taken off each so that none drops out at once.
+  Where a place lies along a guide is evened out over 60 rounds more: between two turns of a curl,
+  neighbours would otherwise go by different turns.
+- **Layers.** Cards lying on one another must move alike, or the lower comes through. In that averaging a
+  place is also tied to up to 6 places of other cards within 1 unit (0.7 if they run across each other), twice as
+  firmly as to its own card's where they touch.
+- **Held hair** has `share` 0 and goes with its bones. Loose hair on the same sheet comes free over 5
+  units from it. A mass of cards no chain runs through still swings if it hangs well below the head
+  (`HangsLow`); a knot never does.
+- **Braids** (`RopeChains`). A braid's centre line, continued by the longest hair growing from its end
+  as long as that runs on the way the braid does,
+  is one strand, and all the braid's cards go by it alone, whichever way their lobes run. They
+  follow it one radius to both sides of where they lie, so a thick braid bends round instead of
+  creasing. A braid that comes free over 4 units off the scalp hangs from loose hair, not from the head: its
+  strand begins on the scalp with the strand that runs into it (`FindLeads`).
+- **Bands.** A tie, bead or band no larger than 4 units on a strand that swings goes with it.
 
 ### Hold (`HoldHair`)
 
@@ -874,7 +909,8 @@ triangle, as `triangleRegions`, `flow=<file>`: one `FlowChoice` byte per triangl
   docstring.
 - `synth.py`: the synthetic hairstyles.
 - `motion_check.cpp`, `chain_check.cpp` and `gpu_check.cpp`: the motion of strands and braids, and the
-  shaders against it; `cache_check.cpp`, `nif_check.cpp` and `prepare_check.cpp`: the hair cache. What
+  shaders against it; `carry_check.cpp` and `ornament_check.cpp`: the cards carried by strands, and
+  what is worn on them; `cache_check.cpp`, `nif_check.cpp` and `prepare_check.cpp`: the hair cache. What
   each checks is in [Hair Strands, Verifying changes](hair-strands.md#verifying-changes), and how to
   build it at the top of its file. `offline.h` and `shim/` stand in for the plugin's headers.
 - `check.py`: builds the converter, runs every case and fails on a missed limit: loose styles

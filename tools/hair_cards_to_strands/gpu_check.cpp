@@ -69,6 +69,7 @@ namespace
 		UINT curl;
 		float curlShift;
 		UINT nearGuides, nearWeights;
+		float stiffness = 1.0f;
 	};
 	struct GuidePoint
 	{
@@ -123,7 +124,7 @@ namespace
 		float colliders[16][4], previousColliders[16][4];
 		float body[8][4];
 	};
-	static_assert(sizeof(RestPoint) == 48 && sizeof(StrandInfo) == 36 && sizeof(GuidePoint) == 112 && sizeof(SkinnedPoint) == 48 && sizeof(Constants) == 864);
+	static_assert(sizeof(RestPoint) == 48 && sizeof(StrandInfo) == 40 && sizeof(GuidePoint) == 112 && sizeof(SkinnedPoint) == 48 && sizeof(Constants) == 864);
 	enum Flags : UINT
 	{
 		kFollow = 1,
@@ -266,7 +267,7 @@ namespace
 		const std::vector<float> lengths = GrowHair(strands, n, random, rest, hold);
 		std::vector<StrandInfo> info(strands);
 		for (uint32_t s = 0; s < strands; ++s)
-			info[s] = { lengths[s], unit(random), s < guides ? s : 0u, 0.0f, 1.0f, 0, 0.0f, 0, 0 };
+			info[s] = { lengths[s], unit(random), s < guides ? s : 0u, 0.0f, 1.0f, 0, 0.0f, 0, 0, s % 4 == 3 ? 2.0f : 1.0f };
 		std::vector<StrandSimulator::Follower> followers(strands);
 		std::vector<RestPoint> points(rest.size());
 		for (uint32_t s = 0; s < strands; ++s) {
@@ -364,11 +365,14 @@ namespace
 			if (frame == 0) {
 				const std::vector<Vec3> guideRest(rest.begin(), rest.begin() + simulated);
 				const std::vector<float> guideHold(hold.begin(), hold.begin() + simulated);
-				reference.Reset(guideRest, guideHold, n, targets.data());
+				std::vector<float> guideStiffness;
+				for (uint32_t g = 0; g < guides; ++g)
+					guideStiffness.push_back(info[g].stiffness);
+				reference.Reset(guideRest, guideHold, n, targets.data(), guideStiffness);
 				std::vector<Vec3> nudged(targets.begin(), targets.begin() + simulated);
 				for (uint32_t i = 0; i < simulated; ++i)
 					nudged[i].x += i % n > 1 ? 1e-4f * (2.0f * unit(random) - 1.0f) : 0.0f;
-				twin.Reset(guideRest, guideHold, n, nudged.data());
+				twin.Reset(guideRest, guideHold, n, nudged.data(), guideStiffness);
 			} else {
 				reference.Frame(reach, now, a_motion);
 				twin.Frame(reach, now, a_motion);
@@ -579,7 +583,9 @@ namespace
 		Buffer restBuffer(total, sizeof(RestPoint), read, points.data()), palette(6, 16, read);
 		const std::vector<float> field(64 * 64, kSkullRadius);
 		Buffer head(64 * 64, sizeof(float), read, field.data());
-		ID3D11ShaderResourceView* views[] = { restBuffer.srv.Get(), palette.srv.Get(), nullptr, nullptr, head.srv.Get(), moveField.srv.Get(), surfaceField.srv.Get() };
+		const std::vector<StrandInfo> info(guides);
+		Buffer strandInfo(guides, sizeof(StrandInfo), read, info.data());
+		ID3D11ShaderResourceView* views[] = { restBuffer.srv.Get(), palette.srv.Get(), strandInfo.srv.Get(), nullptr, head.srv.Get(), moveField.srv.Get(), surfaceField.srv.Get() };
 
 		Constants c{};
 		c.pointCount = total;
@@ -748,8 +754,9 @@ namespace
 			UINT curl = 0xFFC08000;
 			float curlShift = 1.3f;
 			UINT nearGuides = 0, nearWeights = 0;
+			float stiffness = 1.f;
 		} info;
-		static_assert(sizeof(info) == 36);
+		static_assert(sizeof(info) == 40);
 		Buffer rest(3, sizeof(RestPoint), read, points), palette(6, 16, read), strands(1, sizeof(info), read, &info);
 		Buffer skinned(3, 48, read | D3D11_BIND_UNORDERED_ACCESS);
 		Buffer cb(1, sizeof(Constants), D3D11_BIND_CONSTANT_BUFFER), drawCB(1, sizeof(Draw), D3D11_BIND_CONSTANT_BUFFER);

@@ -151,12 +151,13 @@ namespace Strands
 			return;
 		}
 		// A head part's shape takes the part's name once it is on a head, so that is the name that tells.
+		const auto notHair = [](const std::string& a_name) { return IsProxyName(a_name) || IsOrnamentName(a_name); };
 		const auto isOther = [&](const std::string& a_shape) {
 			if (a_job.head)
-				return !settings.parts.contains(ToLower(a_shape)) || IsProtectedShapeName(a_shape);
-			return a_job.headPart.empty() ? IsProtectedShapeName(a_shape) : _strnicmp(a_shape.c_str(), "virtual", 7) == 0;
+				return !settings.parts.contains(ToLower(a_shape)) || notHair(a_shape);
+			return a_job.headPart.empty() ? notHair(a_shape) : _strnicmp(a_shape.c_str(), "virtual", 7) == 0;
 		};
-		if (!a_job.headPart.empty() && IsProtectedShapeName(a_job.headPart))
+		if (!a_job.headPart.empty() && notHair(a_job.headPart))
 			return;
 		std::vector<NifHair> hairs;
 		std::string error;
@@ -174,7 +175,9 @@ namespace Strands
 			key.model = a_job.head ? settings.parts.at(ToLower(key.shape)) : a_job.model;
 			key.vertexCount = static_cast<uint32_t>(hair.mesh.positions.size());
 			key.triangleCount = hair.mesh.TriangleCount();
-			if (const auto style = settings.resolve(key))
+			// As StrandRenderer::ResolveStyle: woven hair converts only as cards.
+			const std::string& name = a_job.headPart.empty() ? key.shape : a_job.headPart;
+			if (const auto style = settings.resolve(key); style && (style->look == HairLook::Cards || !IsWovenName(name)))
 				PrepareHair(hair, a_job, *style);
 		}
 	}

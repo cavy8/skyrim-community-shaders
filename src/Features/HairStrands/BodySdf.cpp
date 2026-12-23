@@ -41,6 +41,9 @@ namespace Strands
 		constexpr float kThicknessTilt = 0.7f;  // radians: the tilt of four of the five thickness rays
 		constexpr float kRayTolerance = 0.02f;  // barycentric slack, so rays do not slip between triangles
 		constexpr uint32_t kMaxRayCells = 1u << 21;
+		constexpr uint32_t kOpenRays = 16;      // rays over the half space before a face that try whether it is open to the outside
+		constexpr uint32_t kOpenRaysOut = 3;    // this many of them get out where it is
+		constexpr float kOpenDistance = 80.0f;  // units: past what hits nothing this far away nothing is
 		// Rebuilds.
 		constexpr uint32_t kStableFrames = 10;  // what is worn must hold still this long before a rebuild
 		constexpr uint32_t kEvictFrames = 300;  // an actor unseen this long is forgotten
@@ -212,6 +215,7 @@ namespace Strands
 			uint32_t entryBase = 0;
 			uint32_t entryCount = 0;
 			std::vector<uint8_t> headBones;  // per entry: the head, or a bone under it
+			std::vector<uint8_t> arms;       // per entry: 1 for the left arm's bones, 2 for the right's, 0 for all else
 			std::vector<Rows3> rows;         // per entry: skin to world when copied
 			SkinnedMeshCopy skinned;
 			RigidMeshCopy rigidCopy;
@@ -223,8 +227,9 @@ namespace Strands
 			std::vector<SourceCopy> sources;
 			uint32_t entryCount = 0;
 			size_t unreadable = 0;
-			float3 axisPoint;  // world, when copied: a point on the body's long axis
-			float3 axisUp;     // world: along the body
+			float3 axisPoint;    // world, when copied: a point on the body's long axis
+			float3 axisUp;       // world: along the body
+			float scale = 1.0f;  // world units to a skin unit
 		};
 
 		struct MeshData
@@ -327,6 +332,12 @@ namespace Strands
 			std::vector<WeightSet> weights;
 			std::vector<Triangle> triangles;
 			std::vector<uint8_t> bands;  // per triangle: its inside band byte
+
+			// While it is built.
+			std::vector<float3> posed;        // about BuildInput::axisPoint, in the pose the meshes were copied in
+			std::vector<float3> faceNormals;  // per triangle
+			std::vector<uint8_t> dropped;     // per triangle: left out
+			std::vector<uint8_t> sheet;       // per triangle: one face of a thin pair, or of a two-sided material
 		};
 
 		float3 FaceNormal(const std::vector<float3>& a_positions, const Triangle& a_triangle, float* o_twiceArea = nullptr)
@@ -497,9 +508,8 @@ namespace Strands
 
 		// One decoded source as a collision mesh: the head's triangles dropped, vertices merged within
 		// cells of a_clusterSize (never across bones or facing octants, so the two sides of a plate and
-		// parts on different bones stay apart), sheets made one-sided and facing away from the body,
-		// each triangle given its inside band, long triangles split.
-		void BuildSourceMesh(const SourceCopy& a_source, const HairMeshData& a_mesh, const BuildInput& a_input, float a_clusterSize, SourceMesh& o_mesh)
+		// parts on different bones stay apart), sheets made one-sided and facing away from the body.
+		void MergeSourceMesh(const SourceCopy& a_source, const HairMeshData& a_mesh, const BuildInput& a_input, float a_clusterSize, SourceMesh& o_mesh)
 		{
 			o_mesh = {};
 			const size_t vertexCount = a_mesh.positions.size();
@@ -633,18 +643,20 @@ namespace Strands
 				return;
 
 			// Which way is out: away from the body's long axis, in the pose the meshes were copied in.
-			std::vector<float3> faceNormals(triangleCount);
+			auto& faceNormals = o_mesh.faceNormals;
+			faceNormals.resize(triangleCount);
 			std::vector<float> areas(triangleCount);
 			std::vector<float> outward(triangleCount, 0.0f);
 			{
-				std::vector<float3> posed(o_mesh.positions.size());
+				auto& posed = o_mesh.posed;
+				posed.resize(o_mesh.positions.size());
 				for (size_t c = 0; c < posed.size(); ++c)
-					posed[c] = Apply(o_mesh.weights[c].Blend(a_source.rows), o_mesh.positions[c]);
+					posed[c] = Apply(o_mesh.weights[c].Blend(a_source.rows), o_mesh.positions[c]) - a_input.axisPoint;
 				for (size_t t = 0; t < triangleCount; ++t) {
 					faceNormals[t] = FaceNormal(o_mesh.positions, o_mesh.triangles[t], &areas[t]);
 					const auto& triangle = o_mesh.triangles[t];
 					const float3 n = FaceNormal(posed, triangle);
-					float3 radial = (posed[triangle[0]] + posed[triangle[1]] + posed[triangle[2]]) / 3.0f - a_input.axisPoint;
+					float3 radial = (posed[triangle[0]] + posed[triangle[1]] + posed[triangle[2]]) / 3.0f;
 					radial -= a_input.axisUp * radial.Dot(a_input.axisUp);
 					const float length = radial.Length();
 					outward[t] = length > 1e-3f ? n.Dot(radial / length) : 0.0f;
@@ -654,8 +666,10 @@ namespace Strands
 			// Sheets: of two faces closer than kThinSheet back to back (a thin plate, or one surface
 			// with its back faces modelled), the one facing out stays. Across a sheet the field would
 			// flip sign from cell to cell, and a plate thinner than a cell slips between them.
-			std::vector<uint8_t> dropped(triangleCount, 0);
-			std::vector<uint8_t> sheet(triangleCount, 0);
+			auto& dropped = o_mesh.dropped;
+			auto& sheet = o_mesh.sheet;
+			dropped.assign(triangleCount, 0);
+			sheet.assign(triangleCount, 0);
 			{
 				const TriangleGrid grid(o_mesh, dropped);
 				for (uint32_t t = 0; t < triangleCount; ++t) {
@@ -687,7 +701,102 @@ namespace Strands
 					for (auto& normal : o_mesh.normals)
 						normal = -normal;
 				}
+				std::ranges::fill(sheet, uint8_t{ 1 });
 			}
+		}
+
+		// All of the merged meshes as they were posed when copied.
+		struct PosedBody
+		{
+			SourceMesh mesh;  // posed positions
+			std::vector<float3> faceNormals;
+			std::vector<uint8_t> dropped;
+			std::vector<uint8_t> arms;    // per triangle: the arm it moves with (SourceCopy::arms), or 0
+			std::vector<uint32_t> first;  // per source: its first triangle
+		};
+
+		PosedBody PoseMeshes(const std::vector<SourceMesh>& a_meshes, const BuildInput& a_input)
+		{
+			PosedBody body;
+			for (size_t s = 0; s < a_meshes.size(); ++s) {
+				const auto& mesh = a_meshes[s];
+				const auto& arms = a_input.sources[s].arms;
+				const auto base = static_cast<uint32_t>(body.mesh.positions.size());
+				body.first.push_back(static_cast<uint32_t>(body.mesh.triangles.size()));
+				body.mesh.positions.insert(body.mesh.positions.end(), mesh.posed.begin(), mesh.posed.end());
+				for (const auto& triangle : mesh.triangles) {
+					body.mesh.triangles.push_back({ base + triangle[0], base + triangle[1], base + triangle[2] });
+					body.faceNormals.push_back(FaceNormal(body.mesh.positions, body.mesh.triangles.back()));
+					std::array<float, 3> weights{};
+					for (const uint32_t v : triangle)
+						for (uint32_t i = 0; i < mesh.weights[v].count; ++i)
+							weights[mesh.weights[v].bones[i] < arms.size() ? arms[mesh.weights[v].bones[i]] : 0] += mesh.weights[v].weights[i];
+					body.arms.push_back(static_cast<uint8_t>(std::ranges::max_element(weights) - weights.begin()));
+				}
+				body.dropped.insert(body.dropped.end(), mesh.dropped.begin(), mesh.dropped.end());
+			}
+			return body;
+		}
+
+		// Whether what lies before a_origin on the side of a_normal is shut in by the body and what it
+		// wears: next to no way out of there leads past them. The outside of an arm shuts in nothing of the
+		// rest, nor that of an arm: it hangs there only for now.
+		bool ShutIn(const PosedBody& a_body, const TriangleGrid& a_grid, const float3& a_origin, const float3& a_normal, uint32_t a_triangle, float a_reach)
+		{
+			float3 u = a_normal.Cross(std::abs(a_normal.z) < 0.9f ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f));
+			u.Normalize();
+			const float3 v = a_normal.Cross(u);
+			uint32_t out = 0;
+			for (uint32_t k = 0; k < kOpenRays && out < kOpenRaysOut; ++k) {
+				// Evenly over the half space, more of them the nearer the normal (a golden spiral, in an order
+				// that soon has some on every side).
+				const float s = (static_cast<float>((k * 7) % kOpenRays) + 0.5f) / kOpenRays;
+				const float angle = 2.39996323f * static_cast<float>(k);
+				const float across = std::sqrt(s), along = std::sqrt(1.0f - s);
+				const float3 direction = a_normal * along + (u * std::cos(angle) + v * std::sin(angle)) * across;
+				float distance;
+				const int32_t hit = a_grid.Cast(a_origin, direction, a_reach, [&](uint32_t a_other) { return a_other != a_triangle; }, distance);
+				if (hit < 0 || (a_body.arms[hit] != a_body.arms[a_triangle] && a_body.faceNormals[hit].Dot(direction) < 0.0f))
+					++out;
+			}
+			return out < kOpenRaysOut;
+		}
+
+		// Clothes are shells, often lined, over a body that is there under them or is not. Hair can come
+		// no nearer than the outermost of all that, so only that is kept: a face that looks into a shut
+		// space (a lining, skin under a shirt) would tell hair that got in there that it is outside.
+		// Behind a face that is kept the same shut space is solid. o_behind: per posed triangle, whether
+		// it is shut in behind.
+		void KeepOutermost(PosedBody& a_body, float a_scale, std::vector<uint8_t>& o_behind)
+		{
+			const size_t count = a_body.mesh.triangles.size();
+			o_behind.assign(count, 0);
+			std::vector<uint8_t> interior(count, 0);
+			const TriangleGrid grid(a_body.mesh, a_body.dropped);
+			const float reach = std::min(kOpenDistance * a_scale, grid.Extent());
+			const float lift = 0.01f * a_scale;
+			for (uint32_t t = 0; t < count; ++t) {
+				if (a_body.dropped[t])
+					continue;
+				const float3& n = a_body.faceNormals[t];
+				const auto& triangle = a_body.mesh.triangles[t];
+				const float3 centroid = (a_body.mesh.positions[triangle[0]] + a_body.mesh.positions[triangle[1]] + a_body.mesh.positions[triangle[2]]) / 3.0f;
+				interior[t] = ShutIn(a_body, grid, centroid + n * lift, n, t, reach);
+				o_behind[t] = !interior[t] && ShutIn(a_body, grid, centroid - n * lift, -n, t, reach);
+			}
+			for (size_t t = 0; t < count; ++t)
+				a_body.dropped[t] |= interior[t];
+		}
+
+		// Gives each triangle of a merged mesh its inside band and splits the long ones. a_first: its first
+		// triangle among a_body's; a_grid: a_body's.
+		void FinishSourceMesh(const PosedBody& a_body, const TriangleGrid& a_grid, const std::vector<uint8_t>& a_behind, uint32_t a_first, float a_scale, float a_clusterSize, SourceMesh& o_mesh)
+		{
+			const auto& faceNormals = o_mesh.faceNormals;
+			const auto& sheet = o_mesh.sheet;
+			const size_t triangleCount = o_mesh.triangles.size();
+			if (triangleCount == 0)
+				return;
 
 			// Each triangle's inside band: how far behind it the field reaches (within kInsideBandCos of
 			// straight behind). Half as far as the mesh is solid there, the shortest of five rays (straight
@@ -700,29 +809,43 @@ namespace Strands
 			// a sheet (one face of a thin pair, a two-sided material), nothing is solid: its band is 0,
 			// no inside, and the field is the distance either side of it. An inside there is the open
 			// air behind the surface (above a collar's rim, between a collar and the neck), and hair in
-			// it was thrown out across the surface.
+			// it was thrown out across the surface. Where the space behind a triangle is shut in
+			// (KeepOutermost) all of it is solid, whatever lies in it: there the rays go through everything
+			// worn, to the outermost face each leaves through.
 			const float maxInsideUnits = kMaxInsideBand * kCellSize;
 			std::vector<uint8_t> bands(triangleCount, 0);
 			{
-				const TriangleGrid grid(o_mesh, dropped);
+				const TriangleGrid grid(o_mesh, o_mesh.dropped);
 				const float tiltCos = std::cos(kThicknessTilt), tiltSin = std::sin(kThicknessTilt);
 				for (uint32_t t = 0; t < triangleCount; ++t) {
-					if (dropped[t])
+					if (a_body.dropped[a_first + t])
 						continue;
-					const float3& n = faceNormals[t];
-					const auto& triangle = o_mesh.triangles[t];
-					const float3 centroid = (o_mesh.positions[triangle[0]] + o_mesh.positions[triangle[1]] + o_mesh.positions[triangle[2]]) / 3.0f;
+					const bool shut = a_behind[a_first + t] != 0;
+					const auto& mesh = shut ? a_body.mesh : o_mesh;
+					const float3& n = shut ? a_body.faceNormals[a_first + t] : faceNormals[t];
+					const auto& triangle = mesh.triangles[shut ? a_first + t : t];
+					const float3 centroid = (mesh.positions[triangle[0]] + mesh.positions[triangle[1]] + mesh.positions[triangle[2]]) / 3.0f;
 					float3 u = n.Cross(std::abs(n.z) < 0.9f ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f));
 					u.Normalize();
 					const float3 v = n.Cross(u);
 					const float3 directions[5] = { -n, -n * tiltCos + u * tiltSin, -n * tiltCos - u * tiltSin, -n * tiltCos + v * tiltSin, -n * tiltCos - v * tiltSin };
 					constexpr float lift = 0.01f;
-					float thickness = grid.Extent();
+					float thickness = shut ? a_grid.Extent() : grid.Extent();
 					bool solid = false;
-					if (!sheet[t] && !a_source.twoSided) {
+					if (shut) {
 						for (const auto& direction : directions) {
 							float hit;
-							if (grid.Cast(centroid - n * lift, direction, thickness, [&](uint32_t a_other) { return a_other != t && !dropped[a_other] && faceNormals[a_other].Dot(direction) > 0.1f; }, hit) >= 0) {
+							if (a_grid.Cast(centroid - n * lift, direction, thickness, [&](uint32_t a_other) { return a_other != a_first + t && a_body.faceNormals[a_other].Dot(direction) > 0.1f; }, hit) >= 0) {
+								thickness = std::min(thickness, hit);
+								solid = true;
+							}
+						}
+						thickness = solid ? thickness / a_scale : 0.0f;
+						solid = true;
+					} else if (!sheet[t]) {
+						for (const auto& direction : directions) {
+							float hit;
+							if (grid.Cast(centroid - n * lift, direction, thickness, [&](uint32_t a_other) { return a_other != t && faceNormals[a_other].Dot(direction) > 0.1f; }, hit) >= 0) {
 								thickness = std::min(thickness, hit);
 								solid = true;
 							}
@@ -757,7 +880,7 @@ namespace Strands
 			};
 			std::vector<std::pair<Triangle, uint32_t>> stack;
 			for (size_t t = 0; t < triangleCount; ++t) {
-				if (dropped[t])
+				if (a_body.dropped[a_first + t])
 					continue;
 				stack.emplace_back(o_mesh.triangles[t], 0u);
 				while (!stack.empty()) {
@@ -782,6 +905,10 @@ namespace Strands
 				}
 			}
 			o_mesh.triangles = std::move(split);
+			o_mesh.posed = {};
+			o_mesh.faceNormals = {};
+			o_mesh.dropped = {};
+			o_mesh.sheet = {};
 		}
 
 		// The whole collision mesh: every source decoded once, then merged and split, coarser while
@@ -804,12 +931,20 @@ namespace Strands
 			std::vector<SourceMesh> meshes(a_input.sources.size());
 			float clusterSize = kClusterSize;
 			size_t triangles = 0;
+			ptrdiff_t shutIn = 0;
 			for (uint32_t attempt = 0;; ++attempt) {
 				triangles = 0;
 				for (size_t s = 0; s < meshes.size(); ++s) {
-					if (decoded[s].positions.empty())
-						continue;
-					BuildSourceMesh(a_input.sources[s], decoded[s], a_input, clusterSize, meshes[s]);
+					if (!decoded[s].positions.empty())
+						MergeSourceMesh(a_input.sources[s], decoded[s], a_input, clusterSize, meshes[s]);
+				}
+				auto body = PoseMeshes(meshes, a_input);
+				std::vector<uint8_t> behind;
+				KeepOutermost(body, a_input.scale, behind);
+				shutIn = std::ranges::count(body.dropped, uint8_t{ 1 });
+				const TriangleGrid outermost(body.mesh, body.dropped);
+				for (size_t s = 0; s < meshes.size(); ++s) {
+					FinishSourceMesh(body, outermost, behind, body.first[s], a_input.scale, clusterSize, meshes[s]);
 					triangles += meshes[s].triangles.size();
 				}
 				if (triangles <= kMaxTriangles || attempt >= kMaxClusterRetries)
@@ -876,8 +1011,8 @@ namespace Strands
 				});
 			}
 
-			o_data.summary = std::format("{} meshes{}: {} vertices, {} triangles ({:.2f}-unit cells{})", sources,
-				unreadable ? std::format(" ({} unreadable)", unreadable) : std::string(), o_data.vertices.size(), o_data.triangles.size(), clusterSize,
+			o_data.summary = std::format("{} meshes{}: {} vertices, {} triangles ({:.2f}-unit cells, {} faces no hair can reach left out{})", sources,
+				unreadable ? std::format(" ({} unreadable)", unreadable) : std::string(), o_data.vertices.size(), o_data.triangles.size(), clusterSize, shutIn,
 				triangles > kMaxTriangles ? std::format("; {} over the budget left out", triangles - kMaxTriangles) : std::string());
 		}
 	}
@@ -1254,6 +1389,15 @@ namespace Strands
 		input->signature = a_signature;
 		a_body.jobSources.clear();
 		a_body.jobEntries.clear();
+		const BodySkeleton skeleton = FindBodySkeleton(a_head);
+		const auto armOf = [&](RE::NiAVObject* a_node) -> uint8_t {
+			for (uint8_t side = 0; side < 2; ++side) {
+				auto* upperArm = skeleton.start[static_cast<uint32_t>(BodySlot::LeftArm) + side];
+				if (a_node && upperArm && IsUnder(a_node, upperArm))
+					return side + 1;
+			}
+			return 0;
+		};
 		for (const auto& live : a_sources) {
 			SourceCopy copy;
 			copy.twoSided = live.twoSided;
@@ -1269,9 +1413,11 @@ namespace Strands
 				}
 				copy.entryCount = bones;
 				copy.headBones.resize(bones);
+				copy.arms.resize(bones);
 				copy.rows.resize(bones);
 				for (uint32_t b = 0; b < bones; ++b) {
 					copy.headBones[b] = live.skin->bones[b] && IsUnder(live.skin->bones[b], a_head);
+					copy.arms[b] = armOf(live.skin->bones[b]);
 					copy.rows[b] = Rows(SkinToWorld(live.skin, b));
 				}
 			} else {
@@ -1285,6 +1431,7 @@ namespace Strands
 				copy.rigid = true;
 				copy.entryCount = 1;
 				copy.headBones = { 0 };
+				copy.arms = { armOf(live.geometry) };
 				copy.rows = { Rows(live.geometry->world) };
 			}
 			copy.entryBase = input->entryCount;
@@ -1297,7 +1444,7 @@ namespace Strands
 		const auto& rootWorld = a_root->world;
 		input->axisUp = float3(rootWorld.rotate.entry[0][2], rootWorld.rotate.entry[1][2], rootWorld.rotate.entry[2][2]);
 		input->axisUp.Normalize();
-		const BodySkeleton skeleton = FindBodySkeleton(a_head);
+		input->scale = rootWorld.scale > 1e-3f ? rootWorld.scale : 1.0f;
 		const auto* spine = skeleton.start[static_cast<uint32_t>(BodySlot::Back)];
 		input->axisPoint = ToFloat3(spine ? spine->world.translate : rootWorld.translate);
 

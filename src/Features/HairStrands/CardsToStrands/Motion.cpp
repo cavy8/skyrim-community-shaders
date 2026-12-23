@@ -24,6 +24,16 @@ namespace CardsToStrands
 		constexpr float kMaxAcceleration = 2000.0f;  // units/s^2: the most of the head's that hair feels, approached smoothly
 		constexpr float kMaxTurn = 12.0f;            // radians/s: the fastest turn of the head it can lag behind
 		constexpr float kMaxSpeed = 3000.0f;         // units/s, relative to the root
+		constexpr float kStillSpeed = 6.0f;          // units/s, relative to its place: a strand slower than this
+		constexpr uint32_t kStillSteps = 24;         // for this long,
+		constexpr float kOutOfPlace = 1.5f;          // and this far from its place (units), and more for a tilted head, is stuck: it goes back
+		constexpr float kReturnRate = 5.0f;          // 1/s
+		constexpr uint32_t kReturnSteps = 15;        // from a standstill over this many, and stays till something moves it,
+		constexpr float kLeaning = 8.0f;             // or the head tilts its tip this far (units) from where it would hang:
+		constexpr uint32_t kSpent = 10000;           // then it hangs, and does not go back again until the head moves
+		constexpr float kStillWind = 40.0f;          // units/s: in more wind than this, its own or from running, none is stuck
+		constexpr float kStirred = 0.8f;             // units/s: the change of the root's speed in a step that sets hair going,
+		constexpr float kSwung = 0.08f;              // and units: of a styled place about the root
 		constexpr float kAlongDrag = 0.3f;           // the air's drag along a strand, relative to across it
 		constexpr float kCohesionCell = 1.5f;        // units: hair styled within about this moves together
 		constexpr float kCohesionPull = 400.0f;      // 1/s^2, at full cohesion: neighbours keeping their places by each other,
@@ -351,6 +361,7 @@ namespace CardsToStrands
 			Points<float> mass;        // of point i
 			Points<float> inverse;     // what the tensions see of it; 0 if pinned
 			Points<float> goal, drag;  // the pull to the target (1/s^2), and the damping relative to it (1/s)
+			float stiffness = 1.0f;    // of this strand: Strand::stiffness
 			Points<float> bend;        // stiffness of the bend at point i, 0 at the ends
 			Points<Vec3> support;      // what the head and the hair round it hold the styled shape up with, an acceleration,
 			Points<Vec3> set;          // and the moment at each bend that the strand's own set holds it up with
@@ -377,7 +388,8 @@ namespace CardsToStrands
 				// follow as the strand turns: it would shake, or drown in rounding. It is as stiff as one
 				// can. What that leaves out matters to a short hair, which stands on the head as a
 				// cantilever: it goes into the pull to its place, as firm as the cantilever is at its tip.
-				const float bending = StrandMotion::kGravity * a_forces.stiffness * a_forces.stiffness * a_forces.stiffness;
+				const float standsOut = a_forces.stiffness * stiffness;
+				const float bending = StrandMotion::kGravity * standsOut * standsOut * standsOut;
 				Points<float> left{};  // the stiffness left out
 				bend[0] = bend[n - 1] = 0.0f;
 				for (uint32_t i = 1; i + 1 < n; ++i) {
@@ -779,7 +791,7 @@ namespace CardsToStrands
 		}
 	}
 
-	void StrandSimulator::Reset(std::vector<Vec3> a_rest, std::vector<float> a_hold, uint32_t a_pointsPerStrand, const Vec3* a_targets)
+	void StrandSimulator::Reset(std::vector<Vec3> a_rest, std::vector<float> a_hold, uint32_t a_pointsPerStrand, const Vec3* a_targets, std::vector<float> a_stiffness)
 	{
 		pointsPerStrand = a_pointsPerStrand >= 3 && a_pointsPerStrand <= Limits::kMaxPointsPerStrand ? a_pointsPerStrand : 0;
 		rest = pointsPerStrand ? std::move(a_rest) : std::vector<Vec3>{};
@@ -788,6 +800,9 @@ namespace CardsToStrands
 		hold.resize(rest.size(), 0.0f);
 		const uint32_t guides = GuideCount();
 		lengths.assign(guides, 0.0f);
+		stiffness = std::move(a_stiffness);
+		stiffness.resize(guides, 1.0f);
+		stillSteps.assign(guides, 0);
 		for (auto* state : { &position, &velocity, &stepOffset, &previousStepOffset, &offset, &target })
 			state->assign(rest.size(), Vec3{});
 		for (uint32_t g = 0; g < guides; ++g) {
@@ -805,6 +820,35 @@ namespace CardsToStrands
 			position[base + i] = target[base + i] = a_targets[i];
 			velocity[base + i] = stepOffset[base + i] = previousStepOffset[base + i] = offset[base + i] = Vec3{};
 		}
+		stillSteps[a_guide] = 0;
+	}
+
+	// Rod is private to this file.
+	template <class Rod>
+	float StrandSimulator::Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt)
+	{
+		auto& steps = stillSteps[a_guide];
+		const Vec3 rootVelocity = (a_rod.to[0] - a_rod.from[0]) / SimClock::kStepTime;
+		bool stirred = (rootVelocity - a_rod.v[0]).LengthSquared() > kStirred * kStirred;
+		bool still = true, open = (a_wind - rootVelocity).LengthSquared() < kStillWind * kStillWind;
+		float out = 0.0f, along = 0.0f;
+		for (uint32_t i = 2; i < a_rod.n; ++i) {
+			const Vec3 away = stepOffset[a_base + i], styled = a_pose.targets[a_base + i];
+			stirred = stirred || ((a_rod.to[i] - a_rod.to[0]) - (a_rod.from[i] - a_rod.from[0])).LengthSquared() > kSwung * kSwung;
+			still = still && (away - previousStepOffset[a_base + i]).Length() < kStillSpeed * SimClock::kStepTime;
+			along += (a_rod.to[i] - a_rod.to[i - 1]).Length();
+			out = std::max(out, away.Length() - along * a_tilt);
+			for (uint32_t c = 0; c < a_pose.capsuleCount && open && !a_rod.Pinned(i); ++c)
+				open = (styled - ClosestOnSegment(styled, a_pose.capsules[c].a, a_pose.capsules[c].b)).Length() > 0.95f * a_pose.capsules[c].radius;
+		}
+		const bool leaning = along * a_tilt > kLeaning;
+		if (stirred)
+			steps = 0;
+		else if (steps < kStillSteps)
+			steps = open && still && !leaning && out > kOutOfPlace ? steps + 1 : 0;
+		else if (steps != kSpent)
+			steps = open && !leaning ? std::min(steps + 1, kStillSteps + kReturnSteps) : kSpent;
+		return steps < kStillSteps || steps == kSpent ? 0.0f : kReturnRate * SimClock::kStepTime * static_cast<float>(steps - kStillSteps + 1) / static_cast<float>(kReturnSteps + 1);
 	}
 
 	void StrandSimulator::Frame(const Pose& a_pose, const SimFrame& a_frame, const StrandMotion& a_motion)
@@ -895,6 +939,7 @@ namespace CardsToStrands
 			forces.centre = headStart.Apply(skull);
 			headStart = RigidMove{ Rod::CarriedTurn(forces), forces.centre, forces.centre }.Apply(headStart);
 			const Vec3 up = SafeNormalize(a_pose.head.ApplyLinear(Vec3(0.0f, 0.0f, 1.0f)), Vec3(0.0f, 0.0f, 1.0f));
+			const float tilt = (up - Vec3(0.0f, 0.0f, 1.0f)).Length();
 			// The head at each substep's end, the first being the step's start.
 			std::vector<HeadFrame> heads;
 			for (uint32_t s = 0; s <= kSubsteps && collideHead; ++s)
@@ -922,6 +967,7 @@ namespace CardsToStrands
 				Rod rod;
 				rod.n = n;
 				rod.up = up;
+				rod.stiffness = stiffness[g];
 				const size_t base = static_cast<size_t>(g) * n;
 				for (uint32_t i = 0; i < n; ++i) {
 					rod.x[i] = position[base + i];
@@ -946,6 +992,16 @@ namespace CardsToStrands
 					const float share = a_motion.cohesion * std::clamp((mass - own) / own, 0.0f, 1.0f);
 					const Vec3 move = stepOffset[base + i] - previousStepOffset[base + i];
 					rod.pull[i] = (meanOffset / mass - stepOffset[base + i]) * (kCohesionPull * share) + (meanVelocity / mass - move) * (kCohesionDrag * share / SimClock::kStepTime);
+				}
+
+				if (const float share = Return(g, rod, a_pose, base, forces.wind, tilt); share > 0.0f) {
+					const Vec3 move = (rod.to[0] - rod.from[0]) / SimClock::kStepTime;
+					for (uint32_t i = 0; i < n; ++i) {
+						nextOffset[base + i] = stepOffset[base + i] * (1.0f - share);
+						position[base + i] = rod.to[i] + nextOffset[base + i];
+						velocity[base + i] = move;
+					}
+					continue;
 				}
 
 				rod.Step(forces, SimClock::kStepTime, kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {

@@ -135,6 +135,8 @@ namespace CardsToStrands
 	 *    (a tridiagonal system), whichever of its points are held. A guide held at both ends hangs
 	 *    between them.
 	 *  - Contacts put points back on the surface with friction. They stop hair but never throw it.
+	 *  - Hair left lying where it was thrown, over the head or the wrong side of the neck, goes back
+	 *    to its styled place once it and the head are still.
 	 *
 	 * The styled shape is at rest under gravity: each point has the support its style must give it
 	 * (hair is modelled as it hangs), split between what the head's pose holds up and what the
@@ -166,8 +168,9 @@ namespace CardsToStrands
 		/**
 		 * @brief Takes the guides' rest shapes and holds (bind pose, guide-major, a_pointsPerStrand
 		 * each, 3 to Limits::kMaxPointsPerStrand) and puts them at rest on a_targets.
+		 * a_stiffness: per guide, Strand::stiffness (empty: all 1).
 		 */
-		void Reset(std::vector<Vec3> a_rest, std::vector<float> a_hold, uint32_t a_pointsPerStrand, const Vec3* a_targets);
+		void Reset(std::vector<Vec3> a_rest, std::vector<float> a_hold, uint32_t a_pointsPerStrand, const Vec3* a_targets, std::vector<float> a_stiffness = {});
 		/** @brief Simulates one frame. A guide whose root moved further than the teleport distance restarts at rest. */
 		void Frame(const Pose& a_pose, const SimFrame& a_frame, const StrandMotion& a_motion);
 
@@ -197,11 +200,20 @@ namespace CardsToStrands
 
 	private:
 		void ResetGuide(uint32_t a_guide, const Vec3* a_targets);
+		/**
+		 * @brief A guide come to rest out of its styled place goes back to it and stays: the share of
+		 * the way it goes this step, touching nothing, or 0 to simulate it. The head moving sets it
+		 * free. A place the body has moved into is none to go to.
+		 */
+		template <class Rod>
+		float Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt);
 
 		uint32_t pointsPerStrand = 0;
 		std::vector<Vec3> rest;
 		std::vector<float> hold;
-		std::vector<float> lengths;  // per guide
+		std::vector<float> lengths;        // per guide
+		std::vector<float> stiffness;      // per guide: Strand::stiffness
+		std::vector<uint32_t> stillSteps;  // per guide: Return
 		std::vector<Vec3> position;
 		std::vector<Vec3> velocity;
 		std::vector<Vec3> stepOffset;          // position - target, at the last step

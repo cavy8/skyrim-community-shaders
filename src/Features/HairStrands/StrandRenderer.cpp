@@ -6,6 +6,7 @@
 
 #include "AssetFile.h"
 #include "Deferred.h"
+#include "HairOrnaments.h"
 #include "MeshExtract.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -54,18 +55,24 @@ namespace Strands
 		// target lies closer is kept as close as its target, but no closer than the least.
 		constexpr float kBodyMinClearance = 0.14f;
 		constexpr float kBodyMaxClearance = 0.35f;
-		constexpr float kReachStretch = 1.2f;  // conservative field padding for displaced hair
-		constexpr float kReachMargin = 2.0f;   // and these units more
+		constexpr float kBodyCardClearance = 0.9f;  // the same for strands that carry cards: about half a lock's thickness
+		// A head part's extra parts (its ponytail, side locks, beads, hairline).
+		constexpr float kHangingExtra = 14.0f;       // units from the head bone: hair reaching past it hangs, and converts with the hair
+		constexpr float kOrnamentHeadWeight = 0.5f;  // a shape beside a wig is worn on it if this much of its skin is the head's
+		constexpr float kReachStretch = 1.2f;        // conservative field padding for displaced hair
+		constexpr float kReachMargin = 2.0f;         // and these units more
 
 		const wchar_t* kLightingShaderPath = L"Data\\Shaders\\HairStrands\\StrandLighting.hlsl";
 		const wchar_t* kCardShaderPath = L"Data\\Shaders\\HairStrands\\CardLighting.hlsl";
 		const wchar_t* kCardDepthShaderPath = L"Data\\Shaders\\HairStrands\\CardDepth.hlsl";
 		const wchar_t* kSkinShaderPath = L"Data\\Shaders\\HairStrands\\StrandSkin.cs.hlsl";
+		const wchar_t* kCardSkinShaderPath = L"Data\\Shaders\\HairStrands\\CardSkin.cs.hlsl";
 		const wchar_t* kSimShaderPath = L"Data\\Shaders\\HairStrands\\StrandSim.cs.hlsl";
 		const wchar_t* kGridShaderPath = L"Data\\Shaders\\HairStrands\\GuideGrid.cs.hlsl";
 		const char* kGridShaderFailure = "Guide grid shader failed to compile; guides simulate independently";
 		const wchar_t* kBodySdfShaderPath = L"Data\\Shaders\\HairStrands\\BodySdf.cs.hlsl";
 		const char* kSkinShaderFailure = "Strand skinning shader failed to compile; strands are off";
+		constexpr const char* kCardSkinShaderFailure = "Card skinning shader failed to compile; hair keeps its cards";
 		const char* kSimShaderFailure = "Strand simulation shader failed to compile; strands are not simulated";
 		const char* kBodySdfShaderFailure = "Body field shader failed to compile; hair collides with bone capsules";
 
@@ -97,7 +104,7 @@ namespace Strands
 		{
 			bool underFace = false;                   // the geometry hangs under the face node: a head part
 			const RE::BGSHeadPart* part = nullptr;    // the head part it belongs to, if the NPC record lists it
-			const RE::BGSHeadPart* parent = nullptr;  // the part listing it as an extra part, if any
+			const RE::BGSHeadPart* parent = nullptr;  // the part it goes with as an extra part, if any
 		};
 
 		// The head part named a_partName among a_parts, or among their extra parts.
@@ -122,29 +129,6 @@ namespace Strands
 				}
 			}
 			return false;
-		}
-
-		// Head parts hang under the actor's skinned face node, each as a child named by the
-		// part's editor ID; the geometry's ancestor right under that node names its part.
-		HeadPartMatch FindHeadPart(RE::Actor* a_actor, const RE::BSGeometry* a_geometry)
-		{
-			HeadPartMatch match;
-			const auto* faceNode = a_actor->GetFaceNodeSkinned();
-			if (!faceNode)
-				return match;
-			const RE::NiAVObject* partRoot = a_geometry;
-			while (partRoot && partRoot->parent != faceNode)
-				partRoot = partRoot->parent;
-			if (!partRoot)
-				return match;
-			match.underFace = true;
-			auto* npc = a_actor->GetActorBase();
-			if (!npc)
-				return match;
-			if (npc->HasOverlays() && MatchHeadPart(npc->GetBaseOverlays(), npc->GetNumBaseOverlays(), partRoot->name, match))
-				return match;
-			MatchHeadPart(npc->headParts, static_cast<uint32_t>(std::max<std::int8_t>(npc->numHeadParts, 0)), partRoot->name, match);
-			return match;
 		}
 
 		// The model path (relative to Meshes) of the worn item whose nif a_geometry came from, or
@@ -227,6 +211,89 @@ namespace Strands
 			return material->diffuseTexture ? std::format("{}", static_cast<const void*>(material->diffuseTexture.get())) : std::string{};
 		}
 
+		void VisitGeometry(RE::NiAVObject* a_object, int a_depth, const std::function<void(RE::BSGeometry*)>& a_visit)
+		{
+			if (!a_object)
+				return;
+			if (auto* node = a_object->AsNode()) {
+				if (a_depth > 0) {
+					for (auto& child : node->GetChildren())
+						VisitGeometry(child.get(), a_depth - 1, a_visit);
+				}
+				return;
+			}
+			if (auto* geometry = a_object->AsGeometry())
+				a_visit(geometry);
+		}
+
+		// The hair a_partRoot goes with though the NPC's record lists no such part, or null. Face meshes are
+		// exported apart from the records and can hold parts these do not: the second layer of a hair whose
+		// part has lost it, say. Left alone it would be drawn as the game poses it, unmoving, through
+		// the hair. Such a part is the hair's if it is hair on the hair's own texture, or a copy of its mesh.
+		const RE::BGSHeadPart* FindUnlistedHair(RE::TESNPC* a_npc, RE::NiNode* a_faceNode, RE::NiAVObject* a_partRoot)
+		{
+			struct Look
+			{
+				std::string texture;
+				uint32_t vertices = 0;
+			};
+			const auto lookOf = [](RE::NiAVObject* a_root) {
+				Look look;
+				VisitGeometry(a_root, 4, [&](RE::BSGeometry* a_geometry) {
+					const auto& data = a_geometry->GetGeometryRuntimeData();
+					const auto* skin = data.skinInstance.get();
+					if (look.texture.empty() && skin && skin->skinPartition && HasAlpha(a_geometry) && IsHairTintShader(data.shaderProperty.get()))
+						look = { DiffuseKey(data.shaderProperty.get()), skin->skinPartition->vertexCount };
+				});
+				return look;
+			};
+			const Look own = lookOf(a_partRoot);
+			if (own.texture.empty())
+				return nullptr;
+			const auto isAlike = [&](RE::NiAVObject* a_hair) {
+				const Look hair = lookOf(a_hair);
+				return !hair.texture.empty() && (hair.texture == own.texture || hair.vertices == own.vertices);
+			};
+			const auto findIn = [&](RE::BGSHeadPart** a_parts, uint32_t a_count) -> const RE::BGSHeadPart* {
+				for (uint32_t i = 0; a_parts && i < a_count; ++i) {
+					if (!a_parts[i] || a_parts[i]->type != RE::BGSHeadPart::HeadPartType::kHair)
+						continue;
+					for (auto& child : a_faceNode->GetChildren())
+						if (child && child.get() != a_partRoot && child->name == a_parts[i]->formEditorID && isAlike(child.get()))
+							return a_parts[i];
+				}
+				return nullptr;
+			};
+			if (a_npc->HasOverlays())
+				if (const auto* hair = findIn(a_npc->GetBaseOverlays(), a_npc->GetNumBaseOverlays()))
+					return hair;
+			return findIn(a_npc->headParts, static_cast<uint32_t>(std::max<std::int8_t>(a_npc->numHeadParts, 0)));
+		}
+
+		// Head parts hang under the actor's skinned face node, each as a child named by the
+		// part's editor ID; the geometry's ancestor right under that node names its part.
+		HeadPartMatch FindHeadPart(RE::Actor* a_actor, RE::NiAVObject* a_object)
+		{
+			HeadPartMatch match;
+			auto* faceNode = a_actor->GetFaceNodeSkinned();
+			if (!faceNode)
+				return match;
+			RE::NiAVObject* partRoot = a_object;
+			while (partRoot && partRoot->parent != faceNode)
+				partRoot = partRoot->parent;
+			if (!partRoot)
+				return match;
+			match.underFace = true;
+			auto* npc = a_actor->GetActorBase();
+			if (!npc)
+				return match;
+			if (npc->HasOverlays() && MatchHeadPart(npc->GetBaseOverlays(), npc->GetNumBaseOverlays(), partRoot->name, match))
+				return match;
+			if (!MatchHeadPart(npc->headParts, static_cast<uint32_t>(std::max<std::int8_t>(npc->numHeadParts, 0)), partRoot->name, match))
+				match.parent = FindUnlistedHair(npc, faceNode, partRoot);
+			return match;
+		}
+
 		uint32_t TriangleCount(const RE::NiSkinPartition* a_partition)
 		{
 			uint32_t triangles = 0;
@@ -294,11 +361,10 @@ namespace Strands
 			return { a_point.x, a_point.y, a_point.z };
 		}
 
-		// Geometry labels are negative evidence only. Never infer loose fibres from
-		// a filename, or assign procedural curls to a shape already modelling them.
-		bool IsProtectedShape(const RE::BSGeometry* a_geometry)
+		// Geometry labels are negative evidence only: these are no hair, whatever their material.
+		bool IsNamedNotHair(const RE::BSGeometry* a_geometry)
 		{
-			return IsProtectedShapeName(a_geometry->name.c_str());
+			return IsProxyName(a_geometry->name.c_str()) || IsOrnamentName(a_geometry->name.c_str());
 		}
 
 		// Called on discovery, never per draw. Equal counts are common for
@@ -338,11 +404,81 @@ namespace Strands
 			uint32_t vertexCount = 0;
 			uint32_t triangleCount = 0;
 			uint64_t signature = 0;
+			bool extra = false;  // of an extra part of the hair's head part
 		};
+
+		// True if a_child of the face node is a part the NPC's record does not list that goes with a_hair.
+		bool IsUnlistedPartOf(RE::Actor* a_actor, RE::NiAVObject* a_child, const RE::BGSHeadPart& a_hair)
+		{
+			const auto match = FindHeadPart(a_actor, a_child);
+			return match.underFace && !match.part && match.parent == &a_hair;
+		}
+
+		// What a_geometry's hair hangs under: for a head part, its hair's node and then the nodes of
+		// that part's extra parts (a_geometry may be any of them); for hair worn as equipment, the
+		// parent node.
+		std::vector<RE::NiAVObject*> FindHairRoots(RE::Actor* a_actor, RE::BSGeometry* a_geometry)
+		{
+			auto* faceNode = a_actor->GetFaceNodeSkinned();
+			RE::NiAVObject* root = a_geometry;
+			while (root && root->parent && root->parent != faceNode)
+				root = root->parent;
+			if (!root || !root->parent)
+				return { a_geometry->parent };
+			const auto match = FindHeadPart(a_actor, a_geometry);
+			const auto* hair = match.parent ? match.parent : match.part;
+			if (!hair || hair->type != RE::BGSHeadPart::HeadPartType::kHair)
+				return { root };
+			std::vector<RE::NiAVObject*> roots;
+			for (auto& child : faceNode->GetChildren()) {
+				if (!child)
+					continue;
+				if (child->name == hair->formEditorID)
+					roots.insert(roots.begin(), child.get());
+				else if (std::ranges::any_of(hair->extraParts, [&](const RE::BGSHeadPart* a_part) { return a_part && a_part->formEditorID == child->name; }) ||
+						 IsUnlistedPartOf(a_actor, child.get(), *hair))
+					roots.push_back(child.get());
+			}
+			// Without the hair itself, its extra parts have nothing to go with.
+			if (roots.empty() || roots.front()->name != hair->formEditorID)
+				return { root };
+			return roots;
+		}
+
+		bool SameAlpha(const RE::BSGeometry* a_a, const RE::BSGeometry* a_b)
+		{
+			const auto* a = static_cast<const RE::NiAlphaProperty*>(a_a->GetGeometryRuntimeData().alphaProperty.get());
+			const auto* b = static_cast<const RE::NiAlphaProperty*>(a_b->GetGeometryRuntimeData().alphaProperty.get());
+			return a->GetAlphaTesting() == b->GetAlphaTesting() && a->GetAlphaBlending() == b->GetAlphaBlending();
+		}
+
+		// The skin's head bone, or -1.
+		int32_t FindHeadBone(const HairMeshData& a_mesh)
+		{
+			for (size_t b = 0; b < a_mesh.boneNames.size(); ++b)
+				if (_strnicmp(a_mesh.boneNames[b].c_str(), "NPC Head", 8) == 0)
+					return static_cast<int32_t>(b);
+			return -1;
+		}
+
+		// True for hair hanging off the head (or wholly on other bones); not for a hairline or a cap.
+		bool HangsOffHead(RE::BSGeometry* a_geometry)
+		{
+			HairMeshData mesh;
+			std::string error;
+			if (!ExtractHairMesh(a_geometry, mesh, error))
+				return false;
+			const int32_t head = FindHeadBone(mesh);
+			if (head < 0 || static_cast<size_t>(head) >= mesh.boneBindPositions.size())
+				return true;
+			const float3 centre = mesh.boneBindPositions[head];
+			return std::ranges::any_of(mesh.positions, [&](const float3& a_p) { return (a_p - centre).LengthSquared() > kHangingExtra * kHangingExtra; });
+		}
 
 		// The shapes of a_geometry's hair that share its texture, converted together as one hair
 		// (as the hair designer converts them): skinned hair cards with alpha under the same head
-		// part (or, for hair worn as equipment, the same parent node), in scene order. A second
+		// part (or, for hair worn as equipment, the same parent node), in scene order; then those of the
+		// head part's extra parts that hang and are drawn alike (a ponytail, a braid's lower half). A second
 		// copy of a shape (matching mesh signature: hair shipped as alpha-tested and
 		// blended layers of one mesh) is a layer, not another shape: a_geometry stands in for
 		// the copy it matches. A shape skinned to a bone the first shape is not skinned to is
@@ -350,34 +486,18 @@ namespace Strands
 		std::vector<GroupMember> FindShapeGroup(RE::Actor* a_actor, RE::BSGeometry* a_geometry, uint64_t a_signature,
 			std::unordered_map<RE::BSGeometry*, uint64_t>& a_cache)
 		{
-			const auto* faceNode = a_actor->GetFaceNodeSkinned();
-			RE::NiAVObject* root = a_geometry;
-			while (root && root->parent && root->parent != faceNode)
-				root = root->parent;
-			if (!root || !root->parent)
-				root = a_geometry->parent;
+			const auto roots = FindHairRoots(a_actor, a_geometry);
 			const std::string texture = DiffuseKey(a_geometry->GetGeometryRuntimeData().shaderProperty.get());
-			if (!root || texture.empty())
+			if (texture.empty())
 				return {};
 
 			std::vector<GroupMember> members;
-			const std::function<void(RE::NiAVObject*, int)> visit = [&](RE::NiAVObject* a_object, int a_depth) {
-				if (!a_object)
-					return;
-				if (auto* node = a_object->AsNode()) {
-					if (a_depth > 0) {
-						for (auto& child : node->GetChildren())
-							visit(child.get(), a_depth - 1);
-					}
-					return;
-				}
-				auto* geometry = a_object->AsGeometry();
-				if (!geometry)
-					return;
+			bool extra = false;
+			const auto visit = [&](RE::BSGeometry* geometry) {
 				const auto& data = geometry->GetGeometryRuntimeData();
 				auto* skin = data.skinInstance.get();
 				if (!skin || !skin->skinPartition || !skin->skinData || !skin->bones || !HasAlpha(geometry) || !IsHairTintShader(data.shaderProperty.get()) ||
-					DiffuseKey(data.shaderProperty.get()) != texture || IsProtectedShape(geometry))
+					DiffuseKey(data.shaderProperty.get()) != texture || IsNamedNotHair(geometry))
 					return;
 				GroupMember member{ geometry, geometry->name.c_str(), skin->skinPartition->vertexCount, TriangleCount(skin->skinPartition.get()) };
 				member.signature = geometry == a_geometry ? a_signature : ShapeSignature(geometry, a_cache);
@@ -387,14 +507,24 @@ namespace Strands
 					member.geometry = a_geometry;
 					member.name = a_geometry->name.c_str();
 				}
-				if (std::ranges::none_of(members, [&](const GroupMember& m) { return m.signature == member.signature; }))
-					members.push_back(std::move(member));
+				if (std::ranges::any_of(members, [&](const GroupMember& m) { return m.signature == member.signature; }))
+					return;
+				member.extra = extra;
+				if (extra && (!SameAlpha(geometry, members.front().geometry) || !HangsOffHead(geometry)))
+					return;
+				members.push_back(std::move(member));
 			};
-			visit(root, 4);
+			for (auto* root : roots) {
+				VisitGeometry(root, 4, visit);
+				if (members.empty())
+					return {};
+				extra = true;
+			}
 			if (members.size() < 2)
 				return {};
 
-			// Every shape after the first must be skinned to the first's bones (the same nodes).
+			// Every shape after the first must be skinned to the first's bones (the same nodes), one of an
+			// extra part to one of them (AppendShape finds the rest a stand-in).
 			const auto* hostSkin = members.front().geometry->GetGeometryRuntimeData().skinInstance.get();
 			const uint32_t hostBones = hostSkin->skinData->GetBoneCount();
 			std::erase_if(members, [&](const GroupMember& a_member) {
@@ -402,19 +532,85 @@ namespace Strands
 				if (skin == hostSkin)
 					return false;
 				const uint32_t bones = skin->skinData->GetBoneCount();
-				for (uint32_t b = 0; b < bones; ++b) {
-					if (std::find(hostSkin->bones, hostSkin->bones + hostBones, skin->bones[b]) == hostSkin->bones + hostBones)
-						return true;
-				}
-				return false;
+				const auto shared = std::count_if(skin->bones, skin->bones + bones, [&](const auto* a_bone) { return std::find(hostSkin->bones, hostSkin->bones + hostBones, a_bone) != hostSkin->bones + hostBones; });
+				return a_member.extra ? shared == 0 : static_cast<uint32_t>(shared) < bones;
 			});
 			if (members.size() < 2 || std::ranges::none_of(members, [&](const GroupMember& m) { return m.geometry == a_geometry; }))
 				return {};
 			return members;
 		}
 
+		// The other shapes worn with a_geometry's hair (a_members, on their own texture): beads, ribbons,
+		// a second layer of hair. For equipment, only those skinned mostly to the head: a wig can come in one
+		// file with clothes. WearOrnament decides which of them go with the hair.
+		std::vector<GroupMember> FindOrnaments(RE::Actor* a_actor, RE::BSGeometry* a_geometry, uint64_t a_signature, const std::vector<GroupMember>& a_members,
+			std::unordered_map<RE::BSGeometry*, uint64_t>& a_cache)
+		{
+			const std::string texture = DiffuseKey(a_geometry->GetGeometryRuntimeData().shaderProperty.get());
+			const auto* faceNode = a_actor->GetFaceNodeSkinned();
+			std::vector<GroupMember> ornaments;
+			for (auto* root : FindHairRoots(a_actor, a_geometry)) {
+				const bool worn = !faceNode || root->parent != faceNode;
+				VisitGeometry(root, 4, [&](RE::BSGeometry* geometry) {
+					const auto& data = geometry->GetGeometryRuntimeData();
+					auto* skin = data.skinInstance.get();
+					if (geometry == a_geometry || !skin || !skin->skinPartition || !skin->skinData || !skin->bones || IsProxyName(geometry->name.c_str()) ||
+						!data.shaderProperty || data.shaderProperty->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
+						return;
+					const uint64_t signature = ShapeSignature(geometry, a_cache);
+					if (!signature)
+						return;
+					// A copy of the hair itself is a layer of it, drawn in step (FindStrandTwin).
+					if (DiffuseKey(data.shaderProperty.get()) == texture &&
+						(signature == a_signature || std::ranges::any_of(a_members, [&](const GroupMember& m) { return m.signature == signature; })))
+						return;
+					if (worn) {
+						HairMeshData mesh;
+						std::string error;
+						if (!ExtractHairMesh(geometry, mesh, error))
+							return;
+						const int32_t head = FindHeadBone(mesh);
+						float onHead = 0.0f, total = 0.0f;
+						for (size_t v = 0; v < mesh.boneIndices.size(); ++v)
+							for (int i = 0; i < 4; ++i) {
+								total += mesh.boneWeights[v][i];
+								if (mesh.boneIndices[v][i] == head)
+									onHead += mesh.boneWeights[v][i];
+							}
+						if (head < 0 || onHead < kOrnamentHeadWeight * total)
+							return;
+					}
+					ornaments.push_back({ geometry, geometry->name.c_str(), skin->skinPartition->vertexCount, TriangleCount(skin->skinPartition.get()), signature });
+				});
+			}
+			return ornaments;
+		}
+
+		// The cards strands collide with: those they do not carry.
+		std::unique_ptr<CardCollisionMesh> BuildKeptCollision(const StrandAssetData& a_data, const std::vector<CardsToStrands::ChainCurve>& a_chains)
+		{
+			if (!a_data.carried)
+				return BuildCardCollisionMesh(a_data.cardVertices, a_data.cardIndices, a_chains);
+			std::vector<CardVertex> vertices;
+			std::vector<uint32_t> indices;
+			std::unordered_map<uint32_t, uint32_t> moved;
+			for (size_t t = 0; t + 2 < a_data.HairIndexCount(); t += 3) {
+				const uint32_t* v = &a_data.cardIndices[t];
+				if (a_data.cardVertices[v[0]].Carried() || a_data.cardVertices[v[1]].Carried() || a_data.cardVertices[v[2]].Carried())
+					continue;
+				for (int k = 0; k < 3; ++k) {
+					const auto [it, inserted] = moved.try_emplace(v[k], static_cast<uint32_t>(vertices.size()));
+					if (inserted)
+						vertices.push_back(a_data.cardVertices[v[k]]);
+					indices.push_back(it->second);
+				}
+			}
+			return BuildCardCollisionMesh(vertices, indices, a_chains);
+		}
+
 		// Appends a_member, a shape skinned to the same skeleton, to io_mesh: in io_mesh's skin space
-		// (through the bind pose of the bone a_member leans on most) and on io_mesh's bones.
+		// (through the bind pose of the bone they share that a_member leans on most) and on io_mesh's bones.
+		// A bone io_mesh is not skinned to (a braid's lower half on the pelvis) gives way to the nearest it is.
 		bool AppendShape(HairMeshData& io_mesh, const RE::NiSkinInstance* a_skin, const HairMeshData& a_member, const RE::NiSkinInstance* a_memberSkin, std::string& o_error)
 		{
 			const uint32_t hostBones = a_skin->skinData->GetBoneCount();
@@ -430,24 +626,33 @@ namespace Strands
 				for (int i = 0; i < 4; ++i) {
 					const uint16_t bone = a_member.boneIndices[v][i];
 					const float weight = a_member.boneWeights[v][i];
-					if (!(weight > 0.0f))
-						continue;
-					if (bone >= memberBones || boneMap[bone] < 0) {
-						o_error = "skinned to a bone the first shape is not";
-						return false;
-					}
-					use[bone] += weight;
+					if (weight > 0.0f && bone < memberBones)
+						use[bone] += weight;
 				}
 			}
-			const auto lean = use.empty() ? 0u : static_cast<uint32_t>(std::ranges::max_element(use) - use.begin());
-			if (use.empty() || !(use[lean] > 0.0f) || boneMap[lean] < 0) {
-				o_error = "not skinned";
+			uint32_t lean = memberBones;
+			for (uint32_t b = 0; b < memberBones; ++b)
+				if (boneMap[b] >= 0 && (lean == memberBones || use[b] > use[lean]))
+					lean = b;
+			if (lean == memberBones || std::ranges::none_of(use, [](float a_use) { return a_use > 0.0f; })) {
+				o_error = "it shares no bone with the first shape";
 				return false;
 			}
 
 			// Member skin space -> that bone -> the first shape's skin space.
 			const RE::NiTransform toHost = a_skin->skinData->GetBoneDataSkinToBone(static_cast<uint32_t>(boneMap[lean])).Invert() * a_memberSkin->skinData->GetBoneDataSkinToBone(lean);
 			const auto point = [&](const float3& a_p) { return ToFloat3(toHost * RE::NiPoint3(a_p.x, a_p.y, a_p.z)); };
+			for (uint32_t b = 0; b < memberBones; ++b) {
+				if (boneMap[b] >= 0)
+					continue;
+				const RE::NiPoint3 at = toHost * a_memberSkin->skinData->GetBoneDataSkinToBone(b).Invert().translate;
+				float nearest = FLT_MAX;
+				for (uint32_t h = 0; h < hostBones; ++h)
+					if (const float d = a_skin->skinData->GetBoneDataSkinToBone(h).Invert().translate.GetSquaredDistance(at); d < nearest) {
+						nearest = d;
+						boneMap[b] = static_cast<int32_t>(h);
+					}
+			}
 			const auto direction = [&](const float3& a_d) {
 				float3 d = ToFloat3(toHost.rotate * RE::NiPoint3(a_d.x, a_d.y, a_d.z));
 				d.Normalize();
@@ -468,6 +673,11 @@ namespace Strands
 			merge(io_mesh.normals, a_member.normals);
 			merge(io_mesh.tangents, a_member.tangents);
 			merge(io_mesh.bitangents, a_member.bitangents);
+			if (!io_mesh.colours.empty() || !a_member.colours.empty()) {
+				io_mesh.colours.resize(base, { 255, 255, 255, 255 });
+				io_mesh.colours.insert(io_mesh.colours.end(), a_member.colours.begin(), a_member.colours.end());
+				io_mesh.colours.resize(base + count, { 255, 255, 255, 255 });
+			}
 			for (const auto& p : a_member.positions)
 				io_mesh.positions.push_back(point(p));
 			io_mesh.uvs.insert(io_mesh.uvs.end(), a_member.uvs.begin(), a_member.uvs.end());
@@ -611,14 +821,19 @@ namespace Strands
 			return false;
 		}
 
-		// The skin instance of a layer's twin, drawn from the layer's pass. The twin's geometry is
-		// read only once it is found under the same actor's face node, which proves it alive.
+		// The skin instance of a layer's twin (or an ornament's hair), drawn from the layer's pass. The twin's
+		// geometry is read only once it is found under the same actor's face node, or beside the layer in
+		// worn equipment, which proves it alive.
 		RE::NiSkinInstance* LiveTwinSkin(RE::BSGeometry* a_layerGeometry, RE::BSGeometry* a_twinGeometry, const RE::NiSkinInstance* a_twinSkin, uint32_t a_twinVertexCount)
 		{
 			auto* userData = a_layerGeometry->GetUserData();
 			auto* actor = userData ? userData->As<RE::Actor>() : nullptr;
 			auto* faceNode = actor ? actor->GetFaceNodeSkinned() : nullptr;
-			if (!faceNode || !Contains(faceNode, a_twinGeometry, 3))
+			bool alive = faceNode && Contains(faceNode, a_twinGeometry, 3);
+			RE::NiAVObject* beside = a_layerGeometry->parent;
+			for (int up = 0; up < 4 && beside && !alive; ++up, beside = beside->parent)
+				alive = Contains(beside, a_twinGeometry, 4);
+			if (!alive)
 				return nullptr;
 			auto* skin = a_twinGeometry->GetGeometryRuntimeData().skinInstance.get();
 			if (!skin || skin != a_twinSkin || !skin->skinPartition || !skin->skinData || skin->skinPartition->vertexCount != a_twinVertexCount)
@@ -643,10 +858,12 @@ namespace Strands
 		std::vector<ShapeId> shapes;  // the shapes it stands for, the drawing one first
 		State state = State::Queued;
 		std::string error;
-		HairMeshData mesh;              // released once the job starts
-		CoverageReadback readback;      // decoded into mesh.coverage and colourImage by the job
-		CoverageReadback flowReadback;  // decoded into mesh.flow by the job
-		StrandColourImage colourImage;  // taken when the job finishes
+		HairMeshData mesh;                         // released once the job starts
+		std::vector<HairMeshData> ornamentMeshes;  // the shapes worn on it, by HairOrnament::id; released with it
+		std::vector<HairOrnament> ornaments;       // those that go with it
+		CoverageReadback readback;                 // decoded into mesh.coverage and colourImage by the job
+		CoverageReadback flowReadback;             // decoded into mesh.flow by the job
+		StrandColourImage colourImage;             // taken when the job finishes
 		StrandStyle style;
 		bool useCache = false;
 		bool keep = false;  // add the conversion to the cache; not for a style still being edited
@@ -674,10 +891,12 @@ namespace Strands
 		std::unique_ptr<Buffer> cardVertices;
 		winrt::com_ptr<ID3D11Buffer> cardIndices;
 		uint32_t cardVertexCount = 0;
-		uint32_t cardIndexCount = 0;
+		uint32_t cardIndexCount = 0;  // the hair's own; ornaments follow
 		std::vector<CardsToStrands::ChainCurve> chains;
 		uint32_t chainBoneBase = 0;
 		uint32_t chainBoneCount = 0;
+		bool carried = false;                              // its cards are the whole hair, moved by the strands, which are not drawn
+		bool still = false;                                // nothing in it moves: the game's own cards serve
 		std::unique_ptr<CardCollisionMesh> cardCollision;  // the kept cards, for the strands to collide with
 
 		uint64_t GpuBytes() const
@@ -718,6 +937,9 @@ namespace Strands
 
 		std::unique_ptr<Buffer> skinned;
 		uint32_t skinnedCapacity = 0;
+		std::unique_ptr<Buffer> skinnedCards;
+		uint32_t skinnedCardCapacity = 0;
+		bool cardHistory = false;            // skinnedCards holds last frame's cards
 		std::unique_ptr<Buffer> guideState;  // simulated guide points, kept between frames
 		uint32_t guideCapacity = 0;
 		std::unique_ptr<Buffer> palette;
@@ -737,6 +959,7 @@ namespace Strands
 		uint32_t layerDrawFrame = UINT32_MAX;    // RenderFrame() in which its alpha-tested layer drew the strands
 		uint32_t cardDepthDescriptor = 0;        // lighting permutation whose card shaders drew the kept cards' prepass depth
 		uint32_t cardDepthFrame = UINT32_MAX;    // RenderFrame() in which they did
+		uint32_t ornamentFrame = UINT32_MAX;     // RenderFrame() in which it was last drawn as an ornament of a hair
 
 		// This frame's draw parameters.
 		bool drawThisFrame = false;
@@ -755,6 +978,7 @@ namespace Strands
 		float simWeight = 0.0f;                 // 1 up close, fading to 0 (plain skinning) at the physics distance
 		float3 simEye;                          // camera the stored guide state is relative to
 		uint32_t lastSimFrame = UINT32_MAX;     // RenderFrame() of the last simulation; UINT32_MAX: restart
+		bool metBody = false;                   // the guides have collided with the actor's body field
 		uint32_t simAssetSerial = 0;            // the asset the stored guide state belongs to
 		std::unique_ptr<Buffer> headField;      // the actor's head surface; null: the head sphere
 		uint32_t headFieldSerial = UINT32_MAX;  // the asset the head field was built (or tried) for
@@ -803,6 +1027,7 @@ namespace Strands
 	{
 		shapeSignatures.clear();
 		instances.clear();
+		ornamentHosts.clear();
 		for (auto& [key, asset] : assets) {
 			if (asset->job.valid())
 				asset->job.wait();
@@ -815,6 +1040,8 @@ namespace Strands
 		cardField->Reset();
 		currentPass = nullptr;
 		currentInstance = nullptr;
+		currentOrnament = nullptr;
+		currentShape = nullptr;
 		stats = {};
 	}
 
@@ -822,8 +1049,11 @@ namespace Strands
 	{
 		shapeSignatures.clear();
 		instances.clear();
+		ornamentHosts.clear();
 		currentPass = nullptr;
 		currentInstance = nullptr;
+		currentOrnament = nullptr;
+		currentShape = nullptr;
 	}
 
 	void StrandRenderer::ClearShaders()
@@ -837,7 +1067,7 @@ namespace Strands
 			cardDepth.reset();
 		}
 		std::scoped_lock lock(computeShaderMutex);
-		for (auto* slot : { &skinShader, &simShader, &gridShader, &bodySkinShader, &bodySplatShader, &bodyFinalizeShader }) {
+		for (auto* slot : { &skinShader, &cardSkinShader, &simShader, &gridShader, &bodySkinShader, &bodySplatShader, &bodyFinalizeShader }) {
 			slot->shader = nullptr;
 			slot->requested = false;
 			slot->failed = false;
@@ -884,6 +1114,8 @@ namespace Strands
 			view.distance = instance->distance;
 			view.activeStrands = instance->drawThisFrame ? instance->activeStrands : 0;
 			view.subdivisions = instance->subdivisions;
+			view.drawn = DrawsStrands(*instance);
+			view.carried = instance->asset && instance->asset->carried;
 			const auto& shown = instance->nextAsset ? instance->nextAsset : instance->asset;
 			using Status = InstanceView::Status;
 			if (!instance->converted)
@@ -921,6 +1153,8 @@ namespace Strands
 		++frame;
 		currentPass = nullptr;
 		currentInstance = nullptr;
+		currentOrnament = nullptr;
+		currentShape = nullptr;
 		currentVariant = nullptr;
 		currentDepthOnly = false;
 
@@ -991,8 +1225,15 @@ namespace Strands
 			asset->reach = 0.0f;
 			for (const auto& point : data->points)
 				asset->reach = std::max(asset->reach, (point.position - data->headCentre).Length());
+			asset->carried = data->carried;
+			if (asset->carried)
+				for (const auto& vertex : data->cardVertices)
+					if (vertex.Carried())
+						asset->reach = std::max(asset->reach, (vertex.position - data->headCentre).Length());
+			asset->still = asset->carried && data->chains.empty() && std::ranges::none_of(data->cardVertices, [](const CardVertex& a_v) { return a_v.Carried(); });
 			asset->cardVertexCount = static_cast<uint32_t>(data->cardVertices.size());
-			asset->cardIndexCount = static_cast<uint32_t>(data->cardIndices.size());
+			asset->cardIndexCount = data->HairIndexCount();
+			asset->ornaments = data->ornaments;
 			asset->chains = std::move(data->chains);
 			asset->chainBoneBase = data->chainBoneBase;
 			asset->chainBoneCount = data->chainBoneCount;
@@ -1011,19 +1252,22 @@ namespace Strands
 					asset->cardVertices = std::make_unique<Buffer>(StructuredDesc(sizeof(CardVertex), asset->cardVertexCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &verticesInit, "HairStrands::CardVertices");
 					asset->cardVertices->CreateSRV(BufferSRVDesc(asset->cardVertexCount));
 					D3D11_BUFFER_DESC indexDesc{};
-					indexDesc.ByteWidth = asset->cardIndexCount * sizeof(uint32_t);
+					indexDesc.ByteWidth = static_cast<uint32_t>(data->cardIndices.size() * sizeof(uint32_t));
 					indexDesc.Usage = D3D11_USAGE_IMMUTABLE;
 					indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
 					D3D11_SUBRESOURCE_DATA indicesInit{ data->cardIndices.data(), 0, 0 };
 					if (FAILED(globals::d3d::device->CreateBuffer(&indexDesc, &indicesInit, asset->cardIndices.put())))
 						throw std::runtime_error("cannot create the card index buffer");
 					Util::SetResourceName(asset->cardIndices.get(), "HairStrands::CardIndices");
-					asset->cardCollision = BuildCardCollisionMesh(data->cardVertices, data->cardIndices, asset->chains);
+					asset->cardCollision = BuildKeptCollision(*data, asset->chains);
+					if (!asset->ornaments.empty())
+						logger::info("[HairStrands] {}: {} of the shapes worn on it go with it", asset->key, asset->ornaments.size());
 				} else {
 					asset->cardIndexCount = 0;
 					asset->cardVertexCount = 0;
+					asset->ornaments.clear();
 				}
-				if (!colourImage.Empty() && asset->strandCount > 0)
+				if (!colourImage.Empty() && asset->strandCount > 0 && !asset->carried)
 					asset->colour = CreateColourTexture(colourImage, asset->colourBytes);
 				asset->state = Asset::State::Ready;
 				const auto& conversion = data->conversion;
@@ -1039,7 +1283,8 @@ namespace Strands
 																																																																																																																										 "",
 						asset->strandCount,
 						asset->pointsPerStrand, asset->averageLength, asset->seedingUsed == SeedMode::Area ? "area" : "scalp", asset->guideCount, asset->headRadius,
-						asset->colour ? std::format("{}x{} strand colour", colourImage.width, colourImage.height) : std::string("card colour"),
+						asset->carried ? std::string(asset->still ? "nothing in it hangs: its cards stay as they are" : "carrying the hair's cards") : asset->colour ? std::format("{}x{} strand colour", colourImage.width, colourImage.height) :
+																																									   std::string("card colour"),
 						data->flowMapShare > 0.0f ? std::format(", flow map on {:.0f}% of the hair", data->flowMapShare * 100.0f) : std::string(),
 						conversion.cardGuides, conversion.redundantGuides, conversion.rootedGuides, conversion.continuedGuides, conversion.mergedGuides, conversion.bridgedGuides, conversion.droppedGuides,
 						conversion.gatheredGuides, conversion.tiedGuides);
@@ -1107,10 +1352,14 @@ namespace Strands
 						}
 					}
 					asset->flowReadback = {};
+					if (ok)
+						for (uint32_t id = 0; id < asset->ornamentMeshes.size(); ++id)
+							WearOrnament(asset->ornamentMeshes[id], id, *data);
 				} catch (const std::exception& e) {
 					error = e.what();  // bad_alloc on an absurd mesh must not reach the render thread
 				}
 				asset->mesh = {};
+				asset->ornamentMeshes = {};
 				if (!ok) {
 					asset->error = error;
 					logger::warn("[HairStrands] {}: not converted: {}", asset->key, error);
@@ -1124,6 +1373,7 @@ namespace Strands
 
 		// Forget hair not drawn for a while (actors unloaded), and assets nobody uses.
 		std::erase_if(instances, [&](const auto& item) { return frame - item.second->lastSeenFrame > kInstanceEvictFrames; });
+		std::erase_if(ornamentHosts, [&](const auto& item) { return !instances.contains(item.second.hair); });
 		for (const auto& [geometry, instance] : instances) {
 			for (const auto* asset : { instance->asset.get(), instance->nextAsset.get() }) {
 				if (asset)
@@ -1152,7 +1402,8 @@ namespace Strands
 				continue;
 			if (actors >= settings.maxActors || budget < kMinDrawnStrands)
 				break;
-			const uint64_t wanted = instance->lodActive ? std::max<uint32_t>(instance->activeStrands, kMinDrawnStrands) : instance->asset->strandCount;
+			const uint64_t wanted = instance->asset->carried ? 0 : instance->lodActive ? std::max<uint32_t>(instance->activeStrands, kMinDrawnStrands) :
+			                                                                             instance->asset->strandCount;
 			instance->allowed = true;
 			instance->budgetScale = wanted > budget ? static_cast<float>(budget) / wanted : 1.0f;
 			budget -= std::min<uint64_t>(budget, wanted);
@@ -1210,7 +1461,7 @@ namespace Strands
 
 		// Only hair cards: the hair-tint material with alpha. Beads, ties and other solid
 		// pieces of a hair mesh keep their own look.
-		if (!IsHairTintShader(a_pass) || !HasAlpha(a_geometry) || IsProtectedShape(a_geometry))
+		if (!IsHairTintShader(a_pass) || !HasAlpha(a_geometry) || IsNamedNotHair(a_geometry))
 			return;
 		a_instance.blended = static_cast<const RE::NiAlphaProperty*>(a_geometry->GetGeometryRuntimeData().alphaProperty.get())->GetAlphaBlending();
 
@@ -1223,7 +1474,7 @@ namespace Strands
 		if (match.underFace) {
 			if (part && part->type == HeadPartType::kHair)
 				a_instance.isHair = true;
-			else if (part && match.parent && match.parent->type == HeadPartType::kHair)
+			else if (match.parent && match.parent->type == HeadPartType::kHair)
 				a_instance.layer = true;
 			else
 				return;
@@ -1268,14 +1519,13 @@ namespace Strands
 			}
 		}
 
-		// Hair split into several shapes on one texture converts as one: the first shape hosts.
-		if (a_instance.isHair) {
-			const auto members = FindShapeGroup(actor, a_geometry, a_instance.signature, shapeSignatures);
-			if (!members.empty() && members.front().geometry != a_geometry) {
-				a_instance.hostSignature = members.front().signature;
-				a_instance.isHair = false;
-				a_instance.hosted = true;
-			}
+		// Hair split into several shapes on one texture converts as one: the first shape hosts. A copy
+		// of the first shape stays its layer.
+		const auto members = FindShapeGroup(actor, a_geometry, a_instance.signature, shapeSignatures);
+		if (!members.empty() && members.front().geometry != a_geometry) {
+			a_instance.hostSignature = members.front().signature;
+			a_instance.isHair = a_instance.layer = false;
+			a_instance.hosted = true;
 		}
 	}
 
@@ -1331,7 +1581,7 @@ namespace Strands
 		a_instance.edited = false;
 		a_instance.paintedCurlFrom = 0;
 
-		auto resolved = library.Resolve(a_instance.key, settings.flyawayScale);
+		auto resolved = library.Resolve(a_instance.key, settings.look, settings.flyawayScale);
 		a_instance.style = std::move(resolved.style);
 		a_instance.authored = resolved.authored;
 		a_instance.source = std::move(resolved.source);
@@ -1340,6 +1590,9 @@ namespace Strands
 			a_instance.edited = true;
 		}
 		a_instance.converted = a_instance.style.enabled && (a_instance.authored || a_instance.edited || settings.autoConvert);
+		// Woven hair is not turned into loose strands unasked; as cards it swings like any other.
+		if (!a_instance.authored && !a_instance.edited && a_instance.style.look != HairLook::Cards && IsWovenName(a_instance.key.shape))
+			a_instance.converted = false;
 	}
 
 	std::shared_ptr<StrandRenderer::Asset> StrandRenderer::RequestAsset(Instance& a_instance, RE::BSRenderPass* a_pass, RE::BSGeometry* a_geometry)
@@ -1347,7 +1600,26 @@ namespace Strands
 		// The shapes converted with this one, as the scene has them now.
 		auto* userData = a_geometry->GetUserData();
 		auto* actor = userData ? userData->As<RE::Actor>() : nullptr;
-		const auto members = actor ? FindShapeGroup(actor, a_geometry, a_instance.signature, shapeSignatures) : std::vector<GroupMember>{};
+		auto members = actor ? FindShapeGroup(actor, a_geometry, a_instance.signature, shapeSignatures) : std::vector<GroupMember>{};
+		// A hair from a file has the shapes of its own model alone.
+		if (!a_instance.style.asset.empty()) {
+			std::erase_if(members, [](const GroupMember& a_member) { return a_member.extra; });
+			if (members.size() < 2)
+				members.clear();
+		}
+		// Woven hair is not turned into loose strands unasked (ResolveStyle).
+		if (a_instance.style.look != HairLook::Cards) {
+			std::erase_if(members, [](const GroupMember& a_member) { return a_member.extra && IsWovenName(a_member.name); });
+			if (members.size() < 2)
+				members.clear();
+		}
+		const bool carries = actor && a_instance.style.look == HairLook::Cards && a_instance.style.asset.empty();
+		const auto ornaments = carries ? FindOrnaments(actor, a_geometry, a_instance.signature, members, shapeSignatures) : std::vector<GroupMember>{};
+		std::erase_if(ornamentHosts, [&](const auto& item) { return item.second.hair == a_geometry; });
+		for (uint32_t id = 0; id < ornaments.size(); ++id) {
+			auto* geometry = ornaments[id].geometry;
+			ornamentHosts[geometry] = { a_geometry, geometry->GetGeometryRuntimeData().skinInstance.get(), ornaments[id].vertexCount, id };
+		}
 		a_instance.group.clear();
 		std::string shapes;
 		for (const auto& member : members) {
@@ -1355,6 +1627,9 @@ namespace Strands
 			if (member.geometry != a_geometry)
 				shapes += std::format(" + {} ({:016X})", member.name, member.signature);
 		}
+		const bool several = !shapes.empty();
+		for (const auto& ornament : ornaments)
+			shapes += std::format(" with {} ({:016X})", ornament.name, ornament.signature);
 		const std::string key = std::format("{}{}#{}#{:016X}#{:016X}", a_instance.key.ToString(), shapes, a_instance.diffuse, a_instance.signature, a_instance.style.GenerationHash());
 		if (auto it = assets.find(key); it != assets.end())
 			return it->second;
@@ -1388,7 +1663,17 @@ namespace Strands
 			asset->error = error;
 			logger::warn("[HairStrands] {}: cannot read the mesh: {}", key, error);
 		} else {
-			if (!shapes.empty())
+			// In the hair's skin space and on its bones, as its own shapes are. One that cannot be stays as it is.
+			for (const auto& ornament : ornaments) {
+				HairMeshData mesh;
+				auto& worn = asset->ornamentMeshes.emplace_back();
+				if (!ExtractHairMesh(ornament.geometry, mesh, error) ||
+					!AppendShape(worn, a_geometry->GetGeometryRuntimeData().skinInstance.get(), mesh, ornament.geometry->GetGeometryRuntimeData().skinInstance.get(), error)) {
+					logger::info("[HairStrands] {}: {} does not go with it: {}", key, ornament.name, error);
+					worn = {};
+				}
+			}
+			if (several)
 				logger::info("[HairStrands] {}: converting {} shapes on one texture together", key, members.size());
 			// Hair loaded from a file needs the texture too: strands take their colour from it.
 			const bool wantCoverage = asset->style.coverageThreshold > 0.0f || !asset->style.asset.empty();
@@ -1555,11 +1840,16 @@ namespace Strands
 
 	bool StrandRenderer::EnsureInstanceBuffers(Instance& a_instance)
 	{
-		const uint32_t points = a_instance.asset->strandCount * a_instance.asset->pointsPerStrand;
-		if ((a_instance.skinned || points == 0) && a_instance.skinnedCapacity == points && drawCB)
+		// Strands that carry the cards are not drawn: their simulation is all that is wanted of them.
+		const uint32_t points = a_instance.asset->carried ? 0 : a_instance.asset->strandCount * a_instance.asset->pointsPerStrand;
+		const uint32_t cards = a_instance.asset->cardVertexCount;
+		if ((a_instance.skinned || points == 0) && a_instance.skinnedCapacity == points && (a_instance.skinnedCards || cards == 0) && a_instance.skinnedCardCapacity == cards && drawCB)
 			return true;
 		a_instance.skinned.reset();
 		a_instance.skinnedCapacity = 0;
+		a_instance.skinnedCards.reset();
+		a_instance.skinnedCardCapacity = 0;
+		a_instance.cardHistory = false;
 		a_instance.previousAbsolute.clear();
 		try {
 			// A hair kept wholly as cards has no strands to skin.
@@ -1569,6 +1859,12 @@ namespace Strands
 				a_instance.skinned->CreateUAV(BufferUAVDesc(points));
 			}
 			a_instance.skinnedCapacity = points;
+			if (cards > 0) {
+				a_instance.skinnedCards = std::make_unique<Buffer>(StructuredDesc(sizeof(SkinnedCard), cards, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0), nullptr, "HairStrands::SkinnedCards");
+				a_instance.skinnedCards->CreateSRV(BufferSRVDesc(cards));
+				a_instance.skinnedCards->CreateUAV(BufferUAVDesc(cards));
+			}
+			a_instance.skinnedCardCapacity = cards;
 			if (!cardCB)
 				cardCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CardDrawCB>(), "HairStrands::CardDrawCB");
 			if (!drawCB)
@@ -1578,6 +1874,8 @@ namespace Strands
 		} catch (const std::exception& e) {
 			a_instance.skinned.reset();
 			a_instance.skinnedCapacity = 0;
+			a_instance.skinnedCards.reset();
+			a_instance.skinnedCardCapacity = 0;
 			logger::error("[HairStrands] Could not create the strand buffers: {}", e.what());
 			return false;
 		}
@@ -1599,6 +1897,10 @@ namespace Strands
 
 		const auto& asset = *a_instance.asset;
 		const auto& style = a_instance.style;
+		if (asset.carried) {
+			a_instance.activeStrands = 0;
+			return true;
+		}
 		const float fade = Smoothstep(settings.lodStart, settings.lodEnd, a_instance.distance);
 		a_instance.previousWidthScale = a_instance.widthScale;
 		a_instance.previousMinWidthPerDistance = a_instance.minWidthPerDistance;
@@ -1678,7 +1980,8 @@ namespace Strands
 			a_instance.paletteData[paletteBones * 3 + i].w -= previousEyeRows[i % 3];
 		}
 		const auto skinProgram = EnsureComputeShader(skinShader, kSkinShaderPath, "main", kSkinShaderFailure);
-		if (!skinProgram)
+		const auto cardProgram = EnsureComputeShader(cardSkinShader, kCardSkinShaderPath, "main", kCardSkinShaderFailure);
+		if (!skinProgram || !cardProgram)
 			return false;
 		const bool haveStrands = a_instance.skinned && a_instance.asset->restPoints && a_instance.asset->strandInfo;
 
@@ -1709,14 +2012,15 @@ namespace Strands
 		cb.guideCount = a_instance.asset->guideCount;
 		// The prefix drawn last frame still holds its final contact-corrected
 		// positions. A new asset, camera discontinuity or buffer loses that history.
-		if (havePrevious && a_instance.historySerial == a_instance.asset->serial && a_instance.skinEye == previousEye) {
+		const bool haveHistory = havePrevious && a_instance.historySerial == a_instance.asset->serial && a_instance.skinEye == previousEye;
+		if (haveHistory) {
 			cb.historyPoints = std::min(cb.pointCount, a_instance.historyPoints);
 		} else {
 			a_instance.previousWidthScale = a_instance.widthScale;
 			a_instance.previousMinWidthPerDistance = a_instance.minWidthPerDistance;
 		}
 		a_instance.historyPoints = 0;
-		const auto simProgram = settings.physics && cb.pointCount > 0 ? EnsureComputeShader(simShader, kSimShaderPath, "main", kSimShaderFailure) : nullptr;
+		const auto simProgram = settings.physics && a_instance.asset->restPoints && (cb.pointCount > 0 || a_instance.asset->carried) ? EnsureComputeShader(simShader, kSimShaderPath, "main", kSimShaderFailure) : nullptr;
 		BodyRequest bodyRequest;
 		const bool simulate = simProgram && PrepareSimulation(a_instance, absolute, eye, previousEye, cb, bodyRequest);
 		if (!simulate) {
@@ -1732,11 +2036,12 @@ namespace Strands
 
 		a_instance.skinEye = eye;
 		a_instance.skinPreviousEye = previousEye;
-		if (!haveStrands || cb.pointCount == 0)
-			return true;  // the kept cards read the palette alone
+		const bool skinStrands = haveStrands && cb.pointCount > 0;
+		if (!skinStrands && !a_instance.skinnedCards)
+			return true;
 
 		// Mid-pass dispatches: put back every compute binding they touch.
-		constexpr UINT kSRVs = 10;
+		constexpr UINT kSRVs = 11;
 		constexpr UINT kUAVs = 4;
 		constexpr UINT kCBs = 2;
 		constexpr UINT kSamplers = 1;
@@ -1755,6 +2060,9 @@ namespace Strands
 		BodyFieldView body;
 		if (simulate && bodyRequest.wanted && bodyCollision->Prepare(a_instance.actorId, eye, bodyRequest.centre, bodyRequest.reach, GetBodyPrograms(), body)) {
 			cb.flags |= SkinCB::kBodyField;
+			// Hair met the body late (its collision mesh takes some frames to build): it starts again, over it.
+			if (!std::exchange(a_instance.metBody, true))
+				cb.flags |= SkinCB::kReset;
 			for (int r = 0; r < 3; ++r)
 				cb.bodyToGrid[r] = body.toGrid[r];
 			cb.bodyGridSize = body.size;
@@ -1808,8 +2116,8 @@ namespace Strands
 
 		ID3D11Buffer* cbBuffers[kCBs] = { skinCB->CB(), cards.constants };
 		ID3D11ShaderResourceView* headField = (cb.flags & SkinCB::kHeadField) ? a_instance.headField->srv.get() : nullptr;
-		ID3D11ShaderResourceView* srvs[kSRVs] = { a_instance.asset->restPoints->srv.get(), a_instance.palette->srv.get(), a_instance.asset->strandInfo->srv.get(), nullptr, headField,
-			body.motion, body.surface, cards.motion, cards.surface };
+		ID3D11ShaderResourceView* srvs[kSRVs] = { asset.restPoints ? asset.restPoints->srv.get() : nullptr, a_instance.palette->srv.get(), asset.strandInfo ? asset.strandInfo->srv.get() : nullptr, nullptr, headField,
+			body.motion, body.surface, cards.motion, cards.surface, nullptr, asset.cardVertices ? asset.cardVertices->srv.get() : nullptr };
 		ID3D11SamplerState* samplers[kSamplers] = { body.sampler };
 		context->CSSetConstantBuffers(0, kCBs, cbBuffers);
 		context->CSSetShaderResources(0, kSRVs, srvs);
@@ -1854,14 +2162,27 @@ namespace Strands
 		}
 		// The guide state moves from the UAV slot to t3: unbind it as a UAV first.
 		globals::profiler->BeginPass("HairStrands::Skinning");
-		ID3D11UnorderedAccessView* skinnedUAV = a_instance.skinned->uav.get();
-		context->CSSetUnorderedAccessViews(0, 1, &skinnedUAV, nullptr);
 		ID3D11ShaderResourceView* guideSRV = simulate ? a_instance.guideState->srv.get() : nullptr;
-		context->CSSetShaderResources(3, 1, &guideSRV);
-		context->CSSetShader(skinProgram.get(), nullptr, 0);
-		const uint32_t skinThreads = simulate ? a_instance.activeStrands : cb.pointCount;
-		context->Dispatch((skinThreads + 63) / 64, 1, 1);
-		a_instance.historyPoints = cb.pointCount;
+		if (skinStrands) {
+			ID3D11UnorderedAccessView* skinnedUAV = a_instance.skinned->uav.get();
+			context->CSSetUnorderedAccessViews(0, 1, &skinnedUAV, nullptr);
+			context->CSSetShaderResources(3, 1, &guideSRV);
+			context->CSSetShader(skinProgram.get(), nullptr, 0);
+			const uint32_t skinThreads = simulate ? a_instance.activeStrands : cb.pointCount;
+			context->Dispatch((skinThreads + 63) / 64, 1, 1);
+			a_instance.historyPoints = cb.pointCount;
+		}
+		if (a_instance.skinnedCards) {
+			cb.pointCount = asset.cardVertexCount;
+			cb.historyPoints = haveHistory && a_instance.cardHistory ? asset.cardVertexCount : 0;
+			skinCB->Update(cb);
+			ID3D11UnorderedAccessView* cardUAV = a_instance.skinnedCards->uav.get();
+			context->CSSetUnorderedAccessViews(0, 1, &cardUAV, nullptr);
+			context->CSSetShaderResources(3, 1, &guideSRV);
+			context->CSSetShader(cardProgram.get(), nullptr, 0);
+			context->Dispatch((asset.cardVertexCount + 63) / 64, 1, 1);
+			a_instance.cardHistory = true;
+		}
 		a_instance.historySerial = asset.serial;
 		globals::profiler->EndPass();
 
@@ -2107,7 +2428,7 @@ namespace Strands
 			if (bodyMesh) {
 				o_body.wanted = true;
 				o_cb.bodyMinClearance = kBodyMinClearance * scale;
-				o_cb.bodyMaxClearance = kBodyMaxClearance * scale;
+				o_cb.bodyMaxClearance = (asset.carried ? kBodyCardClearance : kBodyMaxClearance) * scale;
 			}
 		}
 
@@ -2382,7 +2703,7 @@ namespace Strands
 		return slot.get();
 	}
 
-	void StrandRenderer::Draw(Instance& a_instance, ShaderVariant& a_variant, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly)
+	void StrandRenderer::Draw(Instance& a_instance, ShaderVariant* a_variant, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly)
 	{
 		auto* context = globals::d3d::context;
 		auto& shadowState = globals::game::shadowState->GetRuntimeData();
@@ -2429,8 +2750,8 @@ namespace Strands
 		cb.curlAsPainted = asPainted;
 		drawCB->Update(cb);
 
-		// A hair kept wholly as cards: only its cards.
-		if (asset.strandCount == 0 || a_instance.activeStrands == 0 || !a_instance.skinned) {
+		// A hair kept wholly as cards, or whose cards the strands carry: only its cards.
+		if (asset.carried || asset.strandCount == 0 || a_instance.activeStrands == 0 || !a_instance.skinned || !a_variant) {
 			DrawCards(a_instance, a_viewport, a_depthOnly);
 			return;
 		}
@@ -2471,8 +2792,8 @@ namespace Strands
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		// The depth prepass needs only the strands' depth: the same vertex shader as their lighting
 		// draw, so both passes produce the same depth, and no pixel shader.
-		context->VSSetShader(a_variant.vs.get(), nullptr, 0);
-		context->PSSetShader(a_depthOnly ? nullptr : a_variant.ps.get(), nullptr, 0);
+		context->VSSetShader(a_variant->vs.get(), nullptr, 0);
+		context->PSSetShader(a_depthOnly ? nullptr : a_variant->ps.get(), nullptr, 0);
 		context->VSSetConstantBuffers(7, 1, &drawBuffer);
 		context->VSSetShaderResources(0, 3, srvs);
 		if (colour)
@@ -2510,10 +2831,11 @@ namespace Strands
 		DrawCards(a_instance, a_viewport, a_depthOnly);
 	}
 
-	void StrandRenderer::DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly)
+	void StrandRenderer::DrawCards(Instance& a_instance, const D3D11_VIEWPORT* a_viewport, bool a_depthOnly, Instance* a_shape, const HairOrnament* a_ornament)
 	{
+		Instance& drawn = a_shape ? *a_shape : a_instance;
 		const auto& asset = *a_instance.asset;
-		if (asset.cardIndexCount == 0 || !asset.cardVertices || !asset.cardIndices || !a_instance.palette || !cardCB)
+		if (asset.cardIndexCount == 0 || !asset.cardVertices || !asset.cardIndices || !a_instance.skinnedCards || !cardCB)
 			return;
 		// The card shaders of the lighting permutation that drew the hair (requested in its lighting
 		// pass); in the depth prepass, its vertex shader with the alpha-testing depth shader, or with
@@ -2521,12 +2843,12 @@ namespace Strands
 		// depth the prepass drew must be shaded: while this permutation compiles, the lighting pass
 		// uses the one that drew their depth.
 		ShaderVariant* variant = nullptr;
-		uint32_t descriptor = a_instance.strandDescriptor;
+		uint32_t descriptor = drawn.strandDescriptor;
 		{
 			std::scoped_lock lock(variantMutex);
 			auto it = cardVariants.find(descriptor);
-			if ((it == cardVariants.end() || !it->second->Ready()) && !a_depthOnly && a_instance.cardDepthFrame == RenderFrame()) {
-				descriptor = a_instance.cardDepthDescriptor;
+			if ((it == cardVariants.end() || !it->second->Ready()) && !a_depthOnly && drawn.cardDepthFrame == RenderFrame()) {
+				descriptor = drawn.cardDepthDescriptor;
 				it = cardVariants.find(descriptor);
 			}
 			if (it != cardVariants.end() && it->second->Ready())
@@ -2547,8 +2869,7 @@ namespace Strands
 		CardDrawCB cb{};
 		cb.eyeDelta = a_instance.skinEye - ToFloat3(shadowState.posAdjust.getEye());
 		cb.previousEyeDelta = a_instance.skinPreviousEye - ToFloat3(shadowState.previousPosAdjust.getEye());
-		cb.boneCount = a_instance.paletteBones;
-		cb.texcoordOffset = a_instance.texcoordOffset;
+		cb.texcoordOffset = drawn.texcoordOffset;
 		cardCB->Update(cb);
 
 		globals::profiler->BeginPass(a_depthOnly ? "HairStrands::CardsDepth" : "HairStrands::CardsLighting");
@@ -2579,7 +2900,7 @@ namespace Strands
 		context->RSGetViewports(&viewports, &oldViewport);
 
 		ID3D11Buffer* drawBuffer = cardCB->CB();
-		ID3D11ShaderResourceView* srvs[2] = { asset.cardVertices->srv.get(), a_instance.palette->srv.get() };
+		ID3D11ShaderResourceView* srvs[2] = { asset.cardVertices->srv.get(), a_instance.skinnedCards->srv.get() };
 		context->IASetInputLayout(nullptr);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		context->IASetIndexBuffer(asset.cardIndices.get(), DXGI_FORMAT_R32_UINT, 0);
@@ -2591,11 +2912,12 @@ namespace Strands
 		if (a_viewport)
 			context->RSSetViewports(1, a_viewport);
 
-		context->DrawIndexed(asset.cardIndexCount, 0, 0);
-		cardTrianglesThisFrame += asset.cardIndexCount / 3;
+		const uint32_t indexCount = a_ornament ? a_ornament->indexCount : asset.cardIndexCount;
+		context->DrawIndexed(indexCount, a_ornament ? a_ornament->firstIndex : 0, 0);
+		cardTrianglesThisFrame += indexCount / 3;
 		if (a_depthOnly) {
-			a_instance.cardDepthDescriptor = descriptor;
-			a_instance.cardDepthFrame = RenderFrame();
+			drawn.cardDepthDescriptor = descriptor;
+			drawn.cardDepthFrame = RenderFrame();
 		}
 
 		if (viewports > 0)
@@ -2640,10 +2962,18 @@ namespace Strands
 
 		Instance* instance = FindOrCreateInstance(a_pass, geometry);
 		instance->lastSeenFrame = frame;
+		if (SetupOrnament(a_pass, *instance, geometry, false))
+			return;
 		if (instance->layer) {
 			const auto [twinGeometry, twin] = FindStrandTwin(*instance);
 			if (!twin)
 				return;
+			if (twin->asset && twin->asset->carried) {
+				auto* twinSkin = LiveTwinSkin(geometry, twinGeometry, twin->skinInstance, twin->vertexCount);
+				if (twinSkin)
+					SetupCarried(a_pass, *twin, twinGeometry, twinSkin, false);
+				return;
+			}
 			HideCards(a_pass);
 			// An alpha-tested layer under blended hair (KS Hairdos' "Hl" parts) draws the strands
 			// in its own deferred pass: see DrawsTwin.
@@ -2665,7 +2995,7 @@ namespace Strands
 		}
 		if (instance->hosted) {
 			// The host draws the whole hair; a fading actor keeps its cards, as the host does.
-			if (HostDrawsStrands(*instance) && !(a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f))
+			if (const auto* host = FindGroupHost(*instance); host && DrawsStrands(*host) && (host->asset->carried || !(a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f)))
 				HideCards(a_pass);
 			return;
 		}
@@ -2692,13 +3022,17 @@ namespace Strands
 			instance->asset = std::move(instance->nextAsset);
 			instance->nextAsset.reset();
 		}
-		if (!instance->asset || instance->asset->state != Asset::State::Ready)
+		if (!instance->asset || instance->asset->state != Asset::State::Ready || instance->asset->still)
 			return;
 		// Hair without a style of its own waves and curls as its cards are painted.
 		if (!instance->authored && !instance->edited && instance->paintedCurlFrom != instance->asset->serial) {
 			instance->paintedCurlFrom = instance->asset->serial;
 			if (const auto& curl = instance->asset->paintedCurl)
 				ApplyPaintedCurl(instance->style, curl.amplitude, curl.length, curl.coiled);
+		}
+		if (instance->asset->carried) {
+			SetupCarried(a_pass, *instance, geometry, skin, false);
+			return;
 		}
 		// A fading actor keeps its cards: strands have no alpha to fade with.
 		if (a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f)
@@ -2730,6 +3064,63 @@ namespace Strands
 		HideCards(a_pass);
 	}
 
+	bool StrandRenderer::SetupOrnament(RE::BSRenderPass* a_pass, Instance& a_shape, RE::BSGeometry* a_geometry, bool a_depthOnly)
+	{
+		const auto it = ornamentHosts.find(a_geometry);
+		if (it == ornamentHosts.end() || it->second.skinInstance != a_shape.skinInstance || it->second.vertexCount != a_shape.vertexCount)
+			return false;
+		const auto host = instances.find(it->second.hair);
+		if (host == instances.end())
+			return false;
+		auto& hair = *host->second;
+		if (!hair.isHair || !hair.converted || !hair.asset || hair.asset->state != Asset::State::Ready || !hair.asset->carried || hair.asset->still)
+			return false;
+		const auto ornament = std::ranges::find(hair.asset->ornaments, it->second.id, &HairOrnament::id);
+		if (ornament == hair.asset->ornaments.end())
+			return false;
+		auto* skin = LiveTwinSkin(a_geometry, it->second.hair, hair.skinInstance, hair.vertexCount);
+		return skin && SetupCarried(a_pass, hair, it->second.hair, skin, a_depthOnly, &a_shape, &*ornament);
+	}
+
+	bool StrandRenderer::SetupCarried(RE::BSRenderPass* a_pass, Instance& a_hair, RE::BSGeometry* a_geometry, RE::NiSkinInstance* a_skin, bool a_depthOnly, Instance* a_shape, const HairOrnament* a_ornament)
+	{
+		// The passes drawn are an ornament's own, whatever its hair's are.
+		Instance& drawn = a_shape ? *a_shape : a_hair;
+		const auto ready = [&](uint32_t a_descriptor) {
+			std::scoped_lock lock(variantMutex);
+			const auto it = cardVariants.find(a_descriptor);
+			return it != cardVariants.end() && it->second->Ready();
+		};
+		if (a_depthOnly) {
+			// Only once a lighting pass can shade what this pass lays down.
+			if (!ready(drawn.strandDescriptor))
+				return false;
+		} else {
+			const uint32_t descriptor = globals::state->modifiedPixelDescriptor;
+			const bool compiled = GetCardVariant(descriptor) != nullptr;
+			// While this permutation compiles, cards the depth prepass moved are shaded with the one
+			// that drew their depth: the game's own would fail the pass's equal test.
+			if (!compiled && !(drawn.cardDepthFrame == RenderFrame() && !drawn.blended))
+				return false;
+			drawn.texcoordOffset = MaterialTexcoordOffset(a_pass);
+			if (compiled)
+				drawn.strandDescriptor = descriptor;
+		}
+		if (!PrepareStrands(a_hair, a_geometry, a_skin))
+			return false;
+		if (a_depthOnly)
+			drawn.lastPrepassFrame = RenderFrame();
+		currentInstance = &a_hair;
+		currentOrnament = a_ornament;
+		currentShape = a_shape;
+		currentVariant = nullptr;
+		currentDepthOnly = a_depthOnly;
+		if (a_shape)
+			a_shape->ornamentFrame = RenderFrame();
+		HideCards(a_pass);
+		return true;
+	}
+
 	bool StrandRenderer::PrepareStrands(Instance& a_instance, RE::BSGeometry* a_geometry, RE::NiSkinInstance* a_skin)
 	{
 		// Once per rendered frame, in whichever of the hair's passes comes first.
@@ -2758,6 +3149,8 @@ namespace Strands
 	{
 		currentPass = nullptr;
 		currentInstance = nullptr;
+		currentOrnament = nullptr;
+		currentShape = nullptr;
 		currentVariant = nullptr;
 		currentDepthOnly = false;
 		if (cardsHidden) {
@@ -2787,10 +3180,18 @@ namespace Strands
 			return;
 		Instance& instance = *it->second;
 
+		if (SetupOrnament(a_pass, instance, geometry, true))
+			return;
 		if (instance.layer) {
 			const auto [twinGeometry, twin] = FindStrandTwin(instance);
 			if (!twin)
 				return;
+			if (twin->asset && twin->asset->carried) {
+				auto* twinSkin = LiveTwinSkin(geometry, twinGeometry, twin->skinInstance, twin->vertexCount);
+				if (twinSkin)
+					SetupCarried(a_pass, *twin, twinGeometry, twinSkin, true);
+				return;
+			}
 			HideCards(a_pass);
 			// The blended hair over an alpha-tested layer has no depth prepass of its own: the
 			// strands' depth goes in the layer's (see DrawsTwin).
@@ -2808,7 +3209,7 @@ namespace Strands
 		}
 
 		if (instance.hosted) {
-			if (HostDrawsStrands(instance) && !(a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f))
+			if (const auto* host = FindGroupHost(instance); host && DrawsStrands(*host) && (host->asset->carried || !(a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f)))
 				HideCards(a_pass);
 			return;
 		}
@@ -2818,8 +3219,12 @@ namespace Strands
 		// lies behind them. The lighting pass that follows draws the same depth again. The
 		// prepass (Main_RenderDepth) runs before the world pass, so inWorld is not set yet; the
 		// instance itself, created by a world lighting pass, says this is the world's hair.
-		if (!instance.isHair || !instance.converted || !instance.asset || instance.asset->state != Asset::State::Ready)
+		if (!instance.isHair || !instance.converted || !instance.asset || instance.asset->state != Asset::State::Ready || instance.asset->still)
 			return;
+		if (instance.asset->carried) {
+			SetupCarried(a_pass, instance, geometry, skin, true);
+			return;
+		}
 		if (a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f)
 			return;
 		auto* variant = FindVariant(instance.strandDescriptor);
@@ -2852,6 +3257,10 @@ namespace Strands
 		if (it == instances.end() || !skin || !skin->skinPartition || it->second->skinInstance != skin || it->second->vertexCount != skin->skinPartition->vertexCount)
 			return;
 		const Instance& instance = *it->second;
+		if (instance.ornamentFrame != UINT32_MAX && RenderFrame() - instance.ornamentFrame <= 1) {
+			HideCards(a_pass);
+			return;
+		}
 		if (instance.layer ? TwinDrawsStrands(instance) : instance.hosted ? HostDrawsStrands(instance) :
 																			instance.isHair && DrawsStrands(instance))
 			HideCards(a_pass);
@@ -2898,14 +3307,19 @@ namespace Strands
 		if (a_pass != currentPass) {
 			currentPass = nullptr;
 			currentInstance = nullptr;
+			currentOrnament = nullptr;
+			currentShape = nullptr;
 			currentVariant = nullptr;
 			currentDepthOnly = false;
 			return;
 		}
-		if (currentInstance && currentVariant) {
+		if (currentInstance && (currentVariant || currentInstance->asset->carried)) {
 			D3D11_VIEWPORT viewport{};
 			const bool haveViewport = cardsHidden && GetCardViewport(viewport);
-			Draw(*currentInstance, *currentVariant, haveViewport ? &viewport : nullptr, currentDepthOnly);
+			if (currentOrnament)
+				DrawCards(*currentInstance, haveViewport ? &viewport : nullptr, currentDepthOnly, currentShape, currentOrnament);
+			else
+				Draw(*currentInstance, currentVariant, haveViewport ? &viewport : nullptr, currentDepthOnly);
 		}
 		if (cardsHidden) {
 			auto& shadowState = globals::game::shadowState->GetRuntimeData();
@@ -2915,6 +3329,8 @@ namespace Strands
 		}
 		currentPass = nullptr;
 		currentInstance = nullptr;
+		currentOrnament = nullptr;
+		currentShape = nullptr;
 		currentVariant = nullptr;
 		currentDepthOnly = false;
 	}

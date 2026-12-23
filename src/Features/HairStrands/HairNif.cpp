@@ -222,7 +222,7 @@ namespace Strands
 			const int32_t position = take(0x1, 16), uv = take(0x2, 4);
 			take(0x4, 4);
 			const int32_t normal = take(0x8, 4), tangent = normal >= 0 ? take(0x10, 4) : -1;
-			take(0x20, 4);
+			const int32_t colour = take(0x20, 4);
 			const int32_t skinning = take(0x40, 12);
 			take(0x100, 4);
 			if (!in.ok || vertices.empty() || stride != offset || skinning < 0 || uv < 0) {
@@ -236,11 +236,9 @@ namespace Strands
 			}
 
 			const size_t boneCount = mesh.boneNames.size();
-			std::vector<int32_t> partitionOf(count, -1);
-			std::vector<std::vector<uint16_t>> bones;
 			for (uint32_t p = 0; p < partitions && in.ok; ++p) {
 				const auto own = in.Get<uint16_t>(), triangles = in.Get<uint16_t>(), boned = in.Get<uint16_t>(), strips = in.Get<uint16_t>(), weights = in.Get<uint16_t>();
-				bones.push_back(in.Array<uint16_t>(boned));
+				in.Skip(boned * 2u);
 				if (in.Get<uint8_t>())
 					in.Skip(own * 2u);  // vertex map: the triangles below index the shape's vertices
 				if (in.Get<uint8_t>())
@@ -257,8 +255,6 @@ namespace Strands
 						return false;
 					}
 					mesh.indices.push_back(index);
-					if (partitionOf[index] < 0)
-						partitionOf[index] = static_cast<int32_t>(p);
 				}
 			}
 			if (!in.ok || mesh.indices.empty()) {
@@ -274,6 +270,8 @@ namespace Strands
 				mesh.tangents.resize(count);
 				mesh.bitangents.resize(count);
 			}
+			if (colour >= 0)
+				mesh.colours.resize(count);
 			mesh.boneIndices.assign(count, {});
 			mesh.boneWeights.assign(count, {});
 			for (size_t v = 0; v < count; ++v) {
@@ -292,16 +290,16 @@ namespace Strands
 						mesh.bitangents[v] = { UnpackByte(t[0]), UnpackByte(t[1]), UnpackByte(t[2]) };
 					}
 				}
-				if (partitionOf[v] < 0)
-					continue;
-				const auto& palette = bones[partitionOf[v]];
+				if (colour >= 0)
+					std::memcpy(mesh.colours[v].data(), vertex + colour, 4);
+				// The vertex data all partitions share has the shape's bones, not a partition's own.
 				float total = 0.0f;
 				for (int i = 0; i < 4; ++i) {
 					const float weight = Half(vertex + skinning + i * 2);
-					const uint8_t local = vertex[skinning + 8 + i];
-					if (!(weight > 0.0f) || local >= palette.size() || palette[local] >= boneCount)
+					const uint8_t bone = vertex[skinning + 8 + i];
+					if (!(weight > 0.0f) || bone >= boneCount)
 						continue;
-					mesh.boneIndices[v][i] = palette[local];
+					mesh.boneIndices[v][i] = bone;
 					mesh.boneWeights[v][i] = weight;
 					total += weight;
 				}
@@ -429,6 +427,11 @@ namespace Strands
 			merge(io_mesh.normals, a_member.mesh.normals);
 			merge(io_mesh.tangents, a_member.mesh.tangents);
 			merge(io_mesh.bitangents, a_member.mesh.bitangents);
+			if (!io_mesh.colours.empty() || !a_member.mesh.colours.empty()) {
+				io_mesh.colours.resize(base, { 255, 255, 255, 255 });
+				io_mesh.colours.insert(io_mesh.colours.end(), a_member.mesh.colours.begin(), a_member.mesh.colours.end());
+				io_mesh.colours.resize(base + count, { 255, 255, 255, 255 });
+			}
 			for (const auto& p : a_member.mesh.positions)
 				io_mesh.positions.push_back(toHost(p));
 			io_mesh.uvs.insert(io_mesh.uvs.end(), a_member.mesh.uvs.begin(), a_member.mesh.uvs.end());

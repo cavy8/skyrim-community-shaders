@@ -54,6 +54,10 @@ namespace Strands
 		};
 		static_assert(sizeof(FileStrand) == 16);
 
+		// A CardVertex up to its weights, and padding.
+		constexpr size_t kFileCardVertexBytes = 80;
+		constexpr size_t kFileCardVertexUsed = offsetof(CardVertex, guides);
+
 		// The bytes a part's arrays take, after the JSON.
 		uint64_t PartBytes(const json& a_part)
 		{
@@ -62,7 +66,7 @@ namespace Strands
 			for (const auto& chain : a_part.at("chains"))
 				joints += chain.at("joints").get<uint64_t>();
 			return strands * (sizeof(FileStrand) + sizeof(float)) + strands * a_part.at("pointsPerStrand").get<uint64_t>() * sizeof(RestPoint) +
-			       a_part.at("cardVertices").get<uint64_t>() * sizeof(CardVertex) + a_part.at("cardIndices").get<uint64_t>() * sizeof(uint32_t) + joints * sizeof(float3);
+			       a_part.at("cardVertices").get<uint64_t>() * kFileCardVertexBytes + a_part.at("cardIndices").get<uint64_t>() * sizeof(uint32_t) + joints * sizeof(float3);
 		}
 
 	}
@@ -178,10 +182,13 @@ namespace Strands
 			std::vector<FileStrand> strands;
 			std::vector<float> widths;
 			std::vector<RestPoint> points;
-			std::vector<CardVertex> cardVertices;
+			std::vector<std::array<uint8_t, kFileCardVertexBytes>> fileCards;
 			std::vector<uint32_t> cardIndices;
 			bool ok = data.GetArray(strands, strandCount) && data.GetArray(widths, strandCount) && data.GetArray(points, strandCount * pointsPerStrand) &&
-			          data.GetArray(cardVertices, part->at("cardVertices").get<uint64_t>()) && data.GetArray(cardIndices, part->at("cardIndices").get<uint64_t>());
+			          data.GetArray(fileCards, part->at("cardVertices").get<uint64_t>()) && data.GetArray(cardIndices, part->at("cardIndices").get<uint64_t>());
+			std::vector<CardVertex> cardVertices(fileCards.size());
+			for (size_t v = 0; v < fileCards.size(); ++v)
+				std::memcpy(&cardVertices[v], fileCards[v].data(), kFileCardVertexUsed);
 			std::vector<CardsToStrands::ChainCurve> chains;
 			uint32_t joints = 0;
 			for (const auto& c : part->at("chains")) {

@@ -19,7 +19,8 @@ namespace Strands
 {
 	namespace
 	{
-		constexpr char kMagic[8] = { 'C', 'S', 'H', 'A', 'I', 'R', '1', '\0' };
+		constexpr char kMagic[8] = { 'C', 'S', 'H', 'A', 'I', 'R', '3', '\0' };
+		constexpr size_t kCardSkinWords = 12;  // a CardVertex's bones, guides and colour
 		constexpr const char* kExtension = ".hair";
 		constexpr uint32_t kMaxEntries = 8;                  // on one topology: heads too unlike one another to fit one from another
 		constexpr uint64_t kMaxSectionBytes = 256ull << 20;  // guards against reading a damaged file's sizes
@@ -293,6 +294,7 @@ namespace Strands
 			out.Raw(a_asset.paintedCurl);
 			out.Raw(a_asset.chainBoneBase);
 			out.Raw(a_asset.chainBoneCount);
+			out.Raw(a_asset.carried);
 			out.Planes(a_asset.strands);
 
 			// Each attribute by itself, strand by strand: along a strand all of them change slowly.
@@ -328,10 +330,10 @@ namespace Strands
 				card.step = {};
 				card.Write(out, { p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], t[2], b[0], b[1], b[2], Quantise(v.u, kUVSteps), Quantise(v.v, kUVSteps), 0, 0 });
 			}
-			std::vector<std::array<uint32_t, 3>> cardSkin;
+			std::vector<std::array<uint32_t, kCardSkinWords>> cardSkin;
 			cardSkin.reserve(a_asset.cardVertices.size());
 			for (const auto& v : a_asset.cardVertices)
-				cardSkin.push_back({ v.bones01, v.bones23, v.weights });
+				cardSkin.push_back({ v.bones01, v.bones23, v.weights, v.guides[0], v.guides[1], v.guides[2], v.along[0], v.along[1], v.along[2], v.follow[0], v.follow[1], v.colour });
 			out.Planes(cardSkin);
 			out.Number(static_cast<int64_t>(a_asset.cardIndices.size()));
 			int64_t index = 0;
@@ -369,6 +371,7 @@ namespace Strands
 			o_asset.paintedCurl = in.Raw<CardsToStrands::PaintedCurl>();
 			o_asset.chainBoneBase = in.Raw<uint32_t>();
 			o_asset.chainBoneCount = in.Raw<uint32_t>();
+			o_asset.carried = in.Raw<bool>();
 			in.Planes(o_asset.strands);
 			const uint32_t perStrand = o_asset.pointsPerStrand;
 			if (!in.ok || perStrand > CardsToStrands::Limits::kMaxPointsPerStrand || (perStrand == 0 && !o_asset.strands.empty()))
@@ -414,14 +417,22 @@ namespace Strands
 				v.u = static_cast<float>(q[12]) / kUVSteps;
 				v.v = static_cast<float>(q[13]) / kUVSteps;
 			}
-			std::vector<std::array<uint32_t, 3>> cardSkin;
+			std::vector<std::array<uint32_t, kCardSkinWords>> cardSkin;
 			in.Planes(cardSkin);
 			if (!in.ok || cardSkin.size() != o_asset.cardVertices.size())
 				return false;
 			for (size_t i = 0; i < cardSkin.size(); ++i) {
-				o_asset.cardVertices[i].bones01 = cardSkin[i][0];
-				o_asset.cardVertices[i].bones23 = cardSkin[i][1];
-				o_asset.cardVertices[i].weights = cardSkin[i][2];
+				auto& v = o_asset.cardVertices[i];
+				v.bones01 = cardSkin[i][0];
+				v.bones23 = cardSkin[i][1];
+				v.weights = cardSkin[i][2];
+				std::copy_n(cardSkin[i].begin() + 3, 3, v.guides.begin());
+				std::copy_n(cardSkin[i].begin() + 6, 3, v.along.begin());
+				std::copy_n(cardSkin[i].begin() + 9, 2, v.follow.begin());
+				v.colour = cardSkin[i][11];
+				for (size_t k = 0; v.Carried() && k < CardsToStrands::CardVertex::kGuides; ++k)
+					if (v.Guide(k) >= o_asset.guideCount)
+						return false;
 			}
 			o_asset.cardIndices.resize(in.Count(1));
 			int64_t index = 0;

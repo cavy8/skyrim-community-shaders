@@ -28,6 +28,14 @@ namespace Strands
 		Count
 	};
 
+	/** @brief What is seen of converted hair. */
+	enum class HairLook : uint32_t
+	{
+		Cards,    // the hair's own cards, bent and carried by simulated strands
+		Strands,  // strands in place of the cards
+		Count
+	};
+
 	/** @brief Where strands start. Auto uses Roots, and Area for very short hair. */
 	enum class SeedMode : uint32_t
 	{
@@ -67,6 +75,7 @@ namespace Strands
 		HairPreset preset = HairPreset::Auto;
 
 		// Generation: changing any of these rebuilds the strand asset.
+		HairLook look = HairLook::Strands;
 		SeedMode seeding = SeedMode::Auto;
 		FlowAxis flowAxis = FlowAxis::Auto;
 		float density = 20.0f;        // tied hair (a ponytail's tail): strands per unit of card width (Area: per square unit x 4)
@@ -188,11 +197,12 @@ namespace Strands
 
 	std::string_view PresetName(HairPreset a_preset);
 
-	/**
-	 * @brief True for the name of a shape that is modelled as what it is and never becomes strands: a
-	 * collision mesh, a clip or an ornament, solid braids and locs.
-	 */
-	bool IsProtectedShapeName(std::string_view a_name);
+	/** @brief True for the name of a mesh that is not seen: a physics proxy. */
+	bool IsProxyName(std::string_view a_name);
+	/** @brief True for the name of something worn on hair: a clip, a bead. */
+	bool IsOrnamentName(std::string_view a_name);
+	/** @brief True for the name of braids or locs: hair, but not loose strands. */
+	bool IsWovenName(std::string_view a_name);
 
 	/** @brief Writes every field of a style (the in-game editor saves fully resolved styles). */
 	void StyleToJson(const StrandStyle& a_style, json& o_json);
@@ -269,9 +279,10 @@ namespace Strands
 		/**
 		 * @brief The style of a hair shape: its authored entry's, else the asset file beside its nif, else the
 		 * automatic one.
+		 * @param a_look         The look of an automatic style.
 		 * @param a_flyawayScale Scales the frizz and flyaways of an automatic style.
 		 */
-		ResolvedStyle Resolve(const HairKey& a_key, float a_flyawayScale) const;
+		ResolvedStyle Resolve(const HairKey& a_key, HairLook a_look, float a_flyawayScale) const;
 
 		/**
 		 * @brief Saves a resolved style for exactly this hair (head part, model and shape) to
