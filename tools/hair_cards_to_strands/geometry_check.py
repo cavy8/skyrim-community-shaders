@@ -82,6 +82,15 @@ def check(exe, work):
     np.testing.assert_array_equal(source, indices[len(ht):].ravel())
     np.testing.assert_allclose(cards["vertices"]["position"][cards["indices"]], positions[source])
 
+    # A head of locs alone: hair with no card on it.
+    turns = np.arange(8) * np.pi / 4
+    turn = np.stack([np.stack([np.cos(turns), np.sin(turns), 0 * turns], axis=1), np.stack([-np.sin(turns), np.cos(turns), 0 * turns], axis=1), np.tile([0, 0, 1], (8, 1))], axis=1)
+    lp, ln = ((a[None] @ turn).reshape(-1, 3) for a in (p, n))
+    lt = (tri[None, 12:-2] + len(p) * np.arange(8)[:, None, None]).reshape(-1, 3)
+    ctsio.write_mesh(mesh, lp, np.tile(uv, (8, 1)), lt, normals=ln)
+    subprocess.run([exe, mesh, out], check=True)
+    assert np.all(ctsio.read_result(out)["triangleRegions"] != 0)
+
     bad = positions.copy()
     bad[1, 0] = np.nan
     ctsio.write_mesh(mesh, bad, np.vstack((hu, uv)), indices)
@@ -92,7 +101,7 @@ def check(exe, work):
     ctsio.write_mesh(mesh, positions, np.vstack((hu, uv)), indices)
     run = subprocess.run([exe, mesh, out], capture_output=True)
     assert run.returncode == 1 and b"invalid triangle indices" in run.stderr, run
-    print("PASS mixed hair, hard seams, clasp, curved loc, collapsed UVs and invalid index")
+    print("PASS mixed hair, hard seams, clasp, curved loc, locs alone, collapsed UVs and invalid index")
 
 
 if __name__ == "__main__":

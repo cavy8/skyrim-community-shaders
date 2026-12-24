@@ -354,7 +354,8 @@ namespace CardsToStrands
 			Points<Vec3> from, to;  // the targets at the start and the end of the step
 			Points<Vec3> place;     // the styled place on the head, for the gusts
 			Vec3 up;                // the way that was up when the hair was styled, as the head is turned (unit)
-			Points<Vec3> jump;      // how far the carried turn of the head put each point at the start of the step
+			Points<Vec3> jump;      // how far the carried turn of the head put each point at the start of the step, and late
+			Vec3 late;              // how far off the way its surfaces take over the frame the step began
 			Points<float> hold;     // 0 free to 1 fixed
 
 			Points<float> length;      // of segment i, from point i to i + 1
@@ -616,7 +617,7 @@ namespace CardsToStrands
 				for (uint32_t i = 0; i < n; ++i) {
 					from[i] = a_forces.centre + turn.Rotate(from[i] - a_forces.centre);
 					const Vec3 turned = a_forces.centre + turn.Rotate(x[i] - a_forces.centre);
-					jump[i] = turned - x[i];
+					jump[i] = turned - x[i] + late;
 					x[i] = turned;
 				}
 				const Vec3 rootVelocity = (to[0] - from[0]) / a_dt;
@@ -987,16 +988,9 @@ namespace CardsToStrands
 			const float f = std::clamp(a_frame.firstStep + static_cast<float>(step) * a_frame.stepFraction, 0.0f, 1.0f);
 			const Affine headEnd = Lerp(previousHead, a_pose.head, f);
 			// Where the head was when the last step ended: a step's length back along the frame.
-			Affine headStart = Lerp(previousHead, a_pose.head, f - a_frame.stepFraction);
-			forces.centre = headStart.Apply(skull);
-			headStart = RigidMove{ Rod::CarriedTurn(forces), forces.centre, forces.centre }.Apply(headStart);
+			const Affine headBack = Lerp(previousHead, a_pose.head, f - a_frame.stepFraction);
 			const Vec3 up = SafeNormalize(a_pose.head.ApplyLinear(Vec3(0.0f, 0.0f, 1.0f)), Vec3(0.0f, 0.0f, 1.0f));
 			const float tilt = (up - Vec3(0.0f, 0.0f, 1.0f)).Length();
-			// The head at each substep's end, the first being the step's start.
-			std::vector<HeadFrame> heads;
-			for (uint32_t s = 0; s <= kSubsteps && collideHead; ++s)
-				heads.emplace_back(Lerp(headStart, headEnd, static_cast<float>(s) / static_cast<float>(kSubsteps)));
-
 			if (a_motion.cohesion > 0.0f) {
 				grid.assign(static_cast<size_t>(kCohesionSize[0]) * kCohesionSize[1] * kCohesionSize[2], {});
 				for (size_t p = 0; p < rest.size(); ++p) {
@@ -1064,7 +1058,22 @@ namespace CardsToStrands
 					continue;
 				}
 
-				rod.Step(forces, SimClock::kStepTime, kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {
+				// A step that began before the frame did began on the way the head took then, not on this frame's: by
+				// how far that lay off it, for the head and all that moves with it.
+				rod.late = rod.from[0] - Vec3::Lerp(previousTargets[base], a_pose.targets[base], f - a_frame.stepFraction);
+				Affine headStart = headBack;
+				headStart.rows[0][3] += rod.late.x;
+				headStart.rows[1][3] += rod.late.y;
+				headStart.rows[2][3] += rod.late.z;
+				RodForces own = forces;
+				own.centre = headStart.Apply(skull);
+				headStart = RigidMove{ Rod::CarriedTurn(own), own.centre, own.centre }.Apply(headStart);
+				// The head at each substep's end, the first being the step's start.
+				std::vector<HeadFrame> heads;
+				for (uint32_t s = 0; s <= kSubsteps && collideHead; ++s)
+					heads.emplace_back(Lerp(headStart, headEnd, static_cast<float>(s) / static_cast<float>(kSubsteps)));
+
+				rod.Step(own, SimClock::kStepTime, kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {
 					const float left = 1.0f - static_cast<float>(a_substep + 1) / static_cast<float>(kSubsteps);
 					const float to = f - left * a_frame.stepFraction;
 					Contact contact = CollideCapsules(io_p, a_styled, a_pose.capsules, previousCapsules.data(), a_pose.capsuleCount, 0.0f, to - a_frame.stepFraction / static_cast<float>(kSubsteps), to,

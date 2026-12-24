@@ -20,7 +20,7 @@ struct PS_INPUT
 	float2 TexCoord0: TEXCOORD0;
 #if defined(HAIR_LOCKS)
 	float4 HairPlace: TEXCOORD15;
-	nointerpolation float3 HairSeed: TEXCOORD16;
+	float3 HairSeed: TEXCOORD16;
 #endif
 };
 

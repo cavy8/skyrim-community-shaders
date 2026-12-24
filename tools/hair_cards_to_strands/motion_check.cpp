@@ -369,6 +369,32 @@ int main()
 		}
 	}
 	{
+		// Put aside in one frame: the hair goes with the head and the shoulders and does not meet them where
+		// they never were, whether or not the simulation's steps end with the frames.
+		for (const float rate : { 60.0f, 50.0f, 144.0f }) {
+			Lock lock;
+			lock.points = 24;
+			for (int k = 0; k < 48; ++k) {
+				const float side = 2.0f * kPi * static_cast<float>(k) / 48.0f;
+				for (uint32_t i = 0; i < lock.points; ++i)
+					lock.rest.push_back(Vec3(8.4f * std::sin(side), -8.4f * std::cos(side), 121.0f - 18.0f * static_cast<float>(i) / static_cast<float>(lock.points - 1)));
+			}
+			lock.head = { kSkull, [](const Vec3&) { return 7.4f; } };
+			lock.body = { { Vec3(0.0f, 0.0f, 100.0f), Vec3(0.0f, 0.0f, 114.0f), 5.0f }, { Vec3(-16.0f, 0.0f, 100.0f), Vec3(16.0f, 0.0f, 100.0f), 4.0f } };
+			float worst = 0.0f;
+			for (int j = 0; j < 8; ++j) {
+				const Path aside = [&](float t) { return Move{ Vec3(t > 1.0f + 0.004f * static_cast<float>(j) ? 30.0f : 0.0f, 0.0f, 0.0f) }; };
+				lock.Start(aside);
+				for (int i = 0; i < static_cast<int>(2.0f * rate); ++i) {
+					lock.Frame(aside, 1.0f / rate);
+					worst = std::max(worst, lock.Offset());
+				}
+			}
+			std::printf("put aside in a frame, %.0f a second\n", rate);
+			Expect("  furthest from its style", worst, 0.2f, 10.0f);
+		}
+	}
+	{
 		// Waves and coils of every tightness, shaken hard and then held still: whatever shape they are
 		// knocked into, they must run down, alone and in contact.
 		const Path shaken = [](float t) {

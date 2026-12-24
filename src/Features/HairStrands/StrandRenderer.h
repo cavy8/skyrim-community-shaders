@@ -37,8 +37,12 @@ namespace Strands
 		float4 previousRows[3];
 		float parted;
 		float previousParted;
+		float3 trail;
+		float3 previousTrail;
+		float3 swing;
+		float3 swingVelocity;
 	};
-	static_assert(sizeof(MovedCard) == 104);
+	static_assert(sizeof(MovedCard) == 152);
 
 	/** @brief Mirrors cbuffer StrandDraw (b7) in HairStrands/StrandLighting.hlsl. */
 	struct alignas(16) StrandDrawCB
@@ -67,7 +71,7 @@ namespace Strands
 		float previousWidthScale;
 		float previousMinWidthPerDistance;
 		uint32_t curlAsPainted;
-		float pad;
+		float tucked;  // units: how far behind the hair's cards strands that lie as styled are drawn
 	};
 	STATIC_ASSERT_ALIGNAS_16(StrandDrawCB);
 	static_assert(sizeof(StrandDrawCB) == 96);
@@ -75,18 +79,18 @@ namespace Strands
 	/** @brief Mirrors cbuffer CardDraw (b7) in HairStrands/CardLighting.hlsl. */
 	struct alignas(16) CardDrawCB
 	{
-		float3 eyeDelta;   // skinning camera to this pass's camera
-		float strayPixel;  // half the least width a single hair is drawn with, per unit of distance
+		float3 eyeDelta;       // skinning camera to this pass's camera
+		float leastHalfWidth;  // of a strand, per unit of distance
 		float3 previousEyeDelta;
-		float pad1;
+		uint32_t strands;       // 1: strands are drawn (CardStrandPoint), 0: cards
 		float4 texcoordOffset;  // the material's UV offset (xy) and scale (zw)
-		float restSpread;       // how much of its depth (LockPlace::depth) hair has that lies as styled
-		float fullSpread;       // and hair that has moved far from there
-		float underDepth;       // units: how far under the locks this is drawn, to fill where they part; 0: these are the locks
-		float restStrays;       // the share of the single hairs drawn that is seen on hair that lies as styled
-		float cover;            // scales the texture's alpha
-		float shade;            // and its colour
-		float2 pad2;
+		float spread;           // how far strands leave their card
+		float halfWidth;        // of a strand, units
+		float flyaways;         // the share of them that stray
+		float gather;           // how far cards give way to their strands where the hair has moved; 1: altogether
+		float styled;           // how much of their width strands have where it has not
+		uint32_t grown;         // 1: to strands that grow under them, only where those do
+		float2 pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(CardDrawCB);
 	static_assert(sizeof(CardDrawCB) == 80);
@@ -170,7 +174,7 @@ namespace Strands
 		float4 carriedTurn;
 		float4 excessTurn;
 		float3 excessFrom;
-		uint32_t firstPoint;  // of the card movers moved
+		uint32_t firstPoint;  // of the card movers moved; the first guide simulated
 		float3 excessTo;
 		uint32_t stepIndex;  // of the frame's first step (CardsToStrands::SimFrame::index)
 
@@ -180,7 +184,7 @@ namespace Strands
 		float inertia;
 		uint32_t colliderCount;
 		uint32_t chainBoneBase;  // palette bones from here on are chain joints (hanging braids)
-		uint32_t historyPoints;
+		uint32_t historyPoints;  // guides before this one start over
 
 		float3 headFieldCentre;  // skin space
 		float bodyMinClearance;  // units
@@ -197,9 +201,13 @@ namespace Strands
 
 		uint32_t guidePoints;  // points a guide is simulated with
 		float3 bodyMotionTexel;
+
+		float frameTime;  // seconds since the last frame, 0 while paused
+		float stirred;    // 0 to 1: how far the actor's own movement has set its hair loose
+		float2 pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SkinCB);
-	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 144);
+	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 160);
 
 	/** @brief Whose hair it is: each has a look of its own. */
 	enum class ActorGroup : uint32_t
@@ -215,7 +223,7 @@ namespace Strands
 	{
 		Game,       // as the game has it: not converted
 		Cards,      // its cards, moved by simulated strands
-		Strands,    // the same cut into locks and drawn as single hairs
+		Strands,    // the same cut into locks (CutLocks), over strands grown under them (GrowStrands)
 		Generated,  // ribbons generated along the cards, in place of them (HairLook::Generated)
 		Auto,       // each hair as its style has it, else as suits it (HairLook)
 		Count
@@ -227,7 +235,7 @@ namespace Strands
 		bool autoConvert = true;
 		std::array<ActorLook, static_cast<size_t>(ActorGroup::Count)> look{ ActorLook::Auto, ActorLook::Auto, ActorLook::Auto };
 		float strandDistance = 1050.0f;  // past this others' hair is drawn as cards, and generated strands are thinned out
-		float lockPixels = 1.5f;         // fine locks narrower than this on screen give way to wide ones
+		float lockPixels = 1.5f;         // strands narrower than this on screen are drawn wider, and fewer of them
 		bool useCache = true;            // look conversions up in the asset cache, and add new ones
 		StyleScales scales;              // of hair without a style of its own
 		uint32_t maxActors = 16;
@@ -276,6 +284,7 @@ namespace Strands
 		bool drawn = false;    // converted hair is drawn in place of the game's
 		bool carried = false;  // its cards, carried by the strands...
 		bool locks = false;    // ...and cut into locks
+		bool grown = false;    // ...with strands grown under them
 		float distance = 0.0f;
 	};
 
@@ -383,7 +392,7 @@ namespace Strands
 		bool SetupCarried(RE::BSRenderPass* a_pass, Instance& a_hair, RE::BSGeometry* a_geometry, RE::NiSkinInstance* a_skin, bool a_depthOnly, Instance* a_shape = nullptr, const HairOrnament* a_ornament = nullptr);
 		/** @brief SetupCarried for a_shape if it is worn on a hair and goes with it (WearOrnament); false if it draws as the game has it. */
 		bool SetupOrnament(RE::BSRenderPass* a_pass, Instance& a_shape, RE::BSGeometry* a_geometry, bool a_depthOnly);
-		/** @brief True if a_instance drew strands this frame or the last. */
+		/** @brief True if a_instance drew strands this frame or the last and still has them (its asset is then set). */
 		static bool DrawsStrands(const Instance& a_instance);
 		/** @brief The shape that converts a_hosted's hair (the first of its group, same actor, same mesh counts), if seen. */
 		Instance* FindGroupHost(const Instance& a_hosted) const;
@@ -483,7 +492,7 @@ namespace Strands
 		/** @brief The pass's depth state with writes on and an equal test widened to less/greater-equal. */
 		ID3D11DepthStencilState* GetStrandDepthState(ID3D11DepthStencilState* a_current);
 		/** @brief The pass's depth state with an equal test widened to less/greater-equal, writes as the pass has them. */
-		ID3D11DepthStencilState* GetCardDepthState(ID3D11DepthStencilState* a_current);
+		ID3D11DepthStencilState* GetCardDepthState(ID3D11DepthStencilState* a_current, bool a_known);
 		void RestoreHiddenViewport();
 
 		StyleLibrary& library;
@@ -541,7 +550,7 @@ namespace Strands
 		std::unique_ptr<ConstantBuffer> cardCB;
 		std::unordered_map<ID3D11RasterizerState*, winrt::com_ptr<ID3D11RasterizerState>> noCullStates;
 		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> strandDepthStates;
-		std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> cardDepthStates;
+		std::array<std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>>, 2> cardDepthStates;  // [1]: GetCardDepthState(a_known)
 
 		// The pass between OnSetupGeometry and OnRestoreGeometry.
 		RE::BSRenderPass* currentPass = nullptr;

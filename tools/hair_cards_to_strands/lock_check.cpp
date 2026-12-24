@@ -3,10 +3,12 @@
 // Converts each hair as cards carried by strands and cuts it into locks. FAIL: at rest the locks are not the
 // cards again (their area, texture and all, to half a hundredth), an index or a guide is out of range, or the two sides of a card
 // are not cut alike, or moving the locks by their movers (BuildCardMesh) puts them elsewhere than moving each
-// vertex by its own guides. Prints how much finer the mesh became, the time the cutting took, how wide the locks
-// are, how much of the hair that hangs loose was cut, how many movers it has and how far off they put it.
+// vertex by its own guides; or a strand laid on the locks is broken, lies off its card or reads its texture elsewhere, or
+// the first tenth of the strands leaves locks bare that the rest cover. Prints how much finer the mesh became, the time
+// the cutting took, how wide the locks are, how much of the hair that hangs loose was cut, how many movers it has and how
+// far off they put it, and how many strands of how many points there are and how deep they cover the locks.
 //
-// -o writes each hair's locks for drawing: <name>.locks and <name>.wide.locks, per triangle corner position, uv, lock, across, along.
+// -o writes each hair's locks for drawing: <name>.locks, per triangle corner position, uv, lock, across, along.
 //
 // Build: as cache_check.cpp, with HairLocks.cpp and CardMovers.cpp.
 #define main CacheMain
@@ -40,6 +42,83 @@ namespace
 		return off > 0.25;
 	}
 
+	/** Checks the strands laid on the locks, and prints how many there are. */
+	bool CheckStrands(const StrandAssetData& a_hair, const CardMesh& a_moving, const std::string& a_name)
+	{
+		const auto& v = a_hair.cardVertices;
+		const auto& points = a_hair.cardStrandPoints;
+		const auto& ends = a_hair.cardStrandEnds;
+		bool ok = !ends.empty() && ends.back() == points.size() && std::ranges::is_sorted(ends) && a_moving.strandPoints.size() == points.size();
+		// The cards in cells, to find the one a point lies on.
+		constexpr float kCell = 1.0f;
+		std::map<std::array<int, 3>, std::vector<uint32_t>> cells;
+		const auto cell = [](float a_x) { return static_cast<int>(std::floor(a_x / kCell)); };
+		double area = 0.0;
+		for (uint32_t t = a_hair.locks.firstIndex; t + 2 < a_hair.locks.firstIndex + a_hair.locks.indexCount; t += 3) {
+			const float3 &a = v[a_hair.cardIndices[t]].position, &b = v[a_hair.cardIndices[t + 1]].position, &c = v[a_hair.cardIndices[t + 2]].position;
+			const float3 lo = float3::Min(a, float3::Min(b, c)), hi = float3::Max(a, float3::Max(b, c));
+			for (int x = cell(lo.x - 0.1f); x <= cell(hi.x + 0.1f); ++x)
+				for (int y = cell(lo.y - 0.1f); y <= cell(hi.y + 0.1f); ++y)
+					for (int z = cell(lo.z - 0.1f); z <= cell(hi.z + 0.1f); ++z)
+						cells[{ x, y, z }].push_back(t);
+			if (v[a_hair.cardIndices[t]].Loose())
+				area += 0.5 * (b - a).Cross(c - a).Length();
+		}
+		size_t off = 0, tried = 0, broken = 0, from = 0;
+		double length = 0.0;
+		std::map<uint32_t, std::array<double, 2>> covered;  // of each lock, by the first tenth and by all
+		for (size_t s = 0; s < ends.size(); from = ends[s++]) {
+			if (ends[s] < from + 2)
+				++broken;
+			for (size_t i = from; i < ends[s]; ++i) {
+				const auto& p = points[i];
+				for (const auto& mover : p.movers)
+					ok = ok && mover.vertex >= a_hair.locks.firstVertex && mover.vertex < v.size() && mover.next >= a_hair.locks.firstVertex && mover.next < v.size() && mover.share >= 0.0f && mover.share <= 1.0f;
+				ok = ok && std::isfinite(p.position.x + p.position.y + p.position.z + p.normal.x + p.u + p.v + p.acrossU + p.off + p.turn + p.lift);
+				if (i + 1 < ends[s]) {
+					const float step = (points[i + 1].position - p.position).Length();
+					length += step;
+					broken += step > 3.0f || points[i + 1].run <= p.run - 1e-3f || points[i + 1].along < p.along;
+					covered[p.clump][1] += step;
+					covered[p.clump][0] += s < (ends.size() + 9) / 10 ? step : 0.0;
+				}
+				// One point in eleven, for time. The locks have lost vertices since the strands were laid (CutLocks may move an
+				// edge by 0.06 units), and curled strands leave their line, on a card that bends by a little.
+				if (i % 11)
+					continue;
+				++tried;
+				bool lies = false;
+				const float reach = a_hair.paintedCurl ? 0.15f : 0.07f;
+				const float textureReach = a_hair.paintedCurl ? 0.02f : 0.002f;
+				if (const auto it = cells.find({ cell(p.position.x), cell(p.position.y), cell(p.position.z) }); it != cells.end())
+					for (const uint32_t t : it->second) {
+						const CardVertex &a = v[a_hair.cardIndices[t]], &b = v[a_hair.cardIndices[t + 1]], &c = v[a_hair.cardIndices[t + 2]];
+						float3 normal = (b.position - a.position).Cross(c.position - a.position);
+						const float twice = normal.LengthSquared();
+						if (twice < 1e-10f)
+							continue;
+						const float3 at = p.position - a.position;
+						const float x = at.Cross(c.position - a.position).Dot(normal) / twice, y = (b.position - a.position).Cross(at).Dot(normal) / twice;
+						normal.Normalize();
+						const float slack = reach / std::sqrt(std::sqrt(twice)) + 0.02f;
+						if (x < -slack || y < -slack || x + y > 1.0f + slack || std::abs(at.Dot(normal)) > reach)
+							continue;
+						if (std::abs(std::lerp(a.u, b.u, x) + (c.u - a.u) * y - p.u) <= textureReach + slack * 0.05f && std::abs(std::lerp(a.v, b.v, x) + (c.v - a.v) * y - p.v) <= textureReach + slack * 0.05f) {
+							lies = true;
+							break;
+						}
+					}
+				off += !lies;
+			}
+		}
+		size_t bare = 0;
+		for (const auto& [lock, by] : covered)
+			bare += by[1] > 30.0 && by[0] < 0.02 * by[1];
+		ok = ok && broken == 0 && off * 50 <= tried && bare * 10 < covered.size() + 10;
+		std::printf("%-34s %zu strands of %zu points in all, %.1f deep, %zu broken, %.2f%% off their card, %zu of %zu locks bare at a tenth%s\n", a_name.c_str(), ends.size(), points.size(), length * a_hair.cardStrandWidth / std::max(area, 1.0), broken, 100.0 * static_cast<double>(off) / static_cast<double>(std::max<size_t>(tried, 1)), bare, covered.size(), ok ? "" : "  FAIL");
+		return ok;
+	}
+
 	/** Where a point of a hair swung about by its guides, each bending its own way, goes from a_position. */
 	float3 Swung(const StrandAssetData& a_hair, const CardMover& a_mover, const float3& a_position)
 	{
@@ -59,6 +138,66 @@ namespace
 			total += weight;
 		}
 		return total > 0.0f ? a_position + moved * (static_cast<float>((a_mover.follow[1] >> 16) & 0xFFu) / 255.0f / total) : a_position;
+	}
+
+	// The strands generated for the same hair put under its cards (GrowStrands): what each goes with must be what it went with
+	// alone, and the cards that hang must have strands to give way to.
+	bool CheckGrown(const std::string& a_name, const HairMeshData& a_mesh, const StrandStyle& a_style)
+	{
+		StrandAssetData cards, grown;
+		std::string error;
+		if (!GenerateStrands(a_mesh, a_style, cards, error))
+			return true;
+		if (std::ranges::none_of(cards.cardVertices, [](const CardVertex& a_v) { return a_v.Carried() && a_v.Loose(); }) || !GenerateStrands(a_mesh, GeneratedStyle(a_style), grown, error) || grown.guideCount == 0) {
+			std::printf("%-34s nothing grows under it %s\n", a_name.c_str(), error.c_str());
+			return true;
+		}
+		CutLocks(cards, a_mesh.coverage, false);
+		const StrandAssetData strandsAlone = grown;
+		StrandAssetData cardsAlone = cards;
+		if (!GrowStrands(cards, std::move(grown))) {
+			std::printf("%-34s FAILED: its strands do not go with its cards\n", a_name.c_str());
+			return false;
+		}
+		cardsAlone.BindGuides(cards.guidePointCount);
+		const uint32_t first = strandsAlone.guideCount, carriers = cardsAlone.guideCount, n = cards.pointsPerStrand;
+		bool ok = cards.guideCount == first + carriers && cards.StrandCount() == strandsAlone.StrandCount() + carriers && cards.points.size() == static_cast<size_t>(cards.StrandCount()) * n &&
+		          cards.guidePoints.size() == static_cast<size_t>(cards.guideCount) * cards.guidePointCount && cards.cardStrandPoints.empty();
+		for (uint32_t s = 0; ok && s < cards.StrandCount(); ++s) {
+			const auto& strand = cards.strands[s];
+			ok = strand.guide < cards.guideCount && (strand.nearGuides & 0xFFFFu) < cards.guideCount && (strand.nearGuides >> 16) < cards.guideCount;
+			const bool carrier = s >= first && s < first + carriers;
+			if (carrier) {
+				ok = ok && strand.guide == s && strand.length == cardsAlone.strands[s - first].length;
+				for (uint32_t i = 0; i < n; ++i)
+					ok = ok && cards.points[s * n + i].position == cards.points[s * n].position && (cards.points[s * n + i].binding & 0xFFFFu) == 0;
+			} else {
+				const auto& alone = strandsAlone.strands[s < first ? s : s - carriers];
+				ok = ok && strand.guide == alone.guide && strand.nearGuides == alone.nearGuides && strand.guide < first;
+			}
+		}
+		for (const auto& point : cards.points)
+			ok = ok && std::max({ point.bones01 & 0xFFFFu, point.bones01 >> 16, point.bones23 & 0xFFFFu, point.bones23 >> 16 }) < std::max(static_cast<size_t>(cards.chainBoneBase) + cards.chainBoneCount, a_mesh.boneNames.size());
+		for (size_t k = 0; ok && k < cardsAlone.guidePoints.size(); ++k)
+			ok = cards.guidePoints[static_cast<size_t>(first) * cards.guidePointCount + k].position == cardsAlone.guidePoints[k].position;
+		double covered = 0.0, hanging = 0.0;
+		for (size_t i = 0; ok && i < cards.cardVertices.size(); ++i) {
+			const auto &vertex = cards.cardVertices[i], &alone = cardsAlone.cardVertices[i];
+			ok = vertex.along == alone.along && vertex.follow == alone.follow;
+			for (size_t k = 0; k < CardsToStrands::CardVertex::kGuides && ((vertex.follow[k / 4] >> (8 * (k % 4))) & 0xFFu) != 0; ++k)
+				ok = ok && vertex.Guide(k) == alone.Guide(k) + first;
+		}
+		for (size_t t = cards.locks.firstIndex; t + 2 < cards.cardIndices.size(); t += 3) {
+			const CardVertex* v[3] = { &cards.cardVertices[cards.cardIndices[t]], &cards.cardVertices[cards.cardIndices[t + 1]], &cards.cardVertices[cards.cardIndices[t + 2]] };
+			if (!v[0]->Loose() || !v[1]->Loose() || !v[2]->Loose())
+				continue;
+			const double size = 0.5 * (v[1]->position - v[0]->position).Cross(v[2]->position - v[0]->position).Length();
+			hanging += size;
+			covered += size * (v[0]->Covered() + v[1]->Covered() + v[2]->Covered()) / 3.0;
+		}
+		std::printf("%-34s %u strands and %u guides grow under it, %u guides carry its cards; %.0f%% of what is loose covered%s\n", a_name.c_str(), strandsAlone.StrandCount(), first, carriers,
+			hanging > 0.0 ? 100.0 * covered / hanging : 0.0, ok ? "" : "  FAILED");
+		return ok;
 	}
 }
 
@@ -85,29 +224,22 @@ int main(int argc, char** argv)
 			std::printf("%-34s not converted: %s\n", name.c_str(), error.c_str());
 			continue;
 		}
+		failures += CheckGrown(name, mesh, style) ? 0 : 1;
 		const size_t ownVertices = hair.cardVertices.size(), ownIndices = hair.cardIndices.size();
 		if (const auto& curl = hair.paintedCurl)
 			std::printf("%-34s painted with %s %.2f long swinging %.2f\n", name.c_str(), curl.coiled ? "curls" : "waves", curl.length, curl.amplitude);
 		const auto start = std::chrono::steady_clock::now();
-		CutLocks(hair);
+		CutLocks(hair, mesh.coverage);
 		const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
 		const auto& v = hair.cardVertices;
-		// Single hairs come last: they are no part of the cards. Their points follow on one another.
-		bool ok = !hair.lockSets.empty() && hair.lockSets.size() <= 2 && hair.lockSets.front().firstVertex == ownVertices && hair.lockSets.front().firstIndex == ownIndices && hair.lockPlaces.size() == v.size() - ownVertices;
-		for (size_t s = 0; ok && s < hair.lockSets.size(); ++s) {
-			const LockSet& set = hair.lockSets[s];
-			const size_t vertices = set.firstVertex, indices = set.firstIndex;
-			const size_t endVertex = s + 1 < hair.lockSets.size() ? hair.lockSets[s + 1].firstVertex : v.size(), endIndex = s + 1 < hair.lockSets.size() ? hair.lockSets[s + 1].firstIndex : hair.cardIndices.size();
-			const size_t lastVertex = endVertex - set.strayCount * 2 * StrandAssetData::kStrayPoints, lastIndex = indices + set.indexCount;
-			ok = lastIndex > indices && endIndex == lastIndex + set.strayCount * StrandAssetData::kStrayIndices;
-			for (size_t i = indices; i < endIndex; ++i)
-				ok = ok && hair.cardIndices[i] >= (i < lastIndex ? vertices : lastVertex) && hair.cardIndices[i] < endVertex;
-			float longest = 0.0f;
-			for (size_t i = lastVertex; i + 2 < endVertex; i += 2)
-				if ((i - lastVertex) / 2 % StrandAssetData::kStrayPoints + 1 < StrandAssetData::kStrayPoints)
-					longest = std::max(longest, (v[i + 2].position - v[i].position).Length());
-			ok = ok && longest < 4.0f && std::ranges::all_of(v, [](const CardVertex& a_v) { return std::isfinite(a_v.position.x + a_v.position.y + a_v.position.z + a_v.normal.x + a_v.tangent.x); });
+		const LockSet& set = hair.locks;
+		const size_t vertices = set.firstVertex, indices = set.firstIndex, lastVertex = v.size(), lastIndex = hair.cardIndices.size();
+		bool ok = set && vertices == ownVertices && indices == ownIndices && lastIndex == indices + set.indexCount && hair.lockPlaces.size() == v.size() - ownVertices;
+		if (ok) {
+			for (size_t i = indices; i < lastIndex; ++i)
+				ok = ok && hair.cardIndices[i] >= vertices && hair.cardIndices[i] < lastVertex;
+			ok = ok && std::ranges::all_of(v, [](const CardVertex& a_v) { return std::isfinite(a_v.position.x + a_v.position.y + a_v.position.z + a_v.normal.x + a_v.tangent.x); });
 			// The area in space, and in the texture weighed by where it lies there.
 			const auto measure = [&](size_t a_from, size_t a_to, bool a_loose) {
 				std::array<double, 4> sum{};
@@ -225,12 +357,12 @@ int main(int argc, char** argv)
 			}
 			// The locks swung by their movers, and every vertex by its own guides.
 			const auto moving = BuildCardMesh(hair);
-			const size_t firstMover = moving.lockFirstMovers[s], endMover = s + 1 < moving.lockFirstMovers.size() ? moving.lockFirstMovers[s + 1] : moving.movers.size();
+			const size_t firstMover = moving.lockFirstMover, endMover = moving.movers.size();
 			std::vector<float> misses;
 			float swung = 0.0f;
 			for (size_t i = vertices; i < lastVertex; ++i) {
 				const auto& vertex = moving.vertices[i];
-				ok = ok && vertex.mover >= firstMover && vertex.mover < endMover && vertex.nextMover >= firstMover && vertex.nextMover < endMover && true;
+				ok = ok && vertex.mover >= firstMover && vertex.mover < endMover && vertex.nextMover >= firstMover && vertex.nextMover < endMover;
 				if (vertex.mover >= moving.movers.size() || vertex.nextMover >= moving.movers.size() || !v[i].Carried())
 					continue;
 				const float3 own = Swung(hair, { v[i].position, v[i].bones01, v[i].bones23, v[i].weights, v[i].guides, v[i].along, v[i].follow }, v[i].position);
@@ -240,7 +372,8 @@ int main(int argc, char** argv)
 			std::ranges::sort(misses);
 			const auto miss = [&](double a_p) { return misses.empty() ? 0.0f : misses[static_cast<size_t>(a_p * static_cast<double>(misses.size() - 1))]; };
 			ok = ok && miss(0.5) < 0.02f && miss(0.99) < 0.2f;
-			std::printf("%-34s %zu movers for the cards, %zu for the locks; swung up to %.1f units they miss by %.4f (median), %.3f (99%%), %.2f (most)\n", name.c_str(), static_cast<size_t>(moving.lockFirstMovers.front()), endMover - firstMover, swung, miss(0.5), miss(0.99), miss(1.0));
+			std::printf("%-34s %zu movers for the cards, %zu for the locks; swung up to %.1f units they miss by %.4f (median), %.3f (99%%), %.2f (most)\n", name.c_str(), firstMover, endMover - firstMover, swung, miss(0.5), miss(0.99), miss(1.0));
+			ok = CheckStrands(hair, moving, name) && ok;
 			std::ranges::sort(widths);
 			const auto at = [&](double a_p) { return widths.empty() ? 0.0 : widths[static_cast<size_t>(a_p * static_cast<double>(widths.size() - 1))]; };
 			ok = ok && apart <= 5;
@@ -249,10 +382,10 @@ int main(int argc, char** argv)
 				swinging += v[i].Carried();
 				unknown += (v[i].hair & 0xFFFFu) == 0;
 			}
-			std::printf("%-34s %3zu%% swings, flow unknown on %zu, %6zu>%7zu vertices, %6zu>%7zu triangles, %5.0f ms, spans %.2f %.2f %.2f, %3.0f%% cut, off %.1e, %zu apart, %u single (steps to %.1f), %u woven pieces, triangles %u swing as ropes and %u stay, two-sided %.0f %.0f %.0f%%, seams %.2f%%%s\n", name.c_str(), 100 * swinging / std::max<size_t>(ownVertices, 1), unknown, ownVertices, lastVertex - vertices, ownIndices / 3,
-				(lastIndex - indices) / 3, took, at(0.1), at(0.5), at(0.95), loose[0] > 0.0 ? 100.0 * cut / loose[0] : 0.0, texture, apart, set.strayCount, longest, hair.conversion.wovenPieces, hair.conversion.chainTriangles, hair.conversion.cardTriangles, twiceMesh, twiceCards, twiceLocks, seams, ok ? "" : "  FAIL");
+			std::printf("%-34s %3zu%% swings, flow unknown on %zu, %6zu>%7zu vertices, %6zu>%7zu triangles, %5.0f ms, spans %.2f %.2f %.2f, %3.0f%% cut, off %.1e, %zu apart, %u woven pieces, triangles %u swing as ropes and %u stay, two-sided %.0f %.0f %.0f%%, seams %.2f%%%s\n", name.c_str(), 100 * swinging / std::max<size_t>(ownVertices, 1), unknown, ownVertices, lastVertex - vertices, ownIndices / 3,
+				(lastIndex - indices) / 3, took, at(0.1), at(0.5), at(0.95), loose[0] > 0.0 ? 100.0 * cut / loose[0] : 0.0, texture, apart, hair.conversion.wovenPieces, hair.conversion.chainTriangles, hair.conversion.cardTriangles, twiceMesh, twiceCards, twiceLocks, seams, ok ? "" : "  FAIL");
 			if (!folder.empty()) {
-				std::ofstream file(folder + "/" + name + (s > 0 ? ".wide.locks" : ".locks"), std::ios::binary);
+				std::ofstream file(folder + "/" + name + ".locks", std::ios::binary);
 				for (size_t t = indices; t < lastIndex; ++t) {
 					const auto& x = v[hair.cardIndices[t]];
 					const float row[8] = { x.position.x, x.position.y, x.position.z, x.u, x.v, static_cast<float>((x.hair >> 16) & 0xFF), static_cast<float>(x.place & 0xFFFF) / 1024.0f, static_cast<float>(x.place >> 16) / 256.0f };

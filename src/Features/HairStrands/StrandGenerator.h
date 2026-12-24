@@ -34,11 +34,22 @@ namespace Strands
 	bool GenerateStrands(const HairMeshData& a_mesh, const StrandStyle& a_style, StrandAssetData& o_asset, std::string& o_error);
 
 	/**
-	 * @brief What suits hair left to HairLook::Auto, told from its style and a conversion of it: Generated if it is to be curly
-	 * or tight curls are painted on it, which flat cards only show as a picture, else Strands. Asked of its conversion as
-	 * cards that strands carry, and again of the one in GeneratedStyle: the curls must be on the hair that becomes strands.
+	 * @brief Puts the strands generated for a hair (GeneratedStyle) under the cards that carry it, for both to be drawn: the
+	 * cards where the hair lies as styled, the strands where it has moved from that.
+	 *
+	 * Both conversions' guides are simulated together, the strands' first. A vertex of the cards is told how thickly
+	 * strands grow about it (CardVertex::Covered): where none do, as on braids, its card stays. After CutLocks and
+	 * before BindGuides, which this does for both.
+	 *
+	 * @return false, with io_cards as it was, if the two do not go together.
 	 */
-	HairLook ChooseLook(const StrandStyle& a_style, const StrandAssetData& a_converted);
+	bool GrowStrands(StrandAssetData& io_cards, StrandAssetData&& a_grown);
+
+	/**
+	 * @brief What suits hair left to HairLook::Auto: Generated if its style asks for curls, which its cards may not have
+	 * painted on them, else Strands, which follow what is painted, curls too.
+	 */
+	HairLook ChooseLook(const StrandStyle& a_style);
 
 	/**
 	 * @brief The style hair left to HairLook::Auto is generated in where ChooseLook says so: only what hangs loose becomes

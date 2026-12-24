@@ -353,7 +353,7 @@ void HairStrands::DrawSettings()
 				renderer->InvalidateStyles();
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("look_tooltip"), "Auto: each hairstyle as suits it, generated strands for tight curls and strands for\nthe rest, or as chosen for it in the hairstyle editor below.\nStrands: the hair is parted into fine locks along the hair painted on it, and single\nhairs are drawn on those. It lies as its artist made it and parts, sways and falls as\nhair does when it moves.\nCards, moving: the same motion, on the hairstyle's own cards. Costs less.\nGenerated strands: ribbons grown along the cards and drawn in place of them. Further\nfrom the artist's look, and dearer.\nAs the game has it: not converted."));
+			ImGui::Text("%s", T(TKEY("look_tooltip"), "Auto: strands, or as chosen for each hairstyle in the editor below.\nStrands: a full head of strands under the hairstyle's own cards. Still hair looks as its\nartist made it; where it moves the strands show, each going its own way.\nCards, moving: the cards alone, swinging. Costs less.\nGenerated strands: the same strands alone, without the cards.\nAs the game has it: not converted."));
 		}
 	};
 	lookCombo(T(TKEY("look_player"), "Player"), settings.PlayerLook);
@@ -391,8 +391,8 @@ void HairStrands::DrawAutomaticSettings()
 	auto& scales = settings.AutoScales;
 	ImGui::PushID("automatic");
 	if (ImGui::TreeNodeEx(T(TKEY("automatic_strands"), "Strands"), ImGuiTreeNodeFlags_DefaultOpen)) {
-		slider(T(TKEY("scale_fullness"), "Fullness"), scales.fullness, T(TKEY("scale_fullness_tooltip"), "How thick the hair is that shows between the strands of the Strands look, where they\npart. 0: gaps show what lies behind the hair."));
-		slider(T(TKEY("scale_spread"), "Depth"), scales.spread, T(TKEY("scale_spread_tooltip"), "How far strands leave the flat cards they are cut from: a little as styled, more as the\nhair moves. 0: they stay in the plane of their card."));
+		slider(T(TKEY("scale_fullness"), "Fullness"), scales.fullness, T(TKEY("scale_fullness_tooltip"), "How full hair of the Strands look is when it moves: fewer strands below 1, which cost\nless, thicker ones above it. 0: only the cards."));
+		slider(T(TKEY("scale_spread"), "Depth"), scales.spread, T(TKEY("scale_spread_tooltip"), "How far the hairstyle's flat cards give way to the strands under them when the hair\nmoves. 0: the cards stay."));
 		slider(T(TKEY("scale_flyaways"), "Flyaways"), scales.flyaways, T(TKEY("scale_flyaways_tooltip"), "Stray single hairs. More of them show on hair that is moving."));
 		slider(T(TKEY("scale_frizz"), "Frizz"), scales.frizz, T(TKEY("scale_frizz_tooltip"), "Wandering of generated strands, strongest at the tips."));
 		slider(T(TKEY("scale_width"), "Strand Width"), scales.width, T(TKEY("scale_width_tooltip"), "Of generated strands."));
@@ -464,7 +464,7 @@ void HairStrands::DrawPerformanceSettings()
 	}
 	ImGui::SliderFloat(T(TKEY("lock_pixels"), "Finest Strand (Pixels)"), &settings.LockPixels, kMinLockPixels, kMaxLockPixels, "%.1f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("lock_pixels_tooltip"), "Hair is parted into locks about three times as wide where the finest would be\nnarrower on screen than this. Higher costs less: drawing the finest locks is most of\nwhat hair costs up close."));
+		ImGui::Text("%s", T(TKEY("lock_pixels_tooltip"), "Strands that would be narrower on screen than this are drawn wider, and fewer of\nthem. Higher costs less."));
 	}
 	DistanceSlider(T(TKEY("hair_distance"), "Hair Distance"), settings.LodEnd, kMaxLodDistance);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -652,7 +652,7 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 
 	if (EnumCombo(T(TKEY("style_look"), "Appearance##style"), a_style.look, { T(TKEY("style_look_auto"), "Auto (as suits the hair)"), T(TKEY("style_look_cards"), "Cards, moving"), T(TKEY("style_look_strands"), "Strands"), T(TKEY("style_look_generated"), "Generated strands") }))
 		changed = o_regenerate = true;
-	tooltip(T(TKEY("style_look_tooltip"), "How this hairstyle is drawn on characters set to Auto under Appearance; Save keeps the\nchoice. Auto: generated strands for tight curls (as painted on the cards, or with the\nhair type Curly or Coily), strands for the rest."));
+	tooltip(T(TKEY("style_look_tooltip"), "How this hairstyle is drawn on characters set to Auto under Appearance; Save keeps the\nchoice. Auto: strands, or generated strands with the hair type Curly or Coily."));
 
 	EnumCombo(T(TKEY("style_preset"), "Hair Type"), a_style.preset,
 		{ T(TKEY("preset_auto"), "Auto (from the hair's name)"), T(TKEY("preset_straight"), "Straight"), T(TKEY("preset_wavy"), "Wavy"), T(TKEY("preset_curly"), "Curly"),
@@ -696,9 +696,9 @@ bool HairStrands::DrawStyleFields(Strands::StrandStyle& a_style, bool& o_regener
 		changed |= ImGui::SliderFloat(T(TKEY("style_flyaways"), "Flyaways"), &a_style.flyaways, 0.0f, 0.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		tooltip(T(TKEY("style_flyaways_tooltip"), "Fraction of strands that stray from the style."));
 		changed |= ImGui::SliderFloat(T(TKEY("style_fullness"), "Fullness"), &a_style.fullness, 0.0f, L::kMaxFullness, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("scale_fullness_tooltip"), "How thick the hair is that shows between the strands of the Strands look, where they\npart. 0: gaps show what lies behind the hair."));
+		tooltip(T(TKEY("scale_fullness_tooltip"), "How full hair of the Strands look is when it moves: fewer strands below 1, which cost\nless, thicker ones above it. 0: only the cards."));
 		changed |= ImGui::SliderFloat(T(TKEY("style_spread"), "Depth"), &a_style.spread, 0.0f, L::kMaxSpread, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		tooltip(T(TKEY("scale_spread_tooltip"), "How far strands leave the flat cards they are cut from: a little as styled, more as the\nhair moves. 0: they stay in the plane of their card."));
+		tooltip(T(TKEY("scale_spread_tooltip"), "How far the hairstyle's flat cards give way to the strands under them when the hair\nmoves. 0: the cards stay."));
 		ImGui::TreePop();
 	}
 
@@ -942,7 +942,7 @@ void HairStrands::DrawEditor()
 				break;
 			}
 			ImGui::TableNextColumn();
-			if (view.strands && view.carried)
+			if (view.strands && view.carried && !view.grown)
 				ImGui::Text("%u x %u", view.strands, view.pointsPerStrand);
 			else if (view.strands)
 				ImGui::Text("%u / %u x %u", view.activeStrands, view.strands, view.pointsPerStrand);

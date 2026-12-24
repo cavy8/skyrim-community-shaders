@@ -100,7 +100,10 @@ struct RasterOutput
 	// Hair Strands: how far across and along the hair (xy), and which way it runs (zw: along TBN's first two
 	// columns). Right after TexCoord0, where CardDepth.hlsl reads them.
 	float4 HairPlace: TEXCOORD15;
-	nointerpolation float3 HairSeed: TEXCOORD16;
+	float3 HairSeed: TEXCOORD16;
+#endif
+#if defined(HAIR_STRANDS)
+	float3 HairFibre: TEXCOORD15;  // Hair Strands: how much lighter or darker than the hair about it a strand is, then units across and along the hairs drawn on it
 #endif
 
 #if defined(WORLD_MAP)
@@ -1790,10 +1793,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Hair Strands: a strand's coverage is its geometry, so it takes the card's colour without
 	// the card's alpha, and its shading normal from the strand rather than the card normal map.
 	// Hair Strands: the colour goes through the same working-space and albedo steps as the card's.
-	float4 hairStrandsColor = float4(TexColorSampler.SampleBias(SampColorSampler, diffuseUv, SharedData::MipBias + HAIR_STRANDS_COLOR_MIP_BIAS).rgb, 1.0);
+	const float hairStrandsLevel = max(TexColorSampler.CalculateLevelOfDetailUnclamped(SampColorSampler, diffuseUv), HAIR_STRANDS_COLOR_LEVEL);
+	float4 hairStrandsColor = float4(TexColorSampler.SampleLevel(SampColorSampler, diffuseUv, hairStrandsLevel).rgb, 1.0);
 	baseColor = Permutation::BaseTextureIsWorking ? hairStrandsColor : ColorManagement::DiffuseToWorking(hairStrandsColor, PBRTextures);
-	baseColor.rgb = Color::Albedo(baseColor.rgb);
-	normal.xyz = float3(0.5, 0.5, 1.0);
+	const HairStrandsLocks::Hairs hairFibre = HairStrandsLocks::Draw(input.HairFibre.yz, float3(0.5, 1.0, input.HairFibre.x));
+	baseColor.rgb = Color::Albedo(baseColor.rgb) * hairFibre.Shade;
+	normal.xyz = float3(0.5 + 0.5 * hairFibre.Slope, 0.5, 1.0);
 #		endif
 #		if defined(HAIR_LOCKS)
 	// Hair Strands: single hairs, finer than the texture's, along those painted on it.
@@ -2339,8 +2344,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 Bitangent = normalize(float3(input.TBN0.y, input.TBN1.y, input.TBN2.y));
 #		if defined(HAIR_STRANDS)
 	// Hair Strands: flow already shaped the curve. In the ribbon frame a second
-	// rotation by the card's UV flow would turn highlights across the fibre.
-	float3 hairT = Bitangent;
+	// rotation by the card's UV flow would turn highlights across the fibre. No two strands are quite in line.
+	float3 hairT = normalize(Bitangent + worldNormal * (hairFibre.Lift + 0.3 * (input.HairFibre.x - 1.0)));
 #		else
 	float3 hairT = 0;
 	hairT = useHairFlowMap ? normalize(mul(tbn, sampledHairFlow)) : Bitangent;

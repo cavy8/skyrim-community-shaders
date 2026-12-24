@@ -33,7 +33,7 @@ namespace Strands
 	{
 		Auto,       // Strands or Generated, whichever suits the hair (ChooseLook)
 		Cards,      // the hair's own cards alone, moved by simulated strands
-		Strands,    // the same cards cut into locks
+		Strands,    // the cards cut into locks, over strands of their own
 		Generated,  // ribbons generated along the cards, in place of them; braids, ties and buns stay cards
 		Count
 	};
@@ -124,8 +124,8 @@ namespace Strands
 		float frizz = 0.02f;
 		float flyaways = 0.01f;  // fraction of strands that stray from the style
 		// Cards cut into locks (CutLocks).
-		float fullness = 1.0f;  // how thick the hair is that fills in under the locks; 0: none
-		float spread = 1.0f;    // how far locks leave the plane of the card they are cut from
+		float fullness = 1.0f;  // scales how many strands there are under the cards, and past 1 how thick they are; 0: none
+		float spread = 1.0f;    // how far the cards give way to them as the hair moves; 0: not at all
 
 		// Motion: CardsToStrands::StrandMotion, which the simulation reads every frame.
 		bool simulate = true;

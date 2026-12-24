@@ -31,6 +31,11 @@ StructuredBuffer<HairStrands::GuidePoint> Guides : register(t3);
 
 RWStructuredBuffer<HairStrands::SkinnedPoint> Skinned : register(u0);
 
+// A strand has come loose while the actor moves (Stirred), where it is so far from its styled place (units: from the first of these on, all the way at the
+// second), and for a while after it is back. Both sooner and longer than the cards over it (CardSkin.cs.hlsl).
+static const float2 LooseFrom = float2(0.1, 0.6);
+static const float2 LooseRate = float2(20.0, 1.0);  // 1/s, coming loose and settling
+
 // A radial clamp can amplify the guide offset at a bend. In that case blend from
 // the parent's displacement to the guide's, solving |rest + f * change| = reach.
 float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, float reach)
@@ -80,6 +85,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		float3 previousTarget = result.PreviousPosition;
 		float3 nextParent = target;
 		float3 nextParentPrevious = previousTarget;
+		float loose = 0.0;
 		if (i >= 2 && SimWeight > 0.0) {
 			float3x4 targetCurrent, targetPrevious;
 			HairStrandsSkin::TargetSkin(rest, current, previous, targetCurrent, targetPrevious);
@@ -89,7 +95,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 
 			const float own = float(rest.Binding & 0xffff) / 65535.0 * strand.Length;
 			float3 moved = 0, movedPrevious = 0;
-			float loose = 0;
+			float free = 0;
 			float4 rotation = 0;
 			[loop] for (uint k = 0; k < 3; ++k)
 			{
@@ -102,7 +108,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				const HairStrands::GuidePoint b = Guides[guides[k] * GuidePoints + j + 1];
 				moved += lerp(a.Offset, b.Offset, w) * weights[k];
 				movedPrevious += lerp(a.PreviousOffset, b.PreviousOffset, w) * weights[k];
-				loose += (1.0 - lerp(a.Hold, b.Hold, w)) * weights[k];
+				free += (1.0 - lerp(a.Hold, b.Hold, w)) * weights[k];
 				const float4 turn = normalize(lerp(a.Rotation, dot(a.Rotation, b.Rotation) < 0.0 ? -b.Rotation : b.Rotation, w));
 				rotation += (dot(turn, rotation) < 0.0 ? -turn : turn) * weights[k];
 			}
@@ -111,7 +117,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			rotation.xyz = HairStrandsSkin::Rotate(ExcessTurn, rotation.xyz);
 
 			// Held more firmly than its guides, it moves that much less.
-			const float share = saturate((1.0 - HairStrandsSkin::Hold(rest)) / max(loose, 0.02));
+			const float share = saturate((1.0 - HairStrandsSkin::Hold(rest)) / max(free, 0.02));
 			float3 followed = target + moved * share;
 			float3 followedPrevious = previousTarget + movedPrevious * share;
 			// Fade before contact, and use the same constraint for both motion-vector endpoints.
@@ -170,6 +176,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			nextParent = field ? predicted : result.Position;
 			nextParentPrevious = field ? predictedPrevious : result.PreviousPosition;
 			result.Normal = HairStrandsSkin::SafeNormalize(lerp(result.Normal, HairStrandsSkin::Rotate(rotation, normal), SimWeight), result.Normal);
+			loose = max(Stirred, smoothstep(LooseFrom.x, LooseFrom.y, distance(result.Position, target)));
 		}
 		parent = nextParent;
 		parentPrevious = nextParentPrevious;
@@ -179,7 +186,10 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		if (history) {
 			result.PreviousPosition = Skinned[id].Position;
 			previousNormal = Skinned[id].Normal;
+			const float was = saturate(length(previousNormal) - 1.0);
+			loose = lerp(was, loose, 1.0 - exp(-FrameTime * (loose > was ? LooseRate.x : LooseRate.y)));
 		}
+		result.Normal *= 1.0 + loose;
 		result.PreviousNormalX = previousNormal.x;
 		result.PreviousNormalY = previousNormal.y;
 		result.PreviousNormalZ = previousNormal.z;

@@ -101,7 +101,7 @@ namespace HairStrandsSim
 	static float3x3 One[MAX_POINTS];      // SolveBends: what ties the point to the next, over its own inverse diagonal,
 	static float3x3 Two[MAX_POINTS];      // and to the one after
 	static float4 Along[MAX_POINTS];      // the segment's direction now, and its tension's correction
-	static float3 Jump[MAX_POINTS];       // how far the carried turn of the head put the point at the start of the step
+	static float3 Jump[MAX_POINTS];       // how far the carried turn of the head put the point at the start of the step, and how far off the frame's way it began
 	static float3 BodyMoves[MAX_POINTS];  // how far the body near the point moves over the frame,
 	static float3 CardMoves[MAX_POINTS];  // and the cards the hair keeps
 	static float4 Card[MAX_POINTS];       // the way off the card near the point, and how far off it is (negative: none near)
@@ -760,6 +760,8 @@ namespace HairStrandsSim
 		float3 previousStepOffset[MAX_POINTS];  // and of the step before
 		int i;
 
+		float3 rootMove = 0;  // the root's, over the frame
+
 		bool reset = !first && Guides[base].Restarted != 0;
 		float stillSteps = Guides[base].StillSteps;
 		float sunkSteps = Guides[base].SunkSteps;
@@ -771,7 +773,10 @@ namespace HairStrandsSim
 			HairStrandsSkin::TargetSkin(rest, current, previousFrame, targetCurrent, targetPrevious);
 			const float4 restPosition = float4(rest.Position, 1.0);
 			target[i] = mul(i < 2 ? current : targetCurrent, restPosition);
-			stepTarget[i] = lerp(Excess(mul(i < 2 ? previousFrame : targetPrevious, restPosition) + PreviousToCurrent), target[i], f);
+			const float3 previousTarget = Excess(mul(i < 2 ? previousFrame : targetPrevious, restPosition) + PreviousToCurrent);
+			stepTarget[i] = lerp(previousTarget, target[i], f);
+			if (i == 0)
+				rootMove = target[i] - previousTarget;
 			// The first two points lie on the scalp.
 			Mass[i] = float4(i < 2 ? 1.0 : HairStrandsSkin::Hold(rest), 0, 0, 0);
 
@@ -783,7 +788,7 @@ namespace HairStrandsSim
 				old.PreviousStepOffset = HairStrandsSkin::Rotate(ExcessTurn, old.PreviousStepOffset);
 			}
 			if (i == 0 && first)
-				reset = (Flags & HAIR_STRANDS_FLAG_RESET) != 0 || !(distance(target[0], old.Position) <= TeleportDistance);
+				reset = (Flags & HAIR_STRANDS_FLAG_RESET) != 0 || a_guide < HistoryPoints || !(distance(target[0], old.Position) <= TeleportDistance);
 			X[i] = old.Position;
 			V[i] = reset ? (float3)0 : old.Velocity;
 			stepOffset[i] = old.StepOffset;
@@ -816,6 +821,12 @@ namespace HairStrandsSim
 			// back along the frame.
 			const float3x4 headEnd = HeadPose(f);
 			float3x4 headStart = HeadPose(f - StepFraction);
+			// A step that began before the frame did began on the way the head took then, not on this frame's: by
+			// how far that lay off it, for the head and all that moves with it.
+			const float3 late = X[0] - stepOffset[0] - (target[0] - rootMove * (1.0 - (f - StepFraction)));
+			headStart[0].w += late.x;
+			headStart[1].w += late.y;
+			headStart[2].w += late.z;
 			const float3 centre = mul(headStart, float4(HeadFieldCentre, 1.0));
 			headStart = MovePose(headStart, CarriedTurn, centre, centre);
 
@@ -826,10 +837,10 @@ namespace HairStrandsSim
 			float share = 0.0;
 			{
 				const float3 fromRoot = X[0] - stepOffset[0];
-				const float3 rootMove = (stepTarget[0] - fromRoot) / StepTime;
-				const float3 air = Wind - rootMove;
+				const float3 rootSpeed = (stepTarget[0] - fromRoot) / StepTime;
+				const float3 air = Wind - rootSpeed;
 				const float tilt = distance(up, float3(0, 0, 1));
-				bool stirred = distance(rootMove, V[0]) > Stirred;
+				bool stirred = distance(rootSpeed, V[0]) > Stirred;
 				bool still = true, open = dot(air, air) < StillWind * StillWind;
 				float beyond = 0.0, along = 0.0;
 				[loop] for (i = 2; i < n; ++i)
@@ -891,23 +902,23 @@ namespace HairStrandsSim
 				const float3 turned = TurnAbout(centre, X[i]);
 				From[i] = TurnAbout(centre, from);
 				To[i] = stepTarget[i];
-				Jump[i] = turned - X[i];
+				Jump[i] = turned - X[i] + late;
 				Pull[i] = cohere && i >= 2 ? Neighbours(RestPoints[base + i].Position, stepOffset[i], previousStepOffset[i]) : (float3)0;
 				BodyMoves[i] = 0;
 				CardMoves[i] = 0;
 				Card[i] = float4(0, 0, 0, -1);
 				bodyClearance[i] = 0;
 				if (collideBody) {
-					const float3 before = BeforeExcess(X[i]);
+					const float3 before = BeforeExcess(X[i] - late);
 					const float3 bodyMove = HairStrandsSkin::BodyMove(before, f - StepFraction);
 					BodyMoves[i] = MoveAfterExcess(before + bodyMove * (1.0 - (f - StepFraction)), bodyMove);
 					bodyClearance[i] = HairStrandsSkin::BodyClearance(target[i]);
 				}
 				if (collideCards) {
-					CardMoves[i] = HairStrandsCards::CardsMove(X[i], (stepTarget[i] - from) / max(StepFraction, 1e-4));
+					CardMoves[i] = HairStrandsCards::CardsMove(X[i] - late, (stepTarget[i] - from) / max(StepFraction, 1e-4));
 					float distance;
 					float3 normal, move;
-					if (HairStrandsCards::SampleCards(X[i] + CardMoves[i] * (1.0 - (f - StepFraction)), distance, normal, move))
+					if (HairStrandsCards::SampleCards(X[i] - late + CardMoves[i] * (1.0 - (f - StepFraction)), distance, normal, move))
 						Card[i] = float4(normal, distance);
 				}
 				X[i] = turned;
@@ -1046,6 +1057,7 @@ namespace HairStrandsSim
 }
 
 [numthreads(32, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
-	if (dispatchID.x < GuideCount)
-		HairStrandsSim::Simulate(dispatchID.x);
+	const uint guide = FirstPoint + dispatchID.x;
+	if (guide < GuideCount)
+		HairStrandsSim::Simulate(guide);
 }

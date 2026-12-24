@@ -5,14 +5,16 @@
 StructuredBuffer<HairStrands::GuidePoint> Guides : register(t3);
 RWStructuredBuffer<HairStrandsGrid::Cell> Grid : register(u0);
 
-[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
-	if (id.x >= GuideCount * GuidePoints || id.x % GuidePoints < 2)
+[numthreads(64, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
+	// Guides that start over in this step have no motion to share yet, and are taken in from the next on.
+	const uint id = FirstPoint * GuidePoints + dispatchID.x;
+	if (id >= GuideCount * GuidePoints || id % GuidePoints < 2 || (Step == 0 && id < HistoryPoints * GuidePoints))
 		return;
-	const float3 p = HairStrandsGrid::Coordinates(RestPoints[id.x].Position);
+	const float3 p = HairStrandsGrid::Coordinates(RestPoints[id].Position);
 	if (!HairStrandsGrid::Inside(p))
 		return;
 
-	const HairStrands::GuidePoint g = Guides[id.x];
+	const HairStrands::GuidePoint g = Guides[id];
 	// The frame's first step starts from the state as the simulation will turn it (HairStrandsSim::Simulate).
 	const float4 turn = Step == 0 ? ExcessTurn : float4(0, 0, 0, 1);
 	const float3 velocity = clamp(HairStrandsSkin::Rotate(turn, g.StepOffset - g.PreviousStepOffset), -HairStrandsGrid::MaxVelocity, HairStrandsGrid::MaxVelocity);

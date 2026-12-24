@@ -439,7 +439,6 @@ namespace
 			c.wind = F(a_wind * a_motion.windResponse);
 			c.windTime = now.time;
 			c.colliderCount = a_collide ? 3 : 0;
-			c.historyPoints = frame ? total : 0;
 			c.headFieldCentre = F(kSkull);
 			for (size_t k = 0; k < 3; ++k) {
 				const auto put = [&](float (&o_row)[4], const Vec3& a_p, float a_w) {
@@ -491,6 +490,7 @@ namespace
 			// The game draws a frame later, past the next turn's excess; here it is drawn at once.
 			const float unturned[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 			std::ranges::copy(unturned, c.excessTurn);
+			c.historyPoints = frame ? total : 0;
 			context->UpdateSubresource(cb.resource.Get(), 0, nullptr, &c, 0, 0);
 			context->CSSetShaderResources(0, 1, restBuffer.srv.GetAddressOf());
 			context->CSSetUnorderedAccessViews(0, 1, skinned.uav.GetAddressOf(), nullptr);

@@ -57,7 +57,7 @@ namespace Strands
 		std::array<uint32_t, 3> along{};                   // where along each it is, in points (of the strand; of the guide simulated for it after BindGuides), 5.11 bits each
 		std::array<uint32_t, 2> follow{ 0, 0xFF000000u };  // how much of each, six unorm8 (none: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
 		uint32_t colour = 0xFFFFFFFFu;                     // RGBA8
-		uint32_t hair = 0;                                 // the way the hair on it runs, along tangent and bitangent (snorm8 each); unorm8 of the lock it is on (CutLocks), 0: no single hairs are drawn on it; then flags: 1 it may be cut into locks, 2 it is on a single hair (one of two at a place, which the shader draws apart), 4 it is the other of the two
+		uint32_t hair = 0;                                 // the way the hair on it runs, along tangent and bitangent (snorm8 each); unorm8 of the lock it is on (CutLocks), 0: no single hairs are drawn on it; then 1 if it may be cut into locks; then seven bits of how thickly strands grow about it (GrowStrands)
 		uint32_t place = 0;                                // CutLocks: how far across the hair it lies (6.10 bits, from -1 unit) and how far along (8.8 bits), units
 
 		bool Carried() const { return (follow[0] & 0xFFu) != 0; }
@@ -66,10 +66,16 @@ namespace Strands
 
 		bool Loose() const { return (hair >> 24 & 1u) != 0; }
 
+		/** @brief 0 to 1: how far strands can take the card's place here. */
+		float Covered() const { return static_cast<float>(hair >> 25) / 127.0f; }
+
 		/** @brief The way the hair on it runs, root to tip, of any length; 0 where that is not known. */
 		float3 Flow() const { return tangent * static_cast<float>(static_cast<int8_t>(hair & 0xFFu)) + bitangent * static_cast<float>(static_cast<int8_t>((hair >> 8) & 0xFFu)); }
 	};
 	static_assert(sizeof(CardVertex) == 112);
+
+	/** @brief CardVertex::place of so many units across and along the hair. */
+	uint32_t CardPlace(float a_across, float a_run);
 
 	/** @brief A shape worn on the hair (WearOrnament), drawn in its own passes with its own material. */
 	struct HairOrnament
@@ -86,17 +92,46 @@ namespace Strands
 		uint32_t vertex = 0;
 		uint32_t next = 0;
 		float share = 0.0f;  // of next
-		float depth = 0.0f;  // units off the card it is cut from, along outward, where the hair has parted all the way (a single hair: further off its lock)
-		float3 outward;      // which way that is: away from the head, square to the card, and for what has a depth somewhat aside. The same on both sides of a card
 	};
 
-	/** @brief One cutting of a hair's cards into locks (CutLocks): its part of the asset's card vertices and indices. */
+	/** @brief The cards of a hair cut into locks (CutLocks): their part of the asset's card vertices and indices. */
 	struct LockSet
 	{
 		uint32_t firstVertex = 0;
 		uint32_t firstIndex = 0;
-		uint32_t indexCount = 0;  // of the locks; those of the single hairs follow
-		uint32_t strayCount = 0;  // single hairs out of line with the locks, StrandAssetData::kStrayPoints pairs of vertices and kStrayIndices indices each; any prefix is an even thinning
+		uint32_t indexCount = 0;
+
+		explicit operator bool() const { return indexCount > 0; }
+	};
+
+	/** @brief How wide a strand laid on a card is (units, about 1.4 mm): a lock of some twenty hairs. */
+	inline constexpr float kCardStrandWidth = 0.1f;
+
+	/** @brief A point of a strand laid along the hair painted on a card (CutLocks). */
+	struct CardStrandPoint
+	{
+		float3 position;  // on the card, bind pose, skin space
+		float3 normal;    // the card's, facing off the head
+		float3 tangent;   // the rows of its TBN
+		float3 bitangent;
+		float u = 0.0f;
+		float v = 0.0f;
+		float acrossU = 0.0f;  // how the texture runs across the hair, per unit
+		float acrossV = 0.0f;
+		uint32_t colour = 0xFFFFFFFFu;
+		uint32_t flow = 0;                // CardVertex::hair's first 16 bits
+		uint32_t seed = 0;                // of the strand, 16 bits
+		uint32_t clump = 0;               // of the lock it is part of, 8 bits
+		std::array<LockPlace, 2> movers;  // the lock's, and those of the one beside it that it leans to
+		float lean = 0.0f;                // how much it goes with that one
+		float across = 0.0f;              // units, as CardVertex::place
+		float run = 0.0f;
+		float off = 0.0f;       // units across from the middle of its lock
+		float free = 0.0f;      // 0 to 1: how far it may leave the card
+		float along = 0.0f;     // 0 at its root, 1 at its tip
+		bool mirrored = false;  // across is against normal x flow
+		float turn = 0.0f;      // radians the curl painted there turns it from the flow, towards across
+		float lift = 0.0f;      // units off the card, where it has left it: the depth of that curl
 	};
 
 	/** @brief A generated strand asset: strandCount strands of pointsPerStrand points each. */
@@ -130,14 +165,15 @@ namespace Strands
 		// gathered into them) beside the strands. And the chains the hanging braids among them swing on. A
 		// chain's joints are palette bones from chainBoneBase on, after the skin instance's.
 		bool carried = false;
+		uint32_t grown = 0;  // with `carried`: its first guides, so many, are of strands drawn beneath the cards (GrowStrands), the rest carry the cards
 		std::vector<CardVertex> cardVertices;
 		std::vector<uint32_t> cardIndices;
-		std::vector<HairOrnament> ornaments;  // after the hair's own cards in both; not in the cache or a .skhair file
-		std::vector<LockSet> lockSets;        // the same cards cut into locks (CutLocks), the finest first, after the ornaments in both; nor are they in the cache or a file
-		std::vector<LockPlace> lockPlaces;    // of each vertex from the first set's on
-		std::vector<float3> cardOutward;      // LockPlace::outward of the hair's own cards; empty without locks
-		static constexpr uint32_t kStrayPoints = 10;
-		static constexpr uint32_t kStrayIndices = (kStrayPoints - 1) * 6;
+		std::vector<HairOrnament> ornaments;            // after the hair's own cards in both; not in the cache or a .skhair file
+		LockSet locks;                                  // the same cards cut into locks (CutLocks), after the ornaments in both; nor are they in the cache or a file
+		std::vector<LockPlace> lockPlaces;              // of each vertex of the locks
+		std::vector<CardStrandPoint> cardStrandPoints;  // the strands laid on the locks, one after another, any prefix of them an even thinning
+		float cardStrandWidth = kCardStrandWidth;       // how wide each is, units
+		std::vector<uint32_t> cardStrandEnds;           // where in those each ends
 		std::vector<CardsToStrands::ChainCurve> chains;
 		uint32_t chainBoneBase = 0;
 		uint32_t chainBoneCount = 0;
@@ -146,12 +182,13 @@ namespace Strands
 
 		uint32_t StrandCount() const { return static_cast<uint32_t>(strands.size()); }
 		/** @brief How many of cardIndices are the hair's own cards. */
-		uint32_t HairIndexCount() const { return !ornaments.empty() ? ornaments.front().firstIndex : !lockSets.empty() ? lockSets.front().firstIndex :
-			                                                                                                             static_cast<uint32_t>(cardIndices.size()); }
+		uint32_t HairIndexCount() const { return !ornaments.empty() ? ornaments.front().firstIndex : locks ? locks.firstIndex :
+			                                                                                                 static_cast<uint32_t>(cardIndices.size()); }
 		/**
 		 * @brief Works out what is simulated (guidePoints) and where on it every strand and every card
 		 * vertex is carried. Once, after all styling and cutting.
+		 * @param a_leastPoints Guides have at least so many points.
 		 */
-		void BindGuides();
+		void BindGuides(uint32_t a_leastPoints = 0);
 	};
 }

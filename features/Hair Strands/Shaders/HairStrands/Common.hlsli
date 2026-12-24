@@ -28,12 +28,31 @@ namespace HairStrands
 		float U;
 		float V;
 		uint Color;  // RGBA8
-		uint Hair;   // the way the hair on it runs along Tangent and Bitangent (snorm8 each), then the unorm8 of its lock (0: no single hairs are drawn on it), then flags: 2 on a single hair, 4 its other side
+		uint Hair;   // the way the hair on it runs along Tangent and Bitangent (snorm8 each), then the unorm8 of its lock (0: no single hairs are drawn on it), then 1 where it is loose, then seven bits of how thickly strands grow about it
 		uint Place;  // where it lies on the hair, units: across (6.10 bits, from -1) and along (8.8 bits)
 		uint Mover;
 		uint NextMover;
-		uint ShareDepth;  // of NextMover (unorm16); how far off its card it lies where the hair has parted all the way (snorm16 of 2 units)
-		uint Outward;     // and which way that is
+		uint Share;  // of NextMover (unorm16)
+	};
+
+	// A point of a strand laid on a card, along the hair painted there. Its two sides are drawn from the one point.
+	struct StrandNode
+	{
+		float3 Position;  // on the card, bind pose, skin space
+		uint Normal;      // PackDirection; faces off the head
+		uint Tangent;     // the rows of the card's TBN
+		uint Bitangent;
+		float U;
+		float V;
+		uint AcrossUV;  // how the texture runs across the hair, per unit (two halves)
+		uint Color;     // RGBA8
+		uint4 Movers;   // two of its lock, and two of the lock it leans to
+		uint Shares;    // of each pair's second (unorm16)
+		uint Place;     // CardVertex::Place
+		uint Hair;      // CardVertex::Hair, but last the unorm8 of how far it may leave the card
+		uint Strand;    // its seed (16 bits), and how far along it this is (unorm16)
+		uint Off;       // units across from the middle of its lock (snorm16 of 4), how much it leans to the other (unorm8), 1 where across is against normal x flow
+		uint Curl;      // how far the curl painted there turns it from the way of the hair, towards across (snorm16 of pi / 2), and lifts it off its card (snorm16, units)
 	};
 
 	// A place on the cards drawn whose motion is worked out for the vertices about it: on kept cards (braids,
@@ -47,6 +66,7 @@ namespace HairStrands
 		uint Guides[3];  // the six simulated strands that carry it, 16 bits each
 		uint Along[3];   // where along each it is, in points, 5.11 bits each
 		uint Follow[2];  // how much of each, six unorm8 (0: it goes with its bones alone), then unorm8 how much of their motion it takes, and the unorm8 hold
+		uint Clump;      // of a lock: what tells it from those beside it
 	};
 
 	// What a mover does to the vertices that go with it (CardSkin.cs.hlsl): skin space to camera-relative, three rows.
@@ -56,6 +76,13 @@ namespace HairStrands
 		float4 PreviousRows[3];  // last frame's, relative to its camera
 		float Parted;            // 0 where the hair lies as styled, to 1 where it has moved far from that
 		float PreviousParted;
+		// A spring drawn after the hair here, that comes late and swings past it (units, camera-relative axes): how far
+		// from it the spring is now, and was last frame,
+		float3 Trail;
+		float3 PreviousTrail;
+		// where it is, from where the hair is styled, and how fast it goes.
+		float3 Swing;
+		float3 SwingVelocity;
 	};
 
 	// Unit vectors as two snorm16 on an octahedron unfolded to a square.
@@ -97,7 +124,7 @@ namespace HairStrands
 		float PreviousNormalX;
 		float3 PreviousPosition;  // relative to the previous frame's camera
 		float PreviousNormalY;
-		float3 Normal;
+		float3 Normal;  // 1 long where the hair lies as styled, to 2 where it has come loose
 		float PreviousNormalZ;
 	};
 

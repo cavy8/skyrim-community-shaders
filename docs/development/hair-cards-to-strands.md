@@ -689,8 +689,8 @@ takes no other part in binding.
 ### Carried cards (`CarryCards`)
 
 With `Settings::carryCards` no strand is meant to be seen: the strands say how the cards move. Hair Strands
-cuts the result into locks for its Strands look
-([Locks and single hairs](hair-strands.md#locks-and-single-hairs-hairlockscpp-lockshlsli)), along the direction
+cuts the result into locks for its Strands look and puts the strands of a second, ordinary conversion under them
+([Strands under the cards](hair-strands.md#strands-under-the-cards-growstrands-cutlocks)), along the direction
 of the hair each vertex is given here (`flow`) and only where it is `loose`.
 
 - **Mesh.** Every triangle is kept, in the mesh's order. Edges of hair that can move are halved until

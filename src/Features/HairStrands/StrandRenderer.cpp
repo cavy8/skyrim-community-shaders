@@ -26,19 +26,18 @@ namespace Strands
 		constexpr uint32_t kMinDrawnStrands = 64;
 		constexpr uint32_t kFramesAlone = 10;  // drawn this long without the hair it goes with, a shape is looked at again
 		constexpr float kLodHysteresis = 1.05f;
-		constexpr float kStrayPixels = 0.8f;               // the least width of a single hair
-		constexpr float kFineLockWidth = 0.3f;             // units, as CutLocks makes the finest
-		constexpr float kStrayHalfWidth = 0.012f;          // units, as CardLighting.hlsl has it
-		constexpr float kAllFlyaways = 0.03f;              // the style's flyaways at which every single hair is drawn
-		constexpr float kMovedStrays = 3.0f;               // how many times the single hairs of hair at rest are seen on hair that has moved far
-		constexpr float kRestSpread = 0.4f;                // of the locks' depth, what hair has that lies as styled
-		constexpr float kUnderDepth = 0.4f;                // units: how far under parted locks the hair lies that fills in
-		constexpr float kUnderShade = 0.8f;                // it is in the shade of them
-		constexpr float kUnderPixels = 2.5f;               // of a unit, times lockPixels / 1.5: hair drawn no larger is not filled in,
-		constexpr float kUnderAllPixels = 4.0f;            // and all of it is where it is this large
-		constexpr float kPaintedCurlCoherence = 0.95f;     // painted locks curl as one, their strands a little apart
-		constexpr float kHiddenViewportOrigin = 30000.0f;  // past any render target, even scaled by dynamic resolution
-		constexpr float kHiddenViewportSize = 1024.0f;     // big enough to read the dynamic resolution scale back from
+		constexpr float kTucked = 0.5f;  // units behind the cards, besides what their waves and curls stand out, that strands grown under them lie as styled
+		constexpr float kMostTucked = 1.5f;
+		constexpr float kGrownFadeStart = 0.7f;              // of the strand distance: from here on cards give way less to the strands grown under them
+		constexpr float kGrownLeastShare = 0.5f;             // of those strands within the budget: with fewer, too
+		constexpr float kStrandPixels = 0.9f;                // the least width of a strand laid on a card
+		constexpr float2 kStyledStrandPixels{ 0.7f, 1.4f };  // how wide they must be to be drawn where the hair has not moved: none and all of them
+		constexpr float kDrawnStrands = 0.7f;                // the share of those that is drawn at a fullness of 1
+		constexpr float kWidestStrand = 8.0f;                // how many times wider they get far off, as fewer are drawn
+		constexpr float kCurledGiveWay = 0.45f;              // how far cards painted with coils thin out under them: strands bunch along the coils and leave gaps
+		constexpr float kPaintedCurlCoherence = 0.95f;       // painted locks curl as one, their strands a little apart
+		constexpr float kHiddenViewportOrigin = 30000.0f;    // past any render target, even scaled by dynamic resolution
+		constexpr float kHiddenViewportSize = 1024.0f;       // big enough to read the dynamic resolution scale back from
 
 		// Simulation.
 		constexpr uint32_t kGridCells = 16 * 16 * 24;  // HairStrandsGrid::Size
@@ -48,8 +47,16 @@ namespace Strands
 		constexpr float kTeleportDistance = 40.0f;  // a root moving further in one frame restarts its strand,
 		constexpr float kTeleportSpeed = 4000.0f;   // or, in a long frame, moving faster than this (units/s)
 		constexpr float kWindSpeed = 260.0f;        // units/s (about 4 m/s) at the weather's full wind: hair lies in the lee of the head
-		constexpr float kStillAir = 0.12f;          // of the weather's full wind: most clear weather has this much, and hair hangs still in it
-		constexpr float kBoneGuidance = 0.35f;      // how much of the skeleton's motion beyond the head's (the neck's, the shoulders') the targets take
+		// Hair is loose while the head goes or turns: from the first of these speeds on, and all of it at the
+		// second (units/s, of what lies kStirRadius units from the head's centre). A walk or a glance aside is
+		// enough, breathing is not. It takes and loses it at these rates (1/s).
+		constexpr float kStirRadius = 8.0f;
+		constexpr float kStirFrom = 10.0f;
+		constexpr float kStirFull = 35.0f;
+		constexpr float kStirRate = 10.0f;
+		constexpr float kStirSettleRate = 1.5f;
+		constexpr float kStillAir = 0.12f;      // of the weather's full wind: most clear weather has this much, and hair hangs still in it
+		constexpr float kBoneGuidance = 0.35f;  // how much of the skeleton's motion beyond the head's (the neck's, the shoulders') the targets take
 		// Body colliders, radii at scale 1: well inside a body, so hair resting on it stays put.
 		constexpr float kNeckRadius = 3.0f;
 		constexpr float kChestRadius = 5.5f;
@@ -897,6 +904,7 @@ namespace Strands
 		};
 
 		std::string key;
+		bool players = false;         // the player's hair: converted before any other's
 		uint32_t serial = 0;          // tells a replaced asset from its successor
 		std::vector<ShapeId> shapes;  // the shapes it stands for, the drawing one first
 		State state = State::Queued;
@@ -942,19 +950,26 @@ namespace Strands
 		uint32_t indexCount = 0;      // with all that follows them
 		uint32_t moverCount = 0;
 		uint32_t ornamentFirstMover = 0;
-		std::vector<LockSet> lockSets;  // the hair's cards cut into locks (CutLocks)
-		std::vector<uint32_t> lockFirstMovers;
+		LockSet locks;  // the hair's cards cut into locks (CutLocks)
+		uint32_t lockFirstMover = 0;
+		std::unique_ptr<Buffer> strandNodes;    // DrawnStrandPoint: the strands laid on them,
+		std::vector<uint32_t> strandIndexEnds;  // where in the indices each ends,
+		uint32_t strandFirstIndex = 0;          // and the first begins
+		uint32_t strandNodeCount = 0;
+		float cardStrandWidth = kCardStrandWidth;  // StrandAssetData::cardStrandWidth
+		float cardsGiveWay = 1.0f;                 // CardDrawCB::gather
 		std::vector<CardsToStrands::ChainCurve> chains;
 		uint32_t chainBoneBase = 0;
 		uint32_t chainBoneCount = 0;
-		bool carried = false;                              // its cards are the whole hair, moved by the strands, which are not drawn
+		bool carried = false;                              // its cards are the whole hair, moved by the strands, which are not drawn...
+		uint32_t grown = 0;                                // ...but those of its first guides, so many, are, beneath the cards (GrowStrands)
 		bool still = false;                                // nothing in it moves: the game's own cards serve
 		std::unique_ptr<CardCollisionMesh> cardCollision;  // the kept cards, for the strands to collide with
 
 		uint64_t GpuBytes() const
 		{
 			return static_cast<uint64_t>(strandCount) * (pointsPerStrand * sizeof(RestPoint) + sizeof(StrandInfo)) + static_cast<uint64_t>(guideCount) * guidePointCount * sizeof(RestPoint) + colourBytes +
-			       static_cast<uint64_t>(cardVertexCount) * sizeof(DrawnCardVertex) + static_cast<uint64_t>(moverCount) * sizeof(CardMover) + static_cast<uint64_t>(indexCount) * sizeof(uint32_t) +
+			       static_cast<uint64_t>(cardVertexCount) * sizeof(DrawnCardVertex) + static_cast<uint64_t>(strandNodeCount) * sizeof(DrawnStrandPoint) + static_cast<uint64_t>(moverCount) * sizeof(CardMover) + static_cast<uint64_t>(indexCount) * sizeof(uint32_t) +
 			       (cardCollision ? cardCollision->GpuBytes() : 0);
 		}
 	};
@@ -986,6 +1001,10 @@ namespace Strands
 		StrandStyle style;   // as drawn...
 		StrandStyle chosen;  // ...and as its style file or the editor has it, whoever wears it
 		uint32_t styleGeneration = UINT32_MAX;
+		uint32_t grownDescriptor = 0;  // the lighting permutation the strands grown under its cards are drawn in
+		bool grownReady = false;       // their shaders are there
+		bool fading = false;           // the actor fades out: only cards can
+		float cardsGiveWay = 0.0f;     // how far the cards may give way to those strands
 		uint32_t paintedCurlFrom = 0;  // the serial of the asset whose painted curl the automatic style took
 
 		std::shared_ptr<Asset> asset;      // drawn
@@ -1006,6 +1025,7 @@ namespace Strands
 		std::vector<float4> paletteData;
 		std::vector<float4> previousAbsolute;  // last frame's palette, absolute translations
 		uint32_t previousFrame = 0;            // RenderFrame() of previousAbsolute
+		float stirred = 0.0f;                  // SkinCB::stirred
 
 		uint32_t lastSeenFrame = 0;
 		uint32_t lastSkinnedFrame = UINT32_MAX;  // RenderFrame() of the last skinning
@@ -1022,14 +1042,12 @@ namespace Strands
 
 		// Drawn as strands (its locks) or as cards (SettleLook).
 		uint32_t lookFrame = UINT32_MAX;  // RenderFrame() in which it was decided
-		uint32_t lockSet = 0;             // Asset::lockSets drawn
 		float pixelsPerUnit = 0.0f;       // how large it was last drawn
 		bool wantsLocks = false;          // chosen, near enough...
 		bool locks = false;               // ...and its shaders are compiled
-		uint32_t strays = 0;              // how many of its single hairs are drawn
-		float strayPixel = 0.0f;          // CardDrawCB
-		float restStrays = 1.0f;
-		float under = 0.0f;  // how thick it is filled in under its locks with the next coarser cut of it (StrandStyle::fullness); 0: not at all
+		uint32_t cardStrands = 0;         // how many of the strands on its cards are drawn
+		float cardStrandWidth = 1.0f;     // and how many times as wide as they are
+		float leastStrandWidth = 0.0f;    // units, per unit of distance
 
 		// This frame's draw parameters.
 		bool drawThisFrame = false;
@@ -1048,6 +1066,7 @@ namespace Strands
 		float simWeight = 0.0f;              // 1 up close, fading to 0 (plain skinning) at the physics distance
 		float3 simEye;                       // camera the stored guide state is relative to
 		uint32_t lastSimFrame = UINT32_MAX;  // RenderFrame() of the last simulation; UINT32_MAX: restart
+		uint32_t firstGuide = 0;             // the first guide it simulated
 		bool metBody = false;                // the guides have collided with the actor's body field
 		uint32_t simAssetSerial = 0;         // the asset the stored guide state belongs to
 		CardField cardField;                 // round the cards it keeps
@@ -1187,6 +1206,7 @@ namespace Strands
 			view.drawn = DrawsStrands(*instance);
 			view.carried = instance->asset && instance->asset->carried;
 			view.locks = view.carried && instance->locks;
+			view.grown = view.locks && instance->asset->grown > 0;
 			const auto& shown = instance->nextAsset ? instance->nextAsset : instance->asset;
 			using Status = InstanceView::Status;
 			if (!instance->converted)
@@ -1268,7 +1288,7 @@ namespace Strands
 			if (texturePending || flowPending)
 				continue;
 			asset->state = Asset::State::Queued;
-			jobQueue.push_back(asset);
+			jobQueue.insert(asset->players ? jobQueue.begin() : jobQueue.end(), asset);
 		}
 
 		// Start queued generation jobs, a few at a time, and upload finished ones.
@@ -1303,6 +1323,7 @@ namespace Strands
 			for (const auto& point : data->points)
 				asset->reach = std::max(asset->reach, (point.position - data->headCentre).Length());
 			asset->carried = data->carried;
+			asset->grown = data->grown;
 			if (asset->carried)
 				for (const auto& vertex : data->cardVertices)
 					if (vertex.Carried())
@@ -1311,10 +1332,10 @@ namespace Strands
 			asset->cardVertexCount = static_cast<uint32_t>(data->cardVertices.size());
 			asset->cardIndexCount = data->HairIndexCount();
 			asset->indexCount = static_cast<uint32_t>(data->cardIndices.size());
-			asset->lockSets = data->lockSets;
+			asset->locks = data->locks;
 			asset->moverCount = static_cast<uint32_t>(cards.movers.size());
 			asset->ornamentFirstMover = cards.ornamentFirstMover;
-			asset->lockFirstMovers = cards.lockFirstMovers;
+			asset->lockFirstMover = cards.lockFirstMover;
 			asset->ornaments = data->ornaments;
 			asset->chains = std::move(data->chains);
 			asset->chainBoneBase = data->chainBoneBase;
@@ -1341,11 +1362,32 @@ namespace Strands
 					asset->cardMovers->CreateSRV(BufferSRVDesc(asset->moverCount));
 					asset->cardVertices = std::make_unique<Buffer>(StructuredDesc(sizeof(DrawnCardVertex), asset->cardVertexCount, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &verticesInit, "HairStrands::CardVertices");
 					asset->cardVertices->CreateSRV(BufferSRVDesc(asset->cardVertexCount));
+					// Each strand is a strip two vertices wide: a point's are twice its number and the one after.
+					auto indices = data->cardIndices;
+					asset->strandFirstIndex = static_cast<uint32_t>(indices.size());
+					asset->strandIndexEnds.reserve(data->cardStrandEnds.size());
+					for (uint32_t point = 0; const uint32_t end : data->cardStrandEnds) {
+						for (; point + 1 < end; ++point)
+							for (const uint32_t corner : { 0u, 2u, 1u, 2u, 3u, 1u })
+								indices.push_back(2 * point + corner);
+						++point;
+						asset->strandIndexEnds.push_back(static_cast<uint32_t>(indices.size()));
+					}
+					asset->indexCount = static_cast<uint32_t>(indices.size());
+					if (!cards.strandPoints.empty()) {
+						D3D11_SUBRESOURCE_DATA nodesInit{ cards.strandPoints.data(), 0, 0 };
+						const auto count = static_cast<uint32_t>(cards.strandPoints.size());
+						asset->strandNodes = std::make_unique<Buffer>(StructuredDesc(sizeof(DrawnStrandPoint), count, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0), &nodesInit, "HairStrands::StrandNodes");
+						asset->strandNodes->CreateSRV(BufferSRVDesc(count));
+						asset->strandNodeCount = count;
+						asset->cardStrandWidth = data->cardStrandWidth;
+						asset->cardsGiveWay = data->paintedCurl && data->paintedCurl.coiled ? kCurledGiveWay : 1.0f;
+					}
 					D3D11_BUFFER_DESC indexDesc{};
-					indexDesc.ByteWidth = static_cast<uint32_t>(data->cardIndices.size() * sizeof(uint32_t));
+					indexDesc.ByteWidth = static_cast<uint32_t>(indices.size() * sizeof(uint32_t));
 					indexDesc.Usage = D3D11_USAGE_IMMUTABLE;
 					indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-					D3D11_SUBRESOURCE_DATA indicesInit{ data->cardIndices.data(), 0, 0 };
+					D3D11_SUBRESOURCE_DATA indicesInit{ indices.data(), 0, 0 };
 					if (FAILED(globals::d3d::device->CreateBuffer(&indexDesc, &indicesInit, asset->cardIndices.put())))
 						throw std::runtime_error("cannot create the card index buffer");
 					Util::SetResourceName(asset->cardIndices.get(), "HairStrands::CardIndices");
@@ -1357,10 +1399,10 @@ namespace Strands
 					asset->cardVertexCount = 0;
 					asset->moverCount = 0;
 					asset->indexCount = 0;
-					asset->lockSets.clear();
+					asset->locks = {};
 					asset->ornaments.clear();
 				}
-				if (!colourImage.Empty() && asset->strandCount > 0 && !asset->carried)
+				if (!colourImage.Empty() && asset->strandCount > 0 && (!asset->carried || asset->grown))
 					asset->colour = CreateColourTexture(colourImage, asset->colourBytes);
 				asset->state = Asset::State::Ready;
 				const auto& conversion = data->conversion;
@@ -1376,8 +1418,9 @@ namespace Strands
 																																																																																																																										 "",
 						asset->strandCount,
 						asset->pointsPerStrand, asset->averageLength, asset->seedingUsed == SeedMode::Area ? "area" : "scalp", asset->guideCount, asset->headRadius,
-						asset->carried ? std::string(asset->still ? "nothing in it hangs: its cards stay as they are" : "carrying the hair's cards") : asset->colour ? std::format("{}x{} strand colour", colourImage.width, colourImage.height) :
-																																									   std::string("card colour"),
+						asset->grown ? std::string("under the hair's cards") : asset->carried ? std::string(asset->still ? "nothing in it hangs: its cards stay as they are" : "carrying the hair's cards") :
+																		   asset->colour      ? std::format("{}x{} strand colour", colourImage.width, colourImage.height) :
+																								std::string("card colour"),
 						data->flowMapShare > 0.0f ? std::format(", flow map on {:.0f}% of the hair", data->flowMapShare * 100.0f) : std::string(),
 						conversion.cardGuides, conversion.redundantGuides, conversion.rootedGuides, conversion.continuedGuides, conversion.mergedGuides, conversion.bridgedGuides, conversion.droppedGuides,
 						conversion.gatheredGuides, conversion.tiedGuides);
@@ -1428,43 +1471,50 @@ namespace Strands
 							break;
 						}
 					}
+					const bool woven = std::ranges::any_of(asset->shapes, [](const auto& a_shape) { return IsWovenName(a_shape.name); });
+					const auto convert = [&](const StrandStyle& a_style, StrandAssetData& o_data, std::string& o_error) {
+						const auto cacheKey = asset->useCache ? AssetCache::MakeKey(asset->mesh, a_style.GenerationHash()) : CacheKey{};
+						const auto hit = asset->useCache ? cache.Load(asset->mesh, cacheKey, o_data) : AssetCache::Hit::None;
+						if (hit == AssetCache::Hit::None) {
+							if (!GenerateStrands(asset->mesh, a_style, o_data, o_error))
+								return false;
+							if (asset->useCache && asset->keep && !cache.Store(asset->mesh, cacheKey, o_data))
+								logger::warn("[HairStrands] {}: the conversion could not be added to the cache", asset->key);
+						}
+						asset->hit = hit;
+						return true;
+					};
 					if (!loaded) {
 						if (!asset->flowReadback.bytes.empty()) {
 							std::string flowError;
 							if (!DecodeFlow(asset->flowReadback, asset->mesh.flow, flowError))
 								logger::warn("[HairStrands] {}: flow map: {}; flow follows the texture", asset->key, flowError);
 						}
-						const auto convert = [&](const StrandStyle& a_style, StrandAssetData& o_data, std::string& o_error) {
-							const auto cacheKey = asset->useCache ? AssetCache::MakeKey(asset->mesh, a_style.GenerationHash()) : CacheKey{};
-							const auto hit = asset->useCache ? cache.Load(asset->mesh, cacheKey, o_data) : AssetCache::Hit::None;
-							if (hit == AssetCache::Hit::None) {
-								if (!GenerateStrands(asset->mesh, a_style, o_data, o_error))
-									return false;
-								if (asset->useCache && asset->keep && !cache.Store(asset->mesh, cacheKey, o_data))
-									logger::warn("[HairStrands] {}: the conversion could not be added to the cache", asset->key);
-							}
-							asset->hit = hit;
-							return true;
-						};
-						ok = convert(asset->style, *data, error);
-						// What is painted on the cards, and so what suits them, is known once they are converted.
-						const bool woven = std::ranges::any_of(asset->shapes, [](const auto& a_shape) { return IsWovenName(a_shape.name); });
-						if (ok && asset->style.look == HairLook::Auto && !woven && ChooseLook(asset->style, *data) == HairLook::Generated) {
-							auto generated = std::make_unique<StrandAssetData>();
-							if (std::string why; !convert(GeneratedStyle(asset->style), *generated, why))
-								logger::info("[HairStrands] {}: strands cannot be generated for it: {}", asset->key, why);
-							else if (ChooseLook(asset->style, *generated) == HairLook::Generated)
-								data = std::move(generated);
-							else
-								logger::info("[HairStrands] {}: its tight curls lie flat on the head; it stays cards cut into strands", asset->key);
+						const bool generated = asset->style.look == HairLook::Auto && !woven && ChooseLook(asset->style) == HairLook::Generated;
+						ok = generated && convert(GeneratedStyle(asset->style), *data, error);
+						if (!ok) {
+							if (generated)
+								logger::info("[HairStrands] {}: strands cannot be generated for it: {}", asset->key, error);
+							*data = {};
+							ok = convert(asset->style, *data, error);
 						}
 					}
 					asset->flowReadback = {};
 					if (ok && data->carried)
 						for (uint32_t id = 0; id < asset->ornamentMeshes.size(); ++id)
 							WearOrnament(asset->ornamentMeshes[id], id, *data);
-					if (ok && data->carried && asset->style.look != HairLook::Cards)
-						CutLocks(*data);
+					if (ok && data->carried && asset->style.look != HairLook::Cards) {
+						// Strands grown from the scalp, for the cards to give way to where the hair moves.
+						StrandAssetData strands;
+						std::string why;
+						const bool hangs = std::ranges::any_of(data->cardVertices, [](const CardVertex& a_v) { return a_v.Carried() && a_v.Loose(); });
+						bool grows = hangs && !woven && asset->style.asset.empty() && convert(GeneratedStyle(asset->style), strands, why) && strands.guideCount > 0;
+						CutLocks(*data, asset->mesh.coverage, !grows);
+						if (grows && !GrowStrands(*data, std::move(strands)))
+							logger::warn("[HairStrands] {}: the strands generated for it do not go with its cards", asset->key);
+						else if (hangs && !grows)
+							logger::info("[HairStrands] {}: no strands grow under its cards{}{}", asset->key, why.empty() ? "" : ": ", why);
+					}
 				} catch (const std::exception& e) {
 					error = e.what();  // bad_alloc on an absurd mesh must not reach the render thread
 				}
@@ -1510,13 +1560,14 @@ namespace Strands
 		uint64_t budget = settings.maxStrandsPerFrame;
 		std::set<RE::FormID> actors;
 		for (auto* instance : candidates) {
-			if (budget < kMinDrawnStrands)
-				break;
+			const auto& asset = *instance->asset;
+			if (budget < kMinDrawnStrands && !asset.carried)
+				continue;
 			if (!actors.contains(instance->actorId) && actors.size() >= settings.maxActors)
 				continue;
 			actors.insert(instance->actorId);
-			const uint64_t wanted = instance->asset->carried ? 0 : instance->lodActive ? std::max<uint32_t>(instance->activeStrands, kMinDrawnStrands) :
-			                                                                             instance->asset->strandCount;
+			const uint64_t wanted = asset.carried && !asset.grown ? 0 : instance->lodActive ? std::max<uint32_t>(instance->activeStrands, kMinDrawnStrands) :
+			                                                                                  asset.strandCount;
 			instance->allowed = true;
 			instance->budgetScale = wanted > budget ? static_cast<float>(budget) / wanted : 1.0f;
 			budget -= std::min<uint64_t>(budget, wanted);
@@ -1692,7 +1743,8 @@ namespace Strands
 
 	bool StrandRenderer::DrawsStrands(const Instance& a_instance)
 	{
-		return a_instance.drawThisFrame && a_instance.lastSkinnedFrame != UINT32_MAX && RenderFrame() - a_instance.lastSkinnedFrame <= 1;
+		// Hair whose look was just switched to the game's own has no asset, though it drew strands a frame ago.
+		return a_instance.asset && a_instance.drawThisFrame && a_instance.lastSkinnedFrame != UINT32_MAX && RenderFrame() - a_instance.lastSkinnedFrame <= 1;
 	}
 
 	void StrandRenderer::ResolveStyle(Instance& a_instance)
@@ -1773,6 +1825,7 @@ namespace Strands
 		auto asset = std::make_shared<Asset>();
 		asset->key = key;
 		asset->serial = ++nextAssetSerial;
+		asset->players = a_instance.isPlayer;
 		asset->style = a_instance.style;
 		asset->useCache = settings.useCache;
 		asset->keep = !a_instance.edited;
@@ -1823,7 +1876,7 @@ namespace Strands
 			if (coverage || flow)
 				asset->state = Asset::State::Readback;
 			else
-				jobQueue.push_back(asset);
+				jobQueue.insert(asset->players ? jobQueue.begin() : jobQueue.end(), asset);
 		}
 		assets.emplace(key, asset);
 		return asset;
@@ -1966,12 +2019,9 @@ namespace Strands
 			return;
 		a_instance.lookFrame = RenderFrame();
 		const float end = settings.strandDistance * (a_instance.wantsLocks ? kLodHysteresis : 1.0f);
-		a_instance.wantsLocks = !a_instance.asset->lockSets.empty() && (a_instance.isPlayer || a_instance.distance <= end);
+		a_instance.wantsLocks = a_instance.asset->locks && (a_instance.isPlayer || a_instance.distance <= end);
 		a_instance.locks = a_instance.wantsLocks && HasCardVariant(a_instance.strandDescriptor, true) && GetCardDepthShader(true);
-		const float fine = settings.lockPixels * (a_instance.lockSet == 0 ? 1.0f : kLodHysteresis);
-		a_instance.lockSet = a_instance.asset->lockSets.size() > 1 && a_instance.pixelsPerUnit > 0.0f && a_instance.pixelsPerUnit * kFineLockWidth < fine ? 1 : 0;
-		const float large = settings.lockPixels / 1.5f;
-		a_instance.under = a_instance.locks ? a_instance.style.fullness * Smoothstep(kUnderPixels * large, kUnderAllPixels * large, a_instance.pixelsPerUnit) : 0.0f;
+		a_instance.grownReady = a_instance.locks && a_instance.asset->grown && FindVariant(a_instance.grownDescriptor);
 	}
 
 	bool StrandRenderer::Simulates(const Instance& a_instance) const
@@ -2021,7 +2071,7 @@ namespace Strands
 	bool StrandRenderer::EnsureInstanceBuffers(Instance& a_instance)
 	{
 		// Strands that carry the cards are not drawn: their simulation is all that is wanted of them.
-		const uint32_t points = a_instance.asset->carried ? 0 : a_instance.asset->strandCount * a_instance.asset->pointsPerStrand;
+		const uint32_t points = a_instance.asset->carried && !a_instance.asset->grown ? 0 : a_instance.asset->strandCount * a_instance.asset->pointsPerStrand;
 		const uint32_t cards = a_instance.asset->moverCount;
 		if ((a_instance.skinned || points == 0) && a_instance.skinnedCapacity == points && (a_instance.movedCards || cards == 0) && a_instance.movedCardCapacity == cards && drawCB)
 			return true;
@@ -2088,14 +2138,22 @@ namespace Strands
 		a_instance.pixelsPerUnit = pixelsPerUnitAtOne / std::max(a_instance.distance, 1.0f);
 		if (asset.carried) {
 			a_instance.activeStrands = 0;
-			// Single hairs thinner than a pixel are drawn that wide, and as many fewer of them.
-			a_instance.strayPixel = 0.5f * kStrayPixels / pixelsPerUnitAtOne;
-			const float thin = std::min(kStrayHalfWidth / std::max(a_instance.strayPixel * a_instance.distance, 1e-6f), 1.0f);
-			const float all = asset.lockSets.empty() ? 0.0f : static_cast<float>(asset.lockSets[a_instance.lockSet].strayCount) * thin;
-			const float rest = all * std::clamp(style.flyaways / kAllFlyaways, 0.0f, 1.0f), moved = std::min(rest * kMovedStrays, all);
-			a_instance.strays = static_cast<uint32_t>(std::lround(moved));
-			a_instance.restStrays = moved > 0.0f ? rest / moved : 1.0f;
-			return true;
+			// Strands narrower than so many pixels are drawn wider, and as many fewer of them.
+			const float total = static_cast<float>(asset.strandIndexEnds.size()), full = std::clamp(kDrawnStrands * style.fullness, 0.0f, 1.0f);
+			const float shown = std::clamp(asset.cardStrandWidth * a_instance.pixelsPerUnit / std::max(settings.lockPixels, 0.1f), 1.0f / kWidestStrand, 1.0f);
+			a_instance.cardStrands = static_cast<uint32_t>(std::lround(total * full * shown));
+			a_instance.cardStrandWidth = 1.0f / shown;
+			a_instance.leastStrandWidth = kStrandPixels / pixelsPerUnitAtOne;
+			if (!asset.grown)
+				return true;
+			// With distance the cards alone remain: they give way less, and to fewer strands.
+			a_instance.cardStrands = 0;
+			const float close = a_instance.isPlayer ? 1.0f : 1.0f - Smoothstep(settings.strandDistance * kGrownFadeStart, settings.strandDistance, a_instance.distance);
+			a_instance.cardsGiveWay = close * std::min(a_instance.budgetScale * style.fullness / kGrownLeastShare, 1.0f) * std::min(style.spread, 1.0f);
+			if (!a_instance.grownReady || a_instance.cardsGiveWay <= 0.0f) {
+				a_instance.cardsGiveWay = 0.0f;
+				return true;
+			}
 		}
 		const float thinned = std::min(settings.strandDistance, settings.lodEnd);
 		const float fade = Smoothstep(std::min(settings.lodStart, thinned), thinned, a_instance.distance);
@@ -2104,7 +2162,12 @@ namespace Strands
 
 		// Fewer, wider strands with distance: coverage (count x width) stays about the same.
 		float fraction = std::clamp(std::lerp(1.0f, settings.minStrandFraction, fade) * settings.densityScale * a_instance.budgetScale, 1e-3f, 1.0f);
-		const float widthScale = std::min(1.0f / fraction, settings.maxWidthScale);
+		float widthScale = std::min(1.0f / fraction, settings.maxWidthScale);
+		if (asset.grown) {
+			// Fuller hair has thicker strands, thinner hair fewer.
+			fraction *= std::min(style.fullness, 1.0f);
+			widthScale *= std::max(style.fullness, 1.0f);
+		}
 
 		// Strands thinner than the pixel floor are widened by the vertex shader anyway; draw
 		// correspondingly fewer so the hair does not thicken with distance. The floor is in
@@ -2213,6 +2276,7 @@ namespace Strands
 		cb.pointsPerStrand = a_instance.asset->pointsPerStrand;
 		cb.guideCount = a_instance.asset->guideCount;
 		cb.guidePoints = a_instance.asset->guidePointCount;
+		cb.frameTime = simFrame.deltaTime;
 		// The prefix drawn last frame still holds its final contact-corrected
 		// positions. A new asset, camera discontinuity or buffer loses that history.
 		const bool haveHistory = havePrevious && a_instance.historySerial == a_instance.asset->serial && a_instance.skinEye == previousEye;
@@ -2279,8 +2343,8 @@ namespace Strands
 			a_instance.historyPoints = cb.pointCount;
 		}
 		if (a_instance.movedCards) {
-			// The cards and what is worn on them, or what is worn, the locks and what fills in under them.
-			const uint32_t part = !a_instance.locks ? 0 : 1 + 2 * a_instance.lockSet + (a_instance.under > 0.0f ? 1 : 0);
+			// The cards and what is worn on them, or what is worn and the locks.
+			const uint32_t part = a_instance.locks ? 1 : 0;
 			const bool cardHistory = haveHistory && a_instance.cardHistory && a_instance.cardHistoryPart == part;
 			ID3D11UnorderedAccessView* cardUAV = a_instance.movedCards->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &cardUAV, nullptr);
@@ -2296,18 +2360,7 @@ namespace Strands
 				skinCB->Update(cb);
 				context->Dispatch((a_end - a_first + 63) / 64, 1, 1);
 			};
-			const auto& locks = asset.lockFirstMovers;
-			const uint32_t cardsEnd = locks.empty() ? asset.moverCount : locks.front();
-			if (a_instance.locks) {
-				const auto moveSet = [&](size_t a_set) { move(locks[a_set], a_set + 1 < locks.size() ? locks[a_set + 1] : asset.moverCount); };
-				const size_t next = a_instance.lockSet + 1;
-				move(a_instance.under > 0.0f && next == locks.size() ? 0 : asset.ornamentFirstMover, cardsEnd);
-				moveSet(a_instance.lockSet);
-				if (a_instance.under > 0.0f && next < locks.size())
-					moveSet(next);
-			} else {
-				move(0, cardsEnd);
-			}
+			move(a_instance.locks ? asset.ornamentFirstMover : 0, a_instance.locks ? asset.moverCount : asset.lockFirstMover);
 			a_instance.cardHistory = true;
 			a_instance.cardHistoryPart = part;
 		}
@@ -2378,6 +2431,9 @@ namespace Strands
 				cb.guideCount <= CardsToStrands::Limits::kMaxGuides && EnsureGuideGrid(instance))
 				cb.flags |= SkinCB::kGrid;
 			sim.steps = cb.flags & SkinCB::kReset ? 1 : std::max(cb.steps, 1u);
+			// Strands grown under cards that hide them (UpdateLod) are left out, and start over when they are wanted again.
+			cb.firstPoint = instance.activeStrands > 0 ? 0 : sim.queued.asset->grown;
+			cb.historyPoints = std::exchange(instance.firstGuide, cb.firstPoint);
 			steps = std::max(steps, sim.steps);
 		}
 
@@ -2420,7 +2476,10 @@ namespace Strands
 				context->CSSetUnorderedAccessViews(0, 1, &grid, nullptr);
 				ID3D11ShaderResourceView* srvs[4] = { asset.guideRest->srv.get(), a_sim.instance.palette->srv.get(), asset.strandInfo->srv.get(), a_sim.instance.guideState->srv.get() };
 				context->CSSetShaderResources(0, 4, srvs);
-				context->Dispatch((a_sim.queued.constants.guideCount * a_sim.queued.constants.guidePoints + 63) / 64, 1, 1);
+				// What carries cards goes with the strands grown under them, and does not hold those back.
+				const auto& cb = a_sim.queued.constants;
+				const uint32_t guides = cb.firstPoint == 0 && asset.grown > 0 ? asset.grown : cb.guideCount - cb.firstPoint;
+				context->Dispatch((guides * cb.guidePoints + 63) / 64, 1, 1);
 			});
 			context->CSSetShader(program.get(), nullptr, 0);
 			each(false, [&](Simulation& a_sim) {
@@ -2435,7 +2494,7 @@ namespace Strands
 				context->CSSetShaderResources(0, 10, srvs);
 				context->CSSetSamplers(0, 1, &a_sim.body.sampler);
 				// One guide per thread.
-				context->Dispatch((a_sim.queued.constants.guideCount + 31) / 32, 1, 1);
+				context->Dispatch((a_sim.queued.constants.guideCount - a_sim.queued.constants.firstPoint + 31) / 32, 1, 1);
 			});
 		}
 		globals::profiler->EndPass();
@@ -2446,7 +2505,7 @@ namespace Strands
 			sim.instance.lastSimFrame = sim.queued.frame;
 			sim.instance.simAssetSerial = sim.queued.asset->serial;
 			++simulatedThisFrame;
-			guidesThisFrame += sim.queued.constants.guideCount;
+			guidesThisFrame += sim.queued.constants.guideCount - sim.queued.constants.firstPoint;
 		}
 	}
 
@@ -2566,13 +2625,23 @@ namespace Strands
 					// Where the parent bone is at the step's end: last frame's pose blended to this frame's.
 					const float f = std::clamp(simFrame.firstStep + step * simFrame.stepFraction, 0.0f, 1.0f);
 					CardsToStrands::Affine stepParent = parent;
+					// How far off this frame's way it was where the step begins, which may be before the frame does; the
+					// colliders were as far off theirs.
+					CardsToStrands::Vec3 late;
 					if (havePrevious) {
 						const CardsToStrands::Affine before = parentRows(a_instance.previousAbsolute, chain.parentBone, a_eye);
 						for (int r = 0; r < 3; ++r)
 							for (int k = 0; k < 4; ++k)
 								stepParent.rows[r][k] = std::lerp(before.rows[r][k], parent.rows[r][k], f);
+						if (sim.Started())
+							late = sim.Joints()[0] - CardsToStrands::Vec3::Lerp(before.Apply(chain.joints[0]), parent.Apply(chain.joints[0]), f - simFrame.stepFraction);
 					}
-					const auto after = collidersAt(f), before = collidersAt(f - simFrame.stepFraction);
+					const auto after = collidersAt(f);
+					auto before = collidersAt(f - simFrame.stepFraction);
+					for (auto& collider : before) {
+						collider.a += late;
+						collider.b += late;
+					}
 					sim.Step(chain, stepParent, CardsToStrands::SimClock::kStepTime, chainSettings, after.data(), after.size(), before.data(), { chainWind.x, chainWind.y, chainWind.z }, simFrame.time);
 				}
 			} else {
@@ -2659,8 +2728,26 @@ namespace Strands
 			return pose;
 		};
 		const bool havePrevious = a_instance.previousAbsolute.size() == a_palette.size() && a_instance.previousFrame + 1 == RenderFrame();
-		const auto turn = CardsToStrands::MeasureTurn(headPose(havePrevious ? a_instance.previousAbsolute : a_palette), headPose(a_palette),
-			{ asset.headCentre.x, asset.headCentre.y, asset.headCentre.z }, simFrame, style.inertia);
+		const auto before = headPose(havePrevious ? a_instance.previousAbsolute : a_palette), after = headPose(a_palette);
+		const CardsToStrands::Vec3 skull(asset.headCentre.x, asset.headCentre.y, asset.headCentre.z);
+		const auto turn = CardsToStrands::MeasureTurn(before, after, skull, simFrame, style.inertia);
+		// Put elsewhere, the hair starts over there. The shader sees a root that jumped, but not where the head
+		// turned as well: the turn takes the hair along.
+		if (haveHead && (after.Apply(skull) - before.Apply(skull)).Length() > o_cb.teleportDistance)
+			o_cb.flags |= SkinCB::kReset;
+		if (o_cb.flags & SkinCB::kReset)
+			a_instance.stirred = 0.0f;
+		else if (haveHead && simFrame.deltaTime > 0.0f) {
+			float moved = 0.0f;
+			for (int k = 0; k < 4; ++k) {
+				const CardsToStrands::Vec3 at = skull + CardsToStrands::Vec3(k == 1 ? kStirRadius : 0.0f, k == 2 ? kStirRadius : 0.0f, k == 3 ? kStirRadius : 0.0f);
+				moved = std::max(moved, (after.Apply(at) - before.Apply(at)).Length());
+			}
+			const float share = std::clamp((moved / simFrame.deltaTime - kStirFrom) / (kStirFull - kStirFrom), 0.0f, 1.0f);
+			const float rate = share > a_instance.stirred ? kStirRate : kStirSettleRate;
+			a_instance.stirred += (share - a_instance.stirred) * (1.0f - std::exp(-rate * simFrame.deltaTime));
+		}
+		o_cb.stirred = a_instance.stirred;
 		o_cb.carriedTurn = { turn.carried[0], turn.carried[1], turn.carried[2], turn.carried[3] };
 		o_cb.excessTurn = { turn.excess[0], turn.excess[1], turn.excess[2], turn.excess[3] };
 		o_cb.excessFrom = { turn.excessFrom.x, turn.excessFrom.y, turn.excessFrom.z };
@@ -2965,20 +3052,24 @@ namespace Strands
 		return slot.get();
 	}
 
-	ID3D11DepthStencilState* StrandRenderer::GetCardDepthState(ID3D11DepthStencilState* a_current)
+	ID3D11DepthStencilState* StrandRenderer::GetCardDepthState(ID3D11DepthStencilState* a_current, bool a_known)
 	{
-		auto& slot = cardDepthStates[a_current];
+		auto& slot = cardDepthStates[a_known][a_current];
 		if (slot)
 			return slot.get();
 		D3D11_DEPTH_STENCIL_DESC desc{};
 		if (!a_current)
 			return a_current;
 		a_current->GetDesc(&desc);
-		// The kept cards were drawn in the prepass by the same vertex shader, so an equal test
-		// passes; widened, they still show if that draw was missed. Writes stay as the pass has
-		// them (off for blended hair).
-		if (desc.DepthFunc == D3D11_COMPARISON_EQUAL)
+		// The cards were drawn in the prepass by the same vertex shader, so an equal test would pass, but for
+		// passes with a depth bias; widened, they also show if that draw was missed. Writes stay as the pass
+		// has them (off for blended hair), unless the depth is known to be drawn: a pass that writes depth and
+		// may discard is tested after its pixel shader, which would light every layer of the hair.
+		if (desc.DepthFunc == D3D11_COMPARISON_EQUAL) {
 			desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+			if (a_known)
+				desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+		}
 		if (FAILED(globals::d3d::device->CreateDepthStencilState(&desc, slot.put())))
 			return a_current;
 		Util::SetResourceName(slot.get(), "HairStrands::CardDepthState");
@@ -3030,10 +3121,11 @@ namespace Strands
 		const bool asPainted = style.preset == HairPreset::Auto && asset.paintedCurl;
 		cb.curlCoherence = asPainted ? kPaintedCurlCoherence : style.clumpStrength;
 		cb.curlAsPainted = asPainted;
+		cb.tucked = asset.grown ? std::min(kTucked + style.waveAmplitude + style.curlRadius, kMostTucked) : 0.0f;
 		drawCB->Update(cb);
 
-		// A hair kept wholly as cards, or whose cards the strands carry: only its cards.
-		if (asset.carried || asset.strandCount == 0 || a_instance.activeStrands == 0 || !a_instance.skinned || !a_variant) {
+		// A hair kept wholly as cards, or whose strands only carry them (it has no variant): only its cards.
+		if (asset.strandCount == 0 || a_instance.activeStrands == 0 || !a_instance.skinned || !a_variant) {
 			DrawCards(a_instance, a_viewport, a_depthOnly);
 			return;
 		}
@@ -3124,12 +3216,12 @@ namespace Strands
 		// none when the pass does not alpha-test (depth alone, as the game writes it). Cards whose
 		// depth the prepass drew must be shaded: while this permutation compiles, the lighting pass
 		// uses the one that drew their depth.
-		const LockSet* locks = a_instance.locks && !a_ornament ? &asset.lockSets[a_instance.lockSet] : nullptr;
+		const bool locks = a_instance.locks && !a_ornament;
 		ShaderVariant* variant = nullptr;
 		uint32_t descriptor = a_descriptor.value_or(drawn.strandDescriptor);
 		{
 			std::scoped_lock lock(variantMutex);
-			const auto& known = cardVariants[locks != nullptr];
+			const auto& known = cardVariants[locks];
 			auto it = known.find(descriptor);
 			if ((it == known.end() || !it->second->Ready()) && !a_depthOnly && drawn.cardDepthFrame == RenderFrame()) {
 				descriptor = drawn.cardDepthDescriptor;
@@ -3143,7 +3235,7 @@ namespace Strands
 		ID3D11PixelShader* pixelShader = variant->ps.get();
 		if (a_depthOnly) {
 			const bool alphaTest = globals::state->currentPixelDescriptor & static_cast<uint32_t>(UtilityFlags::AlphaTest);
-			pixelShader = alphaTest ? GetCardDepthShader(locks != nullptr) : nullptr;
+			pixelShader = alphaTest ? GetCardDepthShader(locks) : nullptr;
 			if (alphaTest && !pixelShader)
 				return;
 		}
@@ -3154,11 +3246,15 @@ namespace Strands
 		cb.eyeDelta = a_instance.skinEye - ToFloat3(shadowState.posAdjust.getEye());
 		cb.previousEyeDelta = a_instance.skinPreviousEye - ToFloat3(shadowState.previousPosAdjust.getEye());
 		cb.texcoordOffset = drawn.texcoordOffset;
-		cb.strayPixel = a_instance.strayPixel;
-		cb.fullSpread = a_instance.style.spread;
-		cb.restSpread = kRestSpread * a_instance.style.spread;
-		cb.restStrays = a_instance.restStrays;
-		cb.cover = cb.shade = 1.0f;
+		cb.leastHalfWidth = 0.5f * a_instance.leastStrandWidth;
+		cb.halfWidth = 0.5f * asset.cardStrandWidth * a_instance.cardStrandWidth;
+		cb.spread = a_instance.style.spread;
+		cb.flyaways = a_instance.style.flyaways;
+		cb.gather = asset.grown ? (a_instance.fading ? 0.0f : a_instance.cardsGiveWay) : a_instance.cardStrands > 0 ? asset.cardsGiveWay :
+		                                                                                                              0.0f;
+		cb.grown = asset.grown > 0;
+		const float strandPixels = asset.cardStrandWidth * a_instance.pixelsPerUnit;
+		cb.styled = Smoothstep(kStyledStrandPixels.x, kStyledStrandPixels.y, strandPixels);
 
 		globals::profiler->BeginPass(a_depthOnly ? "HairStrands::CardsDepth" : "HairStrands::CardsLighting");
 
@@ -3178,8 +3274,8 @@ namespace Strands
 		context->IAGetIndexBuffer(oldIndexBuffer.put(), &oldIndexFormat, &oldIndexOffset);
 		ID3D11Buffer* oldCB = nullptr;
 		context->VSGetConstantBuffers(7, 1, &oldCB);
-		ID3D11ShaderResourceView* oldSRVs[2]{};
-		context->VSGetShaderResources(0, 2, oldSRVs);
+		ID3D11ShaderResourceView* oldSRVs[3]{};
+		context->VSGetShaderResources(0, 3, oldSRVs);
 		winrt::com_ptr<ID3D11DepthStencilState> oldDepthState;
 		UINT stencilRef = 0;
 		context->OMGetDepthStencilState(oldDepthState.put(), &stencilRef);
@@ -3188,15 +3284,15 @@ namespace Strands
 		context->RSGetViewports(&viewports, &oldViewport);
 
 		ID3D11Buffer* drawBuffer = cardCB->CB();
-		ID3D11ShaderResourceView* srvs[2] = { asset.cardVertices->srv.get(), a_instance.movedCards->srv.get() };
+		ID3D11ShaderResourceView* srvs[3] = { asset.cardVertices->srv.get(), a_instance.movedCards->srv.get(), locks && asset.strandNodes ? asset.strandNodes->srv.get() : nullptr };
 		context->IASetInputLayout(nullptr);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		context->IASetIndexBuffer(asset.cardIndices.get(), DXGI_FORMAT_R32_UINT, 0);
 		context->VSSetShader(variant->vs.get(), nullptr, 0);
 		context->PSSetShader(pixelShader, nullptr, 0);
 		context->VSSetConstantBuffers(7, 1, &drawBuffer);
-		context->VSSetShaderResources(0, 2, srvs);
-		context->OMSetDepthStencilState(GetCardDepthState(oldDepthState.get()), stencilRef);
+		context->VSSetShaderResources(0, 3, srvs);
+		context->OMSetDepthStencilState(GetCardDepthState(oldDepthState.get(), !a_depthOnly && drawn.cardDepthFrame == RenderFrame()), stencilRef);
 		if (a_viewport)
 			context->RSSetViewports(1, a_viewport);
 
@@ -3206,17 +3302,12 @@ namespace Strands
 			cardTrianglesThisFrame += a_count / 3;
 		};
 		if (locks) {
-			// What fills in under the locks first, as they may blend over it: the next coarser cut, or the cards whole.
-			if (a_instance.under > 0.0f) {
-				CardDrawCB own = cb;
-				cb.underDepth = kUnderDepth;
-				cb.cover = a_instance.under;
-				cb.shade = kUnderShade;
-				const size_t next = a_instance.lockSet + 1;
-				next < asset.lockSets.size() ? draw(asset.lockSets[next].indexCount, asset.lockSets[next].firstIndex) : draw(asset.cardIndexCount, 0);
-				cb = own;
+			// The cards first, as strands may blend over them.
+			draw(asset.locks.indexCount, asset.locks.firstIndex);
+			if (a_instance.cardStrands > 0) {
+				cb.strands = 1;
+				draw(asset.strandIndexEnds[a_instance.cardStrands - 1] - asset.strandFirstIndex, asset.strandFirstIndex);
 			}
-			draw(locks->indexCount + a_instance.strays * StrandAssetData::kStrayIndices, locks->firstIndex);
 		} else {
 			draw(a_ornament ? a_ornament->indexCount : asset.cardIndexCount, a_ornament ? a_ornament->firstIndex : 0);
 		}
@@ -3228,7 +3319,7 @@ namespace Strands
 		if (viewports > 0)
 			context->RSSetViewports(1, &oldViewport);
 		context->OMSetDepthStencilState(oldDepthState.get(), stencilRef);
-		context->VSSetShaderResources(0, 2, oldSRVs);
+		context->VSSetShaderResources(0, 3, oldSRVs);
 		context->VSSetConstantBuffers(7, 1, &oldCB);
 		context->PSSetShader(oldPS.get(), nullptr, 0);
 		context->VSSetShader(oldVS.get(), nullptr, 0);
@@ -3437,6 +3528,24 @@ namespace Strands
 			if (compiled)
 				drawn.strandDescriptor = descriptor;
 		}
+		ShaderVariant* strands = nullptr;
+		if (a_hair.asset->grown && a_hair.wantsLocks && !a_ornament) {
+			a_hair.fading = a_pass->shaderProperty && a_pass->shaderProperty->alpha < 0.99f;
+			// Once a frame, in the pass that has depth and deferred lighting if one does: DrawsTwin.
+			const auto pass = instances.find(a_pass->geometry);
+			const bool layer = pass != instances.end() && pass->second->layer;
+			if (!a_hair.fading && (layer ? DrawsTwin(*pass->second, a_hair) : a_hair.layerDrawFrame != RenderFrame())) {
+				if (!a_depthOnly) {
+					const uint32_t descriptor = globals::state->modifiedPixelDescriptor;
+					if (GetVariant(descriptor) || !FindVariant(a_hair.grownDescriptor))
+						a_hair.grownDescriptor = descriptor;
+					if (layer)
+						a_hair.layerDrawFrame = RenderFrame();
+				}
+				// All of a frame's passes draw them or none does: SettleLook.
+				strands = a_hair.grownReady && EnsureSkinShader() ? FindVariant(a_hair.grownDescriptor) : nullptr;
+			}
+		}
 		if (!PrepareStrands(a_hair, a_geometry, a_skin))
 			return false;
 		if (a_depthOnly)
@@ -3444,7 +3553,7 @@ namespace Strands
 		currentInstance = &a_hair;
 		currentOrnament = a_ornament;
 		currentShape = a_shape;
-		currentVariant = nullptr;
+		currentVariant = strands;
 		currentDepthOnly = a_depthOnly;
 		if (a_shape)
 			a_shape->ornamentFrame = RenderFrame();

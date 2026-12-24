@@ -1,17 +1,12 @@
 #include "StrandGenerator.h"
 
 #include <bit>
+#include <unordered_map>
 
 namespace Strands
 {
 	namespace
 	{
-		// Curls painted this tight, and swinging this far for their length, are drawn as strands of their own
-		// (ChooseLook): cards cut along the hair show straight slits through them. Looser ones survive the cuts, and
-		// keep the artist's gloss and shape better as cards.
-		constexpr float kTightCurl = 1.8f;  // units, a turn
-		constexpr float kDeepCurl = 0.1f;
-
 		CardsToStrands::Vec3 ToVec3(const float3& a_v) { return { a_v.x, a_v.y, a_v.z }; }
 		float3 ToFloat3(const CardsToStrands::Vec3& a_v) { return { a_v.x, a_v.y, a_v.z }; }
 
@@ -187,7 +182,7 @@ namespace Strands
 		return packed[0] | (packed[1] << 8) | (packed[2] << 16) | (static_cast<uint32_t>(std::lround(std::clamp(a_hold, 0.0f, 1.0f) * 255.0f)) << 24);
 	}
 
-	void StrandAssetData::BindGuides()
+	void StrandAssetData::BindGuides(uint32_t a_leastPoints)
 	{
 		constexpr auto kMax = CardsToStrands::Limits::kMaxPointsPerStrand;
 		if (!guidePoints.empty() || pointsPerStrand < 2 || pointsPerStrand > kMax)
@@ -212,7 +207,7 @@ namespace Strands
 			lengths[g] = strands[g].length;
 		const auto most = lengths.begin() + guideCount * 9 / 10;
 		std::ranges::nth_element(lengths, most);
-		guidePointCount = CardsToStrands::GuideSampling::Points(*most);
+		guidePointCount = std::max(CardsToStrands::GuideSampling::Points(*most), a_leastPoints);
 		guidePoints.resize(static_cast<size_t>(guideCount) * guidePointCount);
 		std::array<float, kMax> hold;
 		std::array<CardsToStrands::Vec3, CardsToStrands::GuideSampling::kMaxPoints> sampled;
@@ -296,12 +291,140 @@ namespace Strands
 		return true;
 	}
 
-	HairLook ChooseLook(const StrandStyle& a_style, const StrandAssetData& a_converted)
+	namespace
 	{
-		const auto& curl = a_converted.paintedCurl;
-		const bool curly = a_style.preset == HairPreset::Curly || a_style.preset == HairPreset::Coily;
-		const bool painted = a_style.preset == HairPreset::Auto && curl.coiled && curl.length <= kTightCurl && curl.amplitude >= kDeepCurl * curl.length;
-		return curly || painted ? HairLook::Generated : HairLook::Strands;
+		// How near a strand lies to hair it can take the place of, and how far from hair it cannot (units).
+		constexpr float kCovers = 0.6f;
+		constexpr float kCoversNothing = 1.5f;
+
+		// Tells every loose vertex of the cards how near the strands grown lie to it (CardVertex::Covered).
+		void MarkCovered(StrandAssetData& io_cards, const StrandAssetData& a_grown)
+		{
+			const auto cell = [](const float3& a_p) {
+				const auto axis = [](float a_v) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(a_v / kCoversNothing)) & 0x1FFFFF); };
+				return axis(a_p.x) | axis(a_p.y) << 21 | axis(a_p.z) << 42;
+			};
+			std::unordered_map<uint64_t, std::vector<float3>> cells;
+			const uint32_t n = a_grown.pointsPerStrand;
+			for (uint32_t s = 0; s < a_grown.StrandCount(); ++s)
+				for (uint32_t i = 0; i < n; ++i) {
+					const float3& at = a_grown.points[s * n + i].position;
+					cells[cell(at)].push_back(at);
+					if (i + 1 < n) {
+						const float3 half = (at + a_grown.points[s * n + i + 1].position) * 0.5f;
+						cells[cell(half)].push_back(half);
+					}
+				}
+			for (auto& vertex : io_cards.cardVertices) {
+				vertex.hair &= 0x01FFFFFFu;
+				if (!vertex.Loose())
+					continue;
+				// The vertex's own cell first (13 of 27): most find a strand near enough in it.
+				float nearest = kCoversNothing * kCoversNothing;
+				for (int k = 13; k < 40 && nearest > kCovers * kCovers; ++k) {
+					const float3 beside(static_cast<float>(k % 27 % 3 - 1), static_cast<float>(k % 27 / 3 % 3 - 1), static_cast<float>(k % 27 / 9 - 1));
+					const auto it = cells.find(cell(vertex.position + beside * kCoversNothing));
+					if (it == cells.end())
+						continue;
+					for (const auto& at : it->second)
+						if (nearest = std::min(nearest, (at - vertex.position).LengthSquared()); nearest <= kCovers * kCovers)
+							break;
+				}
+				const float covered = std::clamp((kCoversNothing - std::sqrt(nearest)) / (kCoversNothing - kCovers), 0.0f, 1.0f);
+				vertex.hair |= static_cast<uint32_t>(std::lround(covered * 127.0f)) << 25;
+			}
+		}
+
+		constexpr float kSameJoint = 3.0f;  // units: joints of two conversions no further apart are of one braid
+
+		// Strands that hang on a braid go with the joints of its chain. Each conversion finds its own chains: a_grown's
+		// joints become a_cards' nearest, or the bone the braid hangs on where a_cards has none there.
+		void HangOnChains(StrandAssetData& io_grown, const StrandAssetData& a_cards)
+		{
+			if (io_grown.chainBoneCount == 0)
+				return;
+			const uint32_t base = io_grown.chainBoneBase, head = static_cast<uint32_t>(std::max(io_grown.headBone, 0));
+			std::vector<uint32_t> bones(io_grown.chainBoneCount, head);
+			for (const auto& chain : io_grown.chains)
+				for (size_t j = 0; j < chain.joints.size(); ++j) {
+					uint32_t& bone = bones[chain.firstBone - base + j];
+					bone = chain.parentBone >= 0 ? static_cast<uint32_t>(chain.parentBone) : head;
+					float nearest = kSameJoint * kSameJoint;
+					for (const auto& other : a_cards.chains)
+						for (size_t k = 0; k < other.joints.size(); ++k)
+							if (const float apart = (other.joints[k] - chain.joints[j]).LengthSquared(); apart < nearest) {
+								nearest = apart;
+								bone = other.firstBone + static_cast<uint32_t>(k);
+							}
+				}
+			const auto renamed = [&](uint32_t a_pair) {
+				const auto of = [&](uint32_t a_bone) { return a_bone >= base && a_bone - base < bones.size() ? bones[a_bone - base] : a_bone; };
+				return of(a_pair & 0xFFFFu) | of(a_pair >> 16) << 16;
+			};
+			for (auto& point : io_grown.points) {
+				point.bones01 = renamed(point.bones01);
+				point.bones23 = renamed(point.bones23);
+			}
+		}
+	}
+
+	bool GrowStrands(StrandAssetData& io_cards, StrandAssetData&& a_grown)
+	{
+		if (!io_cards.carried || io_cards.grown || a_grown.guideCount == 0 || a_grown.pointsPerStrand < 2 || !io_cards.guidePoints.empty() || !a_grown.guidePoints.empty())
+			return false;
+		const uint32_t first = a_grown.guideCount, carriers = io_cards.guideCount, n = a_grown.pointsPerStrand;
+		if (first + carriers > 0xFFFFu)
+			return false;
+		MarkCovered(io_cards, a_grown);
+		HangOnChains(a_grown, io_cards);
+
+		// Both kinds of guide are simulated as one, so they have as many points.
+		a_grown.BindGuides();
+		io_cards.BindGuides(a_grown.guidePointCount);
+		if (carriers > 0 && io_cards.guidePointCount > a_grown.guidePointCount) {
+			a_grown.guidePoints.clear();
+			a_grown.BindGuides(io_cards.guidePointCount);
+		}
+
+		// The cards' guides after the strands' own. They are not to be seen: every point of one is at its root.
+		std::vector<RestPoint> points;
+		points.reserve(a_grown.points.size() + static_cast<size_t>(carriers) * n);
+		points.assign(a_grown.points.begin(), a_grown.points.begin() + static_cast<size_t>(first) * n);
+		for (uint32_t g = 0; g < carriers; ++g) {
+			RestPoint root = io_cards.points[static_cast<size_t>(g) * io_cards.pointsPerStrand];
+			root.binding = 0;
+			points.insert(points.end(), n, root);
+		}
+		points.insert(points.end(), a_grown.points.begin() + static_cast<size_t>(first) * n, a_grown.points.end());
+		std::vector<StrandInfo> strands(a_grown.strands.begin(), a_grown.strands.begin() + first);
+		for (uint32_t g = 0; g < carriers; ++g) {
+			auto& strand = strands.emplace_back(io_cards.strands[g]);
+			strand.guide = first + g;
+			strand.nearGuides = strand.nearWeights = 0;
+		}
+		strands.insert(strands.end(), a_grown.strands.begin() + first, a_grown.strands.end());
+		for (auto& vertex : io_cards.cardVertices)
+			if (vertex.Carried())
+				for (size_t k = 0; k < CardsToStrands::CardVertex::kGuides && ((vertex.follow[k / 4] >> (8 * (k % 4))) & 0xFFu) != 0; ++k)
+					vertex.guides[k / 2] += first << (16 * (k % 2));
+
+		a_grown.guidePoints.insert(a_grown.guidePoints.end(), io_cards.guidePoints.begin(), io_cards.guidePoints.end());
+		io_cards.guidePoints = std::move(a_grown.guidePoints);
+		io_cards.guidePointCount = a_grown.guidePointCount;
+		io_cards.guideCount = first + carriers;
+		io_cards.points = std::move(points);
+		io_cards.strands = std::move(strands);
+		io_cards.pointsPerStrand = n;
+		io_cards.averageLength = a_grown.averageLength;
+		io_cards.paintedCurl = a_grown.paintedCurl;
+		io_cards.seedingUsed = a_grown.seedingUsed;
+		io_cards.grown = first;
+		return true;
+	}
+
+	HairLook ChooseLook(const StrandStyle& a_style)
+	{
+		return a_style.preset == HairPreset::Curly || a_style.preset == HairPreset::Coily ? HairLook::Generated : HairLook::Strands;
 	}
 
 	StrandStyle GeneratedStyle(StrandStyle a_style)

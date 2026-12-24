@@ -27,9 +27,19 @@ static const uint BodySteps = 3;  // it is pushed there in
 // How near the head (skin units) a card styled in the body is left there, and how little it has moved then (units).
 static const float TuckedHeight = 5.0;
 static const float TuckedMove = 0.5;
-// How far from where it is styled hair has moved when it starts to part into its depth, and when it has (units).
-static const float PartFrom = 0.3;
-static const float PartAll = 5.0;
+// Hair comes loose as the actor moves (Stirred), and by how far its spring is off it: from the first of these on and all
+// the way at the second (units). It settles again slowly.
+static const float2 LooseFrom = float2(0.05, 0.6);
+static const float2 LooseRate = float2(14.0, 1.3);  // 1/s, coming loose and settling
+// Hair that lies elsewhere than styled, as on a shoulder, stays this loose.
+static const float LooseMoved = 0.25;
+static const float2 MovedFrom = float2(0.5, 6.0);  // units
+// The spring that trails the hair: how fast it swings (radians/s, slowest and fastest lock), how soon it is still (of critical),
+// and how far off the hair it gets (units).
+static const float2 TrailRate = float2(7.0, 13.0);
+static const float TrailDamping = 0.35;
+static const float TrailMost = 5.0;
+static const uint TrailSteps = 4;
 // Of its height over the head, what a card keeps however hard it is pressed there: most of the first
 // HeadClose (skin units), as the scalp drawn lies a little off the surface that is known of it, and
 // less of the rest, but some: cards that lie on one another there must go on doing so.
@@ -147,6 +157,7 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 	float3 before = mul(previous, position);
 	float3x3 turn = (float3x3)current, previousTurn = (float3x3)previous;
 	float parted = 0.0;
+	float3 trail = 0, swinging = 0, swingVelocity = 0;
 
 	if ((mover.Follow[0] & 0xFF) != 0 && SimWeight > 0.0) {
 		float3x4 targetCurrent, targetPrevious;
@@ -182,7 +193,31 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 			height = HeadHeight(target, HairStrandsSkin::LoadHeadFrame(0), unused);
 			share *= lerp(ScalpShare, 1.0, smoothstep(0.0, ScalpFree, height));
 		}
-		parted = smoothstep(PartFrom, PartAll, length(moved) * share);
+		{
+			const float3 at = moved * share;
+			swinging = at;
+			if (id < HistoryPoints) {
+				swinging = Moved[id].Swing;
+				swingVelocity = Moved[id].SwingVelocity;
+				const float rate = lerp(TrailRate.x, TrailRate.y, frac(mover.Clump * 0.6180340)), step = min(FrameTime, 0.1) / TrailSteps;
+				[loop] for (uint s = 0; s < TrailSteps; ++s)
+				{
+					swingVelocity += step * (rate * rate * (at - swinging) - 2.0 * TrailDamping * rate * swingVelocity);
+					swinging += step * swingVelocity;
+				}
+			}
+			trail = swinging - at;
+			const float far = length(trail);
+			if (far > TrailMost) {
+				trail *= TrailMost / far;
+				swinging = at + trail;
+			}
+			parted = max(max(Stirred, smoothstep(LooseFrom.x, LooseFrom.y, far)), LooseMoved * smoothstep(MovedFrom.x, MovedFrom.y, length(at)));
+			if (id < HistoryPoints) {
+				const float was = Moved[id].Parted;
+				parted = lerp(was, parted, 1.0 - exp(-FrameTime * (parted > was ? LooseRate.x : LooseRate.y)));
+			}
+		}
 		now = KeepOut(target + moved * share, target, height, false);
 		[branch] if (id >= HistoryPoints)
 			before = KeepOut(previousTarget + moved * share, previousTarget, height, true);
@@ -204,5 +239,9 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 	}
 	result.PreviousParted = id < HistoryPoints ? Moved[id].Parted : parted;
 	result.Parted = parted;
+	result.PreviousTrail = id < HistoryPoints ? Moved[id].Trail : trail;
+	result.Trail = trail;
+	result.Swing = swinging;
+	result.SwingVelocity = swingVelocity;
 	Moved[id] = result;
 }

@@ -57,7 +57,7 @@ cbuffer SkinCB : register(b0)
 	float4 CarriedTurn;  // the part of a step's turn that hair does not lag behind
 	float4 ExcessTurn;   // what of the frame's turn is too fast for hair to lag behind at all,
 	float3 ExcessFrom;   // about this camera-relative point of last frame,
-	uint FirstPoint;     // CardSkin.cs.hlsl: the first of the card vertices skinned
+	uint FirstPoint;     // CardSkin.cs.hlsl: the first of the card vertices skinned; simulating, the first guide
 	float3 ExcessTo;     // which goes here
 	uint StepIndex;      // of the frame's first step, counting from the clock's start
 
@@ -67,7 +67,7 @@ cbuffer SkinCB : register(b0)
 	float Inertia;  // 0 to 1: share of the head's accelerations hair lags behind
 	uint ColliderCount;
 	uint ChainBoneBase;  // palette bones from here on are the joints of chains (hanging braids)
-	uint HistoryPoints;  // previously drawn prefix with valid skinned positions and normals
+	uint HistoryPoints;  // previously drawn prefix with valid skinned positions and normals; simulating, guides before this one start over
 
 	float3 HeadFieldCentre;  // skin space: where the head field's directions start
 	float BodyMinClearance;  // units: the least a point is kept off the body (where its target lies closer)
@@ -89,6 +89,10 @@ cbuffer SkinCB : register(b0)
 
 	uint GuidePoints;        // points a guide is simulated with (CardsToStrands::GuideSampling)
 	float3 BodyMotionTexel;  // 1 / t5's cells per axis
+
+	float FrameTime;  // seconds since the last frame, 0 while paused
+	float Stirred;    // 0 to 1: how far the actor's own movement has set its hair loose
+	float2 SkinPad;
 };
 
 // The strands' points where strands are skinned; the guides', GuidePoints each, everywhere else.

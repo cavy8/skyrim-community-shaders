@@ -11,8 +11,10 @@
 #define HAIR_STRANDS
 // Strands sample their own colour texture (StrandColourImage, bound in place of the card
 // texture): at most 512 texels across, with the transparent gaps between painted locks
-// already filled, so it needs no extra blur.
-#define HAIR_STRANDS_COLOR_MIP_BIAS 0.0
+// already filled. The hairs painted on it are as fine as a strand and seldom run just as it does,
+// so it would turn light and dark along its length: it takes the colour of the hair about it, this
+// mip at the finest, and is lighter or darker than that as a whole (HairStrandsVS::Shade).
+#define HAIR_STRANDS_COLOR_LEVEL 4.0
 
 // Strands have no texture alpha to test: their coverage is their geometry.
 #undef DO_ALPHA_TEST
@@ -21,6 +23,8 @@
 #	undef VSHADER
 #	define HAIR_STRANDS_VSHADER
 #endif
+
+#include "HairStrands/Locks.hlsli"
 
 #include "Lighting.hlsl"
 
@@ -78,7 +82,7 @@ cbuffer StrandDraw : register(b7)
 	float PreviousWidthScale;
 	float PreviousMinWidthPerDistance;
 	uint CurlAsPainted;  // 1: waves and curls only where the cards are painted with them (StrandInfo::Curl)
-	float DrawPad;
+	float Tucked;        // units: how far behind the hair's cards strands that lie as styled are drawn
 };
 
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);
@@ -89,6 +93,8 @@ namespace HairStrandsVS
 {
 	static const float TwoPi = 6.28318530718;
 	static const float DepthNudge = 0.02;  // units, about 0.3 mm
+	static const float StrandShade = 0.7;
+	static const float2 LockShade = float2(0.12, 0.5);  // of straight hair and of curls, whose locks are what is seen
 
 	// Centripetal knots keep a long neighbouring edge from pulling a short
 	// interval into a loop. Use the same cubic for position and derivative.
@@ -132,6 +138,13 @@ namespace HairStrandsVS
 		float f = frac(x);
 		float u = f * f * (3.0 - 2.0 * f);
 		return lerp(Hash3(i + seed), Hash3(i + 1.0 + seed), u) * 2.0 - 1.0;
+	}
+
+	// How much lighter or darker than the hair about it a strand is: itself, and the lock it is of.
+	float Shade(HairStrands::StrandInfo info, float s)
+	{
+		const float own = frac(info.Random * 57.31) + 0.35 * Noise3(s * 0.25, info.Random * 53.0).x - 0.5;
+		return max(1.0 + StrandShade * own + (CurlRadius > 0.0 ? LockShade.y : LockShade.x) * (frac(info.ClumpRandom * 23.17) - 0.5), 0.2);
 	}
 
 	// Control points past either end are extrapolated so the spline reaches the ends.
@@ -267,7 +280,9 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	// hairline cap wins the depth test instead of z-fighting it. A fixed distance, not the
 	// ribbon width: the width grows with distance and LOD, and would lift strands on cards
 	// tucked under the scalp through the skin.
-	vsout.Position = mul(ViewProj, float4(position - viewDir * HairStrandsVS::DepthNudge, 1.0));
+	// Strands grown under cards lie behind those until the hair moves: what its artist painted is seen as long as it can be.
+	const float loose = saturate(lerp(length(s1.Normal), length(s2.Normal), f) - 1.0);
+	vsout.Position = mul(ViewProj, float4(position + viewDir * (Tucked * (1.0 - loose) - HairStrandsVS::DepthNudge), 1.0));
 
 	const float2 uv = lerp(float2(r1.U, r1.V), float2(r2.U, r2.V), f);
 	vsout.TexCoord0.xy = uv * TexcoordOffset.zw + TexcoordOffset.xy;
@@ -283,6 +298,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	vsout.WorldPosition = worldPosition;
 	vsout.PreviousWorldPosition = float4(previousPosition, 1.0);
 	vsout.Color = 1.0.xxxx;
+	// A strand stands for some hairs side by side: they are drawn on it as on the cards (Locks.hlsli).
+	vsout.HairFibre = float3(HairStrandsVS::Shade(info, s), 0.5 * width * side + 16.0 * info.Random, s);
 
 	const bool reverseProjection = FrameBuffer::IsReverseProjection(Proj);
 	float fogColorParam = min(FogParam.w,
