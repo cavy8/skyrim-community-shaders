@@ -121,7 +121,7 @@ shared_integrations:
   package/Shaders/Lighting.hlsl:
     hair_strands:
       source: personal
-      anchor: "HAIR_STRANDS blocks: non-landscape base colour/normal sample (card colour without alpha, flat normal), double-sided TBN flip (unflipped TBN for ribbons), hairT (fibre tangent already follows card flow); HAIR_LOCKS blocks: VS_OUTPUT HairPlace/HairSeed, base colour/alpha/normal and hairT shaped by the single hairs of Locks.hlsli"
+      anchor: "HAIR_STRANDS blocks: non-landscape base colour/normal sample (card colour without alpha, flat normal), double-sided TBN flip (unflipped TBN for ribbons), hairT (fibre tangent already follows card flow); HAIR_LOCKS blocks: VS_OUTPUT HairPlace/HairSeed, base colour/alpha/normal and hairT shaped by the single hairs of Locks.hlsli; HAIR_CARDS: VS_OUTPUT CardAlpha for CardDepth.hlsl; HAIR_STRANDS or HAIR_LOCKS: VS_OUTPUT HairForward, and the deferred output clears Albedo and Masks.z for hair the game blends; the two screen-space contact shadow blocks leave HAIR_STRANDS out"
       match: ["defined(HAIR_STRANDS)", "Hair Strands:"]
   src/Feature.cpp:
     local_features:

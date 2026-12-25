@@ -6,9 +6,10 @@
 // they are. At rest nothing has moved and the cards lie exactly as their artist left them.
 //
 // Only the guides collide in the simulation, so each mover is also kept out of the head, off the body
-// and off the kept cards, never further than its own target lies. StrandSkin.cs.hlsl does so for strands;
-// cards, which lie on one another, must also stay in that order wherever they are pressed. Last frame's
-// result gives the motion vectors.
+// and off the kept cards, never further than its own target lies. StrandSkin.cs.hlsl does so for strands,
+// and shares what puts them off the body and the cards along each, so that it bends as one. A mover does not
+// know the others of its lock: it asks what would put off the hair above and below it, along the guide it
+// follows most. Last frame's result gives the motion vectors.
 
 #include "HairStrands/CardField.hlsli"
 #include "HairStrands/Skinning.hlsli"
@@ -18,22 +19,12 @@ StructuredBuffer<HairStrands::CardMover> Movers : register(t10);
 
 RWStructuredBuffer<HairStrands::MovedCard> Moved : register(u0);
 
-// Of the distance a card is kept off the body, what is left of it however hard it is pressed there.
-static const float PressedClearance = 0.4;
-// And how near it a card comes at all (units): between two vertices a card is flat and what is worn is
-// round, and the surface that is known of it lies a little under the one drawn.
-static const float BodyFloor = 0.4;
-static const uint BodySteps = 3;  // it is pushed there in
-// How near the head (skin units) a card styled in the body is left there, and how little it has moved then (units).
-static const float TuckedHeight = 5.0;
-static const float TuckedMove = 0.5;
+static const int SpreadTaps = 4;      // places above it, and below it, that a contact is shared with,
+static const float SpreadStep = 0.5;  // so many of a guide's points apart
 // Hair comes loose as the actor moves (Stirred), and by how far its spring is off it: from the first of these on and all
-// the way at the second (units). It settles again slowly.
+// the way at the second (units). It settles again slowly, wherever it then lies: at rest the cards are whole.
 static const float2 LooseFrom = float2(0.05, 0.6);
 static const float2 LooseRate = float2(14.0, 1.3);  // 1/s, coming loose and settling
-// Hair that lies elsewhere than styled, as on a shoulder, stays this loose.
-static const float LooseMoved = 0.25;
-static const float2 MovedFrom = float2(0.5, 6.0);  // units
 // The spring that trails the hair: how fast it swings (radians/s, slowest and fastest lock), how soon it is still (of critical),
 // and how far off the hair it gets (units).
 static const float2 TrailRate = float2(7.0, 13.0);
@@ -52,12 +43,19 @@ static const float ScalpShare = 0.35;
 static const float ScalpFree = 3.5;
 
 // How high a camera-relative point lies over the head's surface (skin units, negative inside), and which
-// way that is.
+// way that is; none is known under the head's opening.
 float HeadHeight(float3 a_p, HairStrandsSkin::HeadFrame a_head, out float3 o_direction)
 {
 	const float3 q = mul(a_head.toSkin, a_p - a_head.origin) - HeadFieldCentre;
 	o_direction = HairStrandsSkin::SafeNormalize(q, float3(0, 0, 1));
 	return length(q) - HairStrandsSkin::HeadSurface(o_direction);
+}
+
+// How high a styled place lies over the head, or over where its surface would go on across the opening.
+float StyledHeight(float3 a_target, HairStrandsSkin::HeadFrame a_head)
+{
+	const float3 q = mul(a_head.toSkin, a_target - a_head.origin) - HeadFieldCentre;
+	return length(q) - HairStrandsSkin::StyledSurface(HairStrandsSkin::SafeNormalize(q, float3(0, 0, 1)));
 }
 
 // Off the head: a card pushed towards it goes ever less far the lower it is styled, and
@@ -73,61 +71,30 @@ float3 PressOnHead(float3 a_p, float a_styled, HairStrandsSkin::HeadFrame a_head
 	return a_p + mul(a_head.fromSkin, direction * (kept - height));
 }
 
-// a_styled: how high over the head its target lies (HeadHeight).
-float3 KeepOut(float3 a_p, float3 a_target, float a_styled, bool a_previous)
+// What puts hair at a_p, styled at a_target, off the body and the kept cards.
+float3 Contact(float3 a_p, float3 a_target)
 {
-	const uint base = a_previous ? BoneCount * 3 : 0;
-	// Last frame's position goes against last frame's surface: this frame's, taken back by its move.
-	const float3 toHere = a_previous ? PreviousToCurrent : 0;
-	if (Flags & HAIR_STRANDS_FLAG_HEAD_FIELD)
-		a_p = PressOnHead(a_p, a_styled, HairStrandsSkin::LoadHeadFrame(base));
-	if (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) {
-		// Cards over one another are pressed together where they meet the body, never through one another:
-		// the deeper one lies, the nearer the body it is kept. A card is only placed, not thrown, so it is
-		// believed to be in the body deeper than a strand is (HairStrandsSkin::BodyBelief).
-		const float3 ahead = a_p + toHere + (a_previous ? HairStrandsSkin::BodyMove(a_p + toHere, 0.0) : (float3)0);
-		float targetDistance, distance;
-		if (!HairStrandsSkin::BodyDistance(a_target + toHere, targetDistance))
-			targetDistance = BodyMaxClearance;
-		const float styled = clamp(targetDistance, BodyMinClearance, BodyMaxClearance);
-		const float clearance = length(float2(styled, BodyFloor));
-		if (HairStrandsSkin::BodyDistance(ahead, distance) && distance < clearance) {
-			const float pressed = lerp(length(float2(styled * PressedClearance, BodyFloor)), clearance, exp((distance - clearance) / clearance));
-			// A card tucked into the jaw or the neck stays there till its strands take it elsewhere; what lies
-			// under clothes further down was styled without them.
-			const float tucked = 1.0 - smoothstep(0.5 * TuckedHeight, TuckedHeight, a_styled);
-			const float kept = lerp(pressed, min(targetDistance, pressed), tucked * (1.0 - smoothstep(TuckedMove, 4.0 * TuckedMove, length(a_p - a_target))));
-			const float belief = smoothstep(-3.0 * BodyTrust, -1.8 * BodyTrust, distance);
-			// Over a fold or a ridge the way out turns on the way: gone again from where the last step led.
-			float3 off = 0;
-			[loop] for (uint k = 0; k < BodySteps && distance < kept; ++k)
-			{
-				off += HairStrandsSkin::BodyNormal(ahead + off, distance, 1.0) * (kept - distance);
-				if (!HairStrandsSkin::BodyDistance(ahead + off, distance))
-					break;
-			}
-			a_p += off * belief;
-		}
-	}
-	if (Flags & HAIR_STRANDS_FLAG_CARD_FIELD) {
-		float targetDistance;
-		float3 targetNormal, targetMove;
-		const float3 target = a_target + toHere;
-		const bool nearTarget = HairStrandsCards::SampleCards(target, targetDistance, targetNormal, targetMove);
-		// Cards lie on one another as they were laid: no further off than that.
-		const float clearance = nearTarget ? min(targetDistance, CardMaxClearance) : CardMaxClearance;
-		float cardDistance;
-		float3 cardNormal, cardMove;
-		float3 here = a_p + toHere;
-		if (HairStrandsCards::SampleCards(here, cardDistance, cardNormal, cardMove)) {
-			if (nearTarget && targetDistance >= CardMinClearance && HairStrandsCards::CrossedCard(target, targetDistance, targetNormal, here, cardNormal))
-				here += targetNormal * (cardDistance + clearance);
-			else if (cardDistance < clearance)
-				here += cardNormal * (clearance - cardDistance);
-		}
-		a_p = here - toHere;
-	}
-	return a_p;
+	float3 push = 0;
+	if (Flags & HAIR_STRANDS_FLAG_BODY_FIELD)
+		push = HairStrandsSkin::OffBody(a_p, HairStrandsSkin::BodyClearance(a_target));
+	if (Flags & HAIR_STRANDS_FLAG_CARD_FIELD)
+		push += HairStrandsCards::OffCards(a_p + push, a_target);
+	return push;
+}
+
+float3x4 JointAt(uint a_guide, float a_along)
+{
+	const uint j = min((uint)a_along, GuidePoints - 2);
+	const HairStrands::GuideJoint a = Joints[a_guide * GuidePoints + j];
+	const HairStrands::GuideJoint b = Joints[a_guide * GuidePoints + j + 1];
+	return lerp(float3x4(a.Rows[0], a.Rows[1], a.Rows[2]), float3x4(b.Rows[0], b.Rows[1], b.Rows[2]), saturate(a_along - j));
+}
+
+// Where a guide is styled (skin space).
+float3 GuideAt(uint a_guide, float a_along)
+{
+	const uint j = min((uint)a_along, GuidePoints - 2);
+	return lerp(RestPoints[a_guide * GuidePoints + j].Position, RestPoints[a_guide * GuidePoints + j + 1].Position, saturate(a_along - j));
 }
 
 // The transform that turns as a_turn does and takes a_from to a_to.
@@ -160,12 +127,7 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 	float3 trail = 0, swinging = 0, swingVelocity = 0;
 
 	if ((mover.Follow[0] & 0xFF) != 0 && SimWeight > 0.0) {
-		float3x4 targetCurrent, targetPrevious;
-		HairStrandsSkin::TargetSkin(rest, current, previous, targetCurrent, targetPrevious);
-		const float3 target = lerp(now, mul(targetCurrent, position), SimWeight);
-		const float3 previousTarget = lerp(before, mul(targetPrevious, position), SimWeight);
-		turn = lerp(turn, (float3x3)targetCurrent, SimWeight);
-		previousTurn = lerp(previousTurn, (float3x3)targetPrevious, SimWeight);
+		const float3 target = now, previousTarget = before;
 
 		// The guides' points are the bones it hangs on (GuideJoint).
 		float3x4 joint = 0;
@@ -177,28 +139,24 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 				break;
 			const uint guide = (mover.Guides[k / 2] >> (16 * (k % 2))) & 0xFFFF;
 			const float along = ((mover.Along[k / 2] >> (16 * (k % 2))) & 0xFFFF) / 2048.0;
-			const uint j = min((uint)along, GuidePoints - 2);
-			const HairStrands::GuideJoint a = Joints[guide * GuidePoints + j];
-			const HairStrands::GuideJoint b = Joints[guide * GuidePoints + j + 1];
-			const float w = saturate(along - j);
-			joint += weight * lerp(float3x4(a.Rows[0], a.Rows[1], a.Rows[2]), float3x4(b.Rows[0], b.Rows[1], b.Rows[2]), w);
+			joint += weight * JointAt(guide, along);
 			total += weight;
 		}
 		joint /= total;
 		const float3 moved = HairStrandsSkin::Rotate(ExcessTurn, mul(joint, position));
 		// Held more firmly than its guides, it moves that much less.
-		float share = ((mover.Follow[1] >> 16) & 0xFF) / 255.0 * SimWeight, height = TuckedHeight;
+		float share = ((mover.Follow[1] >> 16) & 0xFF) / 255.0 * SimWeight, height = 0.0;
 		if (Flags & HAIR_STRANDS_FLAG_HEAD_FIELD) {
-			float3 unused;
-			height = HeadHeight(target, HairStrandsSkin::LoadHeadFrame(0), unused);
+			height = StyledHeight(target, HairStrandsSkin::LoadHeadFrame(0));
 			share *= lerp(ScalpShare, 1.0, smoothstep(0.0, ScalpFree, height));
 		}
 		{
 			const float3 at = moved * share;
 			swinging = at;
 			if (id < HistoryPoints) {
-				swinging = Moved[id].Swing;
-				swingVelocity = Moved[id].SwingVelocity;
+				// Last frame's, so it goes with what of the head's turn is too fast to lag behind, as the hair does.
+				swinging = HairStrandsSkin::Rotate(ExcessTurn, Moved[id].Swing);
+				swingVelocity = HairStrandsSkin::Rotate(ExcessTurn, Moved[id].SwingVelocity);
 				const float rate = lerp(TrailRate.x, TrailRate.y, frac(mover.Clump * 0.6180340)), step = min(FrameTime, 0.1) / TrailSteps;
 				[loop] for (uint s = 0; s < TrailSteps; ++s)
 				{
@@ -212,15 +170,46 @@ float3x4 Affine(float3x3 a_turn, float3 a_from, float3 a_to)
 				trail *= TrailMost / far;
 				swinging = at + trail;
 			}
-			parted = max(max(Stirred, smoothstep(LooseFrom.x, LooseFrom.y, far)), LooseMoved * smoothstep(MovedFrom.x, MovedFrom.y, length(at)));
+			parted = max(Stirred, smoothstep(LooseFrom.x, LooseFrom.y, far));
 			if (id < HistoryPoints) {
 				const float was = Moved[id].Parted;
 				parted = lerp(was, parted, 1.0 - exp(-FrameTime * (parted > was ? LooseRate.x : LooseRate.y)));
 			}
 		}
-		now = KeepOut(target + moved * share, target, height, false);
-		[branch] if (id >= HistoryPoints)
-			before = KeepOut(previousTarget + moved * share, previousTarget, height, true);
+		now = target + moved * share;
+		before = previousTarget + moved * share;
+		if (Flags & HAIR_STRANDS_FLAG_HEAD_FIELD) {
+			now = PressOnHead(now, height, HairStrandsSkin::LoadHeadFrame(0));
+			if (id >= HistoryPoints)
+				before = PressOnHead(before, height, HairStrandsSkin::LoadHeadFrame(BoneCount * 3));
+		}
+		[branch] if (Flags & (HAIR_STRANDS_FLAG_BODY_FIELD | HAIR_STRANDS_FLAG_CARD_FIELD))
+		{
+			float3 push = Contact(now, target);
+			float weights = 1.0;
+			const uint guide = mover.Guides[0] & 0xFFFF;
+			const float along = (mover.Along[0] & 0xFFFF) / 2048.0;
+			const float3 here = GuideAt(guide, along);
+			const float3 off = now - target;
+			const float3 moveHere = mul(JointAt(guide, along), position);
+			[loop] for (int k = -SpreadTaps; k <= SpreadTaps; ++k)
+			{
+				const float there = along + k * SpreadStep;
+				if (k == 0 || there < 1.0 || there > GuidePoints - 1.0)
+					continue;
+				const float3 away = GuideAt(guide, there) - here;
+				const float4 beside = float4(mover.Position + away, 1.0);
+				const float3 besideTarget = target + mul((float3x3)current, away);
+				const float3 besideMove = off + HairStrandsSkin::Rotate(ExcessTurn, mul(JointAt(guide, there), beside) - moveHere) * share;
+				const float far = length(away) / (2.0 * HairStrandsSkin::ContactSpread);
+				const float weight = exp(-far * far);
+				push += weight * Contact(besideTarget + besideMove, besideTarget);
+				weights += weight;
+			}
+			push /= weights;
+			now += push;
+			before += push;
+		}
 		// What its guides' turn adds to where a direction of it points.
 		float3x3 swing = transpose((float3x3)joint) * share;
 		[unroll] for (uint axis = 0; axis < 3; ++axis)

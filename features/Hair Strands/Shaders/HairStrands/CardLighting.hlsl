@@ -16,6 +16,8 @@
 #	define HAIR_CARDS_VSHADER
 #endif
 
+#define HAIR_CARDS
+
 #if defined(HAIR_LOCKS)
 #	include "HairStrands/Locks.hlsli"
 #endif
@@ -58,6 +60,7 @@ cbuffer CardDraw : register(b7)
 	float Gather;     // how far cards give way to their strands where the hair has moved; 1: altogether
 	float Styled;     // how much of their width strands have where it has not
 	uint Grown;       // 1: the strands grow under the cards (StrandLighting.hlsl), and cards give way where those are
+	uint Forward;     // 1: the hair's cards are blended, and so lit forward
 };
 
 StructuredBuffer<HairStrands::CardVertex> CardVertices : register(t0);
@@ -274,9 +277,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 	precise const float4 viewPos = mul(ViewProj, worldPosition);
 	vsout.Position = viewPos;
 #	if defined(HAIR_LOCKS)
-	// A card that has given way to its strands would be shaded only to be discarded.
-	if (corner.Look.y <= 0.0)
-		vsout.Position = asfloat(0x7FC00000u);
+	// Triangles of a card that has given way to its strands altogether would be shaded only to be discarded.
+	vsout.HairLeft = corner.Look.y - 1e-3;
 #	endif
 	vsout.TexCoord0.xy = corner.UV * CardTexcoordOffset.zw + CardTexcoordOffset.xy;
 
@@ -294,6 +296,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 	vsout.HairPlace.xy = corner.Place;
 	vsout.HairPlace.zw = corner.Way;
 	vsout.HairSeed = corner.Look;
+	vsout.HairForward = Forward;
 #	endif
 
 	vsout.WorldPosition = worldPosition;
@@ -304,6 +307,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 	// The mesh may have colours its material does not use.
 	vsout.Color = 1.0.xxxx;
 #	endif
+	vsout.CardAlpha = vsout.Color.w;
 
 	const bool reverseProjection = FrameBuffer::IsReverseProjection(Proj);
 	float fogColorParam = min(FogParam.w,

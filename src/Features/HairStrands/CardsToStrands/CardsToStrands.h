@@ -614,7 +614,7 @@ namespace CardsToStrands
 	float LyingHold(float a_up, float a_height);
 
 	/** Raise when Convert gives other hair for the same mesh and settings, or meshes are read otherwise: hair converted before is then converted again (AssetCache). */
-	inline constexpr uint32_t kConverterVersion = 9;
+	inline constexpr uint32_t kConverterVersion = 10;
 
 	/**
 	 * @brief Converts a hair-card mesh into strands. Pure CPU, no global state; safe on any thread.

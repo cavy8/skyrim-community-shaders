@@ -104,13 +104,20 @@ namespace HairStrands
 		return normalize(n);
 	}
 
+	// Hair that starts away from the scalp, as the upper layers of long hair do, would show a straight row of blunt ends. There each
+	// strand starts at its own distance from the root, up to OpenStart units or OpenShare of its length, and comes to its width over
+	// OpenTaper. StrandGenerator.cpp counts on the same (StartsAt).
+	static const float OpenStart = 6.0;
+	static const float OpenShare = 0.4;
+	static const float OpenTaper = 1.5;
+
 	struct StrandInfo
 	{
 		float Length;
 		float Random;
 		uint Guide;  // the simulated strand this one follows most (itself for a guide)
 		float ClumpRandom;
-		float Width;       // relative: scales RootWidth and TipWidth (1 for converted hair)
+		float Width;       // relative: scales RootWidth and TipWidth (1 for converted hair); below 0: as much, but it starts in the open (OpenStart)
 		uint Curl;         // how curly the cards are painted along it: four unorm8 from root to tip
 		float CurlShift;   // added to the distance from the root its waves and curls are drawn from
 		uint NearGuides;   // two more guides it follows, 16 bits each,

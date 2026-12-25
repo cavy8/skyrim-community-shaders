@@ -65,6 +65,7 @@ namespace CardsToStrands
 		float stepFraction = 0.0f;  // a step's length, as a fraction of the frame
 		float displayAlpha = 0.0f;  // how far the frame's end lies past the last step, in steps
 		float deltaTime = 0.0f;     // the frame's length, seconds (clamped)
+		float skipped = 0.0f;       // the share of the frame's real length that the clamp left out: hair is carried through it
 		float time = 0.0f;          // seconds of simulated time at the last step, wrapped: the gusts' phase
 		uint32_t index = 0;         // of the first step, counting from the clock's start (wrapped)
 	};
@@ -86,12 +87,16 @@ namespace CardsToStrands
 			return excessTo + from + across * excess[3] + axis.Cross(across);
 		}
 	};
+	/** @brief The pose a_f of the way from one to another, turning evenly; point a_pivot of its space moves in a line. */
+	Affine Blend(const Affine& a_from, const Affine& a_to, const Vec3& a_pivot, float a_f);
+
 	/** @brief The turn between a frame's two poses of the head bone; a_skull is the skull's centre in its space. */
 	HeadTurn MeasureTurn(const Affine& a_previousHead, const Affine& a_head, const Vec3& a_skull, const SimFrame& a_frame, float a_inertia);
 
 	/**
 	 * The clock all hair shares: steps of kStepTime, at most kMaxSteps a frame, frames no longer
-	 * than kMaxFrameTime, the remainder carried to the next frame.
+	 * than kMaxFrameTime, the remainder carried to the next frame. What a longer frame's head did in the time left out
+	 * takes the hair along (SimFrame::skipped): made to feel all of it in kMaxFrameTime, it would be flung.
 	 */
 	class SimClock
 	{
@@ -122,7 +127,8 @@ namespace CardsToStrands
 	/**
 	 * How the guides are simulated: a strand is converted with as many points as its waves need, but what
 	 * swings is its sweep. A guide keeps a point every kSpacing units along it, each the mean of the
-	 * strand about it, and the hair it carries keeps the waves. The first two points lie on the scalp, so
+	 * strand about it, and the hair it carries keeps the waves. Curls too tight for its points it goes down the
+	 * middle of. The first two points lie on the scalp, so
 	 * the second is near the root: kRoot of the way along.
 	 */
 	struct GuideSampling
@@ -166,7 +172,7 @@ namespace CardsToStrands
 	 *    to its styled place once it and the head are still.
 	 *
 	 * The styled shape is at rest under gravity: each point has the support its style must give it
-	 * (hair is modelled as it hangs), split between what the head's pose holds up and what the
+	 * (hair is modelled as it hangs), split between what the pose of its bones holds up and what the
 	 * strand's own set does, which turns with the strand. A lock hanging straight down has none
 	 * and swings freely.
 	 *
@@ -183,13 +189,15 @@ namespace CardsToStrands
 		{
 			const Vec3* targets = nullptr;  // each guide point as skinned: the styled shape
 			const Vec3* previousTargets = nullptr;
-			Affine head;  // the head bone's skin-to-world transform
+			const Vec3* ups = nullptr;  // the way that was up when each was styled, as its bones turn it (unit); null: as the head does
+			Affine head;                // the head bone's skin-to-world transform
 			Affine previousHead;
 			const HeadShape* headShape = nullptr;       // in the head bone's space; null: no head
 			const Capsule* capsules = nullptr;          // this frame's
 			const Capsule* previousCapsules = nullptr;  // and last frame's; null: they do not move
 			uint32_t capsuleCount = 0;
-			Vec3 wind;  // units/s
+			float leastDepth = 0.0f;  // share of a capsule's radius points are kept off its axis, wherever styled (0.5 for hair made for a physics mod)
+			Vec3 wind;                // units/s
 		};
 
 		/** A guide looks whether it lies stuck once in this many steps, 32 neighbours (a thread group) at a time. */
@@ -238,7 +246,7 @@ namespace CardsToStrands
 		 * free. A place the body has moved into is none to go to.
 		 */
 		template <class Rod>
-		float Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt, uint32_t a_step);
+		float Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, uint32_t a_step);
 
 		uint32_t pointsPerStrand = 0;
 		std::vector<Vec3> rest;
@@ -282,9 +290,10 @@ namespace CardsToStrands
 		 * Resets if never set.
 		 * @param a_colliders at the step's end.
 		 * @param a_previousColliders at its start; null: they do not move.
+		 * @param a_skipped SimFrame::skipped.
 		 */
 		void Step(const ChainCurve& a_chain, const Affine& a_parent, float a_dt, const ChainSettings& a_settings, const Capsule* a_colliders, size_t a_colliderCount,
-			const Capsule* a_previousColliders = nullptr, const Vec3& a_wind = {}, float a_windTime = 0.0f);
+			const Capsule* a_previousColliders = nullptr, const Vec3& a_wind = {}, float a_windTime = 0.0f, float a_skipped = 0.0f);
 		/** @brief Moves the whole state, for a change of the space it is kept in (a camera-relative origin moving). */
 		void Translate(const Vec3& a_delta);
 		/**

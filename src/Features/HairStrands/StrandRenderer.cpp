@@ -26,7 +26,7 @@ namespace Strands
 		constexpr uint32_t kMinDrawnStrands = 64;
 		constexpr uint32_t kFramesAlone = 10;  // drawn this long without the hair it goes with, a shape is looked at again
 		constexpr float kLodHysteresis = 1.05f;
-		constexpr float kTucked = 0.5f;  // units behind the cards, besides what their waves and curls stand out, that strands grown under them lie as styled
+		constexpr float kTucked = 0.5f;  // units behind the cards, besides what their waves and curls stand out, from which strands grown under them come loose
 		constexpr float kMostTucked = 1.5f;
 		constexpr float kGrownFadeStart = 0.7f;              // of the strand distance: from here on cards give way less to the strands grown under them
 		constexpr float kGrownLeastShare = 0.5f;             // of those strands within the budget: with fewer, too
@@ -55,8 +55,7 @@ namespace Strands
 		constexpr float kStirFull = 35.0f;
 		constexpr float kStirRate = 10.0f;
 		constexpr float kStirSettleRate = 1.5f;
-		constexpr float kStillAir = 0.12f;      // of the weather's full wind: most clear weather has this much, and hair hangs still in it
-		constexpr float kBoneGuidance = 0.35f;  // how much of the skeleton's motion beyond the head's (the neck's, the shoulders') the targets take
+		constexpr float kStillAir = 0.12f;  // of the weather's full wind: most clear weather has this much, and hair hangs still in it
 		// Body colliders, radii at scale 1: well inside a body, so hair resting on it stays put.
 		constexpr float kNeckRadius = 3.0f;
 		constexpr float kChestRadius = 5.5f;
@@ -74,10 +73,13 @@ namespace Strands
 		constexpr float kHeadFieldMinMedianRatio = 0.7f;  // median radius over the head sphere's: a head round the same centre
 		constexpr float kHeadFieldMaxMedianRatio = 2.0f;
 		// Body collision (BodySdf.h): how far off the body a point is kept, at scale 1. A point whose
-		// target lies closer is kept as close as its target, but no closer than the least.
+		// target lies closer, or inside, is kept as its target lies; pressed hard, the others come as near as the least.
 		constexpr float kBodyMinClearance = 0.14f;
 		constexpr float kBodyMaxClearance = 0.35f;
 		constexpr float kBodyCardClearance = 0.9f;  // the same for strands that carry cards: about half a lock's thickness
+		// and theirs for kBodyMinClearance: between two vertices a card is flat and what is worn is round, and the surface that
+		// is known of it lies a little under the one drawn.
+		constexpr float kBodyCardMinClearance = 0.4f;
 		// A head part's extra parts (its ponytail, side locks, beads, hairline).
 		constexpr float kHangingExtra = 14.0f;       // units from the head bone: hair reaching past it hangs, and converts with the hair
 		constexpr float kOrnamentHeadWeight = 0.5f;  // a shape beside a wig is worn on it if this much of its skin is the head's
@@ -820,6 +822,16 @@ namespace Strands
 			return a_name && std::ranges::any_of(kBones, [&](const char* a_bone) { return _strnicmp(a_name, a_bone, std::strlen(a_bone)) == 0; });
 		}
 
+		// Whether a bone is a physics mod's for hair to swing on, rather than for the body's soft parts.
+		bool IsHairPhysicsBone(const char* a_name)
+		{
+			if (!a_name || !*a_name || IsSkeletonBone(a_name))
+				return false;
+			static constexpr const char* kBody[] = { "npc ", "cme ", "breast", "belly", "butt" };
+			const std::string name = ToLower(a_name);
+			return std::ranges::none_of(kBody, [&](const char* a_part) { return name.find(a_part) != std::string::npos; });
+		}
+
 		// The actor's head mesh: the geometry of its Face head part, a child of the face node
 		// named by the part's editor ID (or the first skinned geometry under that child).
 		RE::BSGeometry* FindFaceGeometry(RE::Actor* a_actor)
@@ -993,6 +1005,7 @@ namespace Strands
 		std::vector<uint64_t> group;
 		bool blended = false;  // alpha-blended cards: drawn forward, after the deferred passes, with no depth prepass
 		bool isPlayer = false;
+		bool physicsHair = false;  // has bones for a physics mod to move it by
 		ActorGroup owner = ActorGroup::Other;
 		bool converted = false;
 		bool authored = false;
@@ -1510,7 +1523,7 @@ namespace Strands
 						const bool hangs = std::ranges::any_of(data->cardVertices, [](const CardVertex& a_v) { return a_v.Carried() && a_v.Loose(); });
 						bool grows = hangs && !woven && asset->style.asset.empty() && convert(GeneratedStyle(asset->style), strands, why) && strands.guideCount > 0;
 						CutLocks(*data, asset->mesh.coverage, !grows);
-						if (grows && !GrowStrands(*data, std::move(strands)))
+						if (grows && !GrowStrands(*data, std::move(strands), asset->mesh.coverage))
 							logger::warn("[HairStrands] {}: the strands generated for it do not go with its cards", asset->key);
 						else if (hangs && !grows)
 							logger::info("[HairStrands] {}: no strands grow under its cards{}{}", asset->key, why.empty() ? "" : ": ", why);
@@ -2220,6 +2233,7 @@ namespace Strands
 		// All of the hair does, what holds still in it too, or that would go on shaking with them.
 		if (const int32_t head = a_instance.asset->headBone; Simulates(a_instance) && head >= 0 && static_cast<uint32_t>(head) < bones && a_skin->bones) {
 			const float rigid = (1.0f - settings.physicsBones) * a_instance.simWeight;
+			a_instance.physicsHair = std::any_of(a_skin->bones, a_skin->bones + bones, [](const RE::NiAVObject* a_bone) { return a_bone && IsHairPhysicsBone(a_bone->name.c_str()); });
 			for (uint32_t b = 0; b < bones; ++b)
 				if (a_skin->bones[b] && !IsSkeletonBone(a_skin->bones[b]->name.c_str()))
 					for (int r = 0; r < 3; ++r)
@@ -2272,7 +2286,6 @@ namespace Strands
 		SkinCB cb{};
 		cb.pointCount = a_instance.activeStrands * a_instance.asset->pointsPerStrand;
 		cb.boneCount = paletteBones;
-		cb.chainBoneBase = a_instance.asset->chainBoneCount > 0 ? paletteBones - a_instance.asset->chainBoneCount : paletteBones;
 		cb.pointsPerStrand = a_instance.asset->pointsPerStrand;
 		cb.guideCount = a_instance.asset->guideCount;
 		cb.guidePoints = a_instance.asset->guidePointCount;
@@ -2350,6 +2363,8 @@ namespace Strands
 			context->CSSetUnorderedAccessViews(0, 1, &cardUAV, nullptr);
 			ID3D11ShaderResourceView* joints = follow ? a_instance.guideJoints->srv.get() : nullptr;
 			context->CSSetShaderResources(3, 1, &joints);
+			ID3D11ShaderResourceView* guideRest = follow ? asset.guideRest->srv.get() : nullptr;
+			context->CSSetShaderResources(0, 1, &guideRest);
 			context->CSSetShader(cardProgram.get(), nullptr, 0);
 			const auto move = [&](uint32_t a_first, uint32_t a_end) {
 				if (a_first >= a_end)
@@ -2621,6 +2636,7 @@ namespace Strands
 			if (sim.Started() && (sim.Joints()[0] - parent.Apply(chain.joints[0])).Length() > std::max(kTeleportDistance, kTeleportSpeed * simFrame.deltaTime))
 				sim.Reset(chain, parent);
 			if (simulate) {
+				const CardsToStrands::Affine before = havePrevious ? parentRows(a_instance.previousAbsolute, chain.parentBone, a_eye) : parent;
 				for (uint32_t step = 0; step < simFrame.steps; ++step) {
 					// Where the parent bone is at the step's end: last frame's pose blended to this frame's.
 					const float f = std::clamp(simFrame.firstStep + step * simFrame.stepFraction, 0.0f, 1.0f);
@@ -2629,20 +2645,17 @@ namespace Strands
 					// colliders were as far off theirs.
 					CardsToStrands::Vec3 late;
 					if (havePrevious) {
-						const CardsToStrands::Affine before = parentRows(a_instance.previousAbsolute, chain.parentBone, a_eye);
-						for (int r = 0; r < 3; ++r)
-							for (int k = 0; k < 4; ++k)
-								stepParent.rows[r][k] = std::lerp(before.rows[r][k], parent.rows[r][k], f);
+						stepParent = CardsToStrands::Blend(before, parent, chain.joints[0], f);
 						if (sim.Started())
 							late = sim.Joints()[0] - CardsToStrands::Vec3::Lerp(before.Apply(chain.joints[0]), parent.Apply(chain.joints[0]), f - simFrame.stepFraction);
 					}
-					const auto after = collidersAt(f);
-					auto before = collidersAt(f - simFrame.stepFraction);
-					for (auto& collider : before) {
+					const auto collidersAfter = collidersAt(f);
+					auto collidersBefore = collidersAt(f - simFrame.stepFraction);
+					for (auto& collider : collidersBefore) {
 						collider.a += late;
 						collider.b += late;
 					}
-					sim.Step(chain, stepParent, CardsToStrands::SimClock::kStepTime, chainSettings, after.data(), after.size(), before.data(), { chainWind.x, chainWind.y, chainWind.z }, simFrame.time);
+					sim.Step(chain, stepParent, CardsToStrands::SimClock::kStepTime, chainSettings, collidersAfter.data(), collidersAfter.size(), collidersBefore.data(), { chainWind.x, chainWind.y, chainWind.z }, simFrame.time, simFrame.skipped);
 				}
 			} else {
 				sim.Reset(chain, parent);
@@ -2692,11 +2705,9 @@ namespace Strands
 
 		o_cb.headBone = frameBone;
 		const bool headField = settings.collision && haveHead && a_instance.headField;
-		o_cb.flags = SkinCB::kFollow | (reset ? SkinCB::kReset : 0u) | (settings.collision ? SkinCB::kCollide : 0u) | (headField ? SkinCB::kHeadField : 0u);
+		o_cb.flags = SkinCB::kFollow | (reset ? SkinCB::kReset : 0u) | (settings.collision ? SkinCB::kCollide : 0u) | (headField ? SkinCB::kHeadField : 0u) | (a_instance.physicsHair ? SkinCB::kKeptOut : 0u);
 		o_cb.headFieldCentre = asset.headCentre;
 		o_cb.simWeight = a_instance.simWeight;
-		// Without a head bone, the full skinning is the only target there is.
-		o_cb.guidance = haveHead ? kBoneGuidance : 1.0f;
 
 		// This frame's steps on the shared clock.
 		o_cb.eyeShift = reset ? float3() : a_instance.simEye - a_eye;
@@ -2743,7 +2754,7 @@ namespace Strands
 				const CardsToStrands::Vec3 at = skull + CardsToStrands::Vec3(k == 1 ? kStirRadius : 0.0f, k == 2 ? kStirRadius : 0.0f, k == 3 ? kStirRadius : 0.0f);
 				moved = std::max(moved, (after.Apply(at) - before.Apply(at)).Length());
 			}
-			const float share = std::clamp((moved / simFrame.deltaTime - kStirFrom) / (kStirFull - kStirFrom), 0.0f, 1.0f);
+			const float share = std::clamp((moved * (1.0f - simFrame.skipped) / simFrame.deltaTime - kStirFrom) / (kStirFull - kStirFrom), 0.0f, 1.0f);
 			const float rate = share > a_instance.stirred ? kStirRate : kStirSettleRate;
 			a_instance.stirred += (share - a_instance.stirred) * (1.0f - std::exp(-rate * simFrame.deltaTime));
 		}
@@ -2789,7 +2800,7 @@ namespace Strands
 			if (bodyMesh) {
 				queued.wantsBody = true;
 				bodyCollision->Request(a_instance.actorId, a_eye, reachCentre, reach, a_instance.distance, a_instance.isPlayer);
-				o_cb.bodyMinClearance = kBodyMinClearance * scale;
+				o_cb.bodyMinClearance = (asset.carried ? kBodyCardMinClearance : kBodyMinClearance) * scale;
 				o_cb.bodyMaxClearance = (asset.carried ? kBodyCardClearance : kBodyMaxClearance) * scale;
 			}
 		}
@@ -3122,6 +3133,7 @@ namespace Strands
 		cb.curlCoherence = asPainted ? kPaintedCurlCoherence : style.clumpStrength;
 		cb.curlAsPainted = asPainted;
 		cb.tucked = asset.grown ? std::min(kTucked + style.waveAmplitude + style.curlRadius, kMostTucked) : 0.0f;
+		cb.forward = a_instance.blended;
 		drawCB->Update(cb);
 
 		// A hair kept wholly as cards, or whose strands only carry them (it has no variant): only its cards.
@@ -3253,6 +3265,7 @@ namespace Strands
 		cb.gather = asset.grown ? (a_instance.fading ? 0.0f : a_instance.cardsGiveWay) : a_instance.cardStrands > 0 ? asset.cardsGiveWay :
 		                                                                                                              0.0f;
 		cb.grown = asset.grown > 0;
+		cb.forward = a_instance.blended;
 		const float strandPixels = asset.cardStrandWidth * a_instance.pixelsPerUnit;
 		cb.styled = Smoothstep(kStyledStrandPixels.x, kStyledStrandPixels.y, strandPixels);
 

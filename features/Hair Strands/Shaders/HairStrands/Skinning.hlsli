@@ -17,6 +17,7 @@
 #define HAIR_STRANDS_FLAG_CARD_FIELD 32   // every strand keeps off the kept cards' field (CardField.hlsli)
 #define HAIR_STRANDS_FLAG_GRID 64         // guides styled side by side pull each other along (t9)
 #define HAIR_STRANDS_FLAG_BODY_MOVES 128  // t5 holds the body's own moves over this frame: its field was built for it
+#define HAIR_STRANDS_FLAG_KEPT_OUT 256    // hair made for a physics mod, which would keep it out of the body: so is it here
 
 // Mirrors Strands::SkinCB (StrandRenderer.h).
 cbuffer SkinCB : register(b0)
@@ -29,7 +30,7 @@ cbuffer SkinCB : register(b0)
 	uint HeadBone;  // skin-instance bone the head is
 	uint Flags;
 	float SimWeight;  // 0: skinning only, 1: fully simulated
-	float Guidance;   // 0: targets ride the head rigidly, 1: every bone (SMP) moves them
+	float Inertia;    // 0 to 1: share of the head's accelerations hair lags behind
 
 	float3 EyeShift;  // camera of the stored simulation state - this frame's camera
 	uint Step;        // which of the frame's steps a dispatch simulates
@@ -64,13 +65,13 @@ cbuffer SkinCB : register(b0)
 	float3 Wind;     // units/s
 	float WindTime;  // seconds, wrapped: the gusts' phase
 
-	float Inertia;  // 0 to 1: share of the head's accelerations hair lags behind
 	uint ColliderCount;
-	uint ChainBoneBase;  // palette bones from here on are the joints of chains (hanging braids)
 	uint HistoryPoints;  // previously drawn prefix with valid skinned positions and normals; simulating, guides before this one start over
+	float FrameTime;     // seconds since the last frame, 0 while paused
+	float Stirred;       // 0 to 1: how far the actor's own movement has set its hair loose
 
 	float3 HeadFieldCentre;  // skin space: where the head field's directions start
-	float BodyMinClearance;  // units: the least a point is kept off the body (where its target lies closer)
+	float BodyMinClearance;  // units: how near the body hair is pressed
 
 	// Capsules, camera-relative: (end A, radius), (end B, unused). A sphere has A = B.
 	float4 Colliders[HAIR_STRANDS_MAX_COLLIDERS * 2];
@@ -89,17 +90,13 @@ cbuffer SkinCB : register(b0)
 
 	uint GuidePoints;        // points a guide is simulated with (CardsToStrands::GuideSampling)
 	float3 BodyMotionTexel;  // 1 / t5's cells per axis
-
-	float FrameTime;  // seconds since the last frame, 0 while paused
-	float Stirred;    // 0 to 1: how far the actor's own movement has set its hair loose
-	float2 SkinPad;
 };
 
 // The strands' points where strands are skinned; the guides', GuidePoints each, everywhere else.
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);
 // BoneCount 3x4 skin-to-world rows (translation relative to this frame's camera),
 // then BoneCount rows for the previous frame (relative to the previous frame's camera). The
-// skin instance's bones come first, then the joints of any chains (from ChainBoneBase).
+// skin instance's bones come first, then the joints of any chains (hanging braids).
 StructuredBuffer<float4> Palette : register(t1);
 StructuredBuffer<HairStrands::StrandInfo> Strands : register(t2);
 // The actor's head mesh, rigid on the head bone: per direction from HeadFieldCentre (an
@@ -116,10 +113,6 @@ SamplerState BodySampler : register(s0);  // linear, clamped
 
 namespace HairStrandsSkin
 {
-	// A point is never pushed deeper than its target already lies inside a collider, and never
-	// left deeper than this fraction of the collider's radius: the styled shape never collides.
-	static const float MinColliderDepth = 0.5;
-
 	float3x3 Inverse(float3x3 a_m)
 	{
 		const float3 c0 = cross(a_m[1], a_m[2]);
@@ -149,6 +142,9 @@ namespace HairStrandsSkin
 	}
 
 	// Skin-to-camera-relative transforms of a point, this frame and last, as the game skins the cards.
+	// They take it to its styled place, the simulation's target: long hair that its artist weighted to the
+	// spine keeps lying on the back while the head turns. The bones a physics mod adds go with the head
+	// (StrandRenderer::Skin), so what they do is not simulated twice.
 	void Skin(HairStrands::RestPoint a_rest, out float3x4 o_current, out float3x4 o_previous)
 	{
 		uint4 bones = uint4(a_rest.Bones01 & 0xFFFF, a_rest.Bones01 >> 16, a_rest.Bones23 & 0xFFFF, a_rest.Bones23 >> 16);
@@ -162,20 +158,6 @@ namespace HairStrandsSkin
 			o_current += LoadBone(bones[i], 0) * weights[i];
 			o_previous += LoadBone(bones[i], BoneCount * 3) * weights[i];
 		}
-	}
-
-	// The simulation's target: the styled shape carried by the head alone, moved towards the
-	// full skinning (SMP and any other bones) by Guidance. Hair skinned to the head only gets
-	// its full skinning either way. Hair growing from a hanging braid rides on its chain: by its
-	// weight on chain joints, the target is the full skinning whatever Guidance is. So does held
-	// hair, by its hold: an end tied into a bun or a braid goes where the cards it lies on go.
-	void TargetSkin(HairStrands::RestPoint a_rest, float3x4 a_current, float3x4 a_previous, out float3x4 o_current, out float3x4 o_previous)
-	{
-		const uint4 bones = uint4(a_rest.Bones01 & 0xFFFF, a_rest.Bones01 >> 16, a_rest.Bones23 & 0xFFFF, a_rest.Bones23 >> 16);
-		const float chain = dot(SkinWeights(a_rest), bones >= ChainBoneBase.xxxx ? 1.0 : 0.0);
-		const float follow = lerp(Guidance, 1.0, max(saturate(chain), Hold(a_rest)));
-		o_current = lerp(LoadBone(HeadBone, 0), a_current, follow);
-		o_previous = lerp(LoadBone(HeadBone, BoneCount * 3), a_previous, follow);
 	}
 
 	// The fractional guide point a_fraction of the way along a guide (CardsToStrands::GuideSampling::Index).
@@ -208,7 +190,7 @@ namespace HairStrandsSkin
 		return lengthSquared > 1e-12 ? a_v * rsqrt(lengthSquared) : a_fallback;
 	}
 
-	// a_rest: the guide point's place (skin space); a_styled: the head's axes (skin space to camera-relative).
+	// a_rest: the guide point's place (skin space); a_styled: how its bones turn it (skin space to camera-relative).
 	HairStrands::GuideJoint MakeJoint(HairStrands::GuidePoint a_point, float3 a_rest, float3x3 a_styled)
 	{
 		// The columns are what the guide's turn does to each of the head's axes.
@@ -291,24 +273,39 @@ namespace HairStrandsSkin
 		return MakeHeadFrame(LoadBone(HeadBone, a_base));
 	}
 
-	// How far a camera-relative point lies inside the head (skin units, 0 outside).
-	float HeadDepth(float3 a_p, HeadFrame a_head)
+	// The head's surface along a direction hair is styled in. Under the head's opening, where the neck is, it goes on
+	// as it is at the opening's rim, found by turning the direction up: hair styled across the rim lies at the same
+	// depth on either side of it, rather than in the head on one and far off it on the other.
+	static const uint RimSteps = 5;
+	static const float RimStep = 0.3;
+	static const float2 RimShare = float2(0.25, 0.75);  // of the crown's distance: a surface nearer than the first is the opening's, further than the second the head's
+	float StyledSurface(float3 a_direction)
 	{
-		const float3 q = mul(a_head.toSkin, a_p - a_head.origin) - HeadFieldCentre;
-		const float distance = length(q);
-		return distance > 1e-6 ? max(HeadSurface(q / distance) - distance, 0.0) : 0.0;
+		const float crown = HeadSurface(float3(0, 0, 1));
+		float surface = 0.0, open = 1.0;
+		[loop] for (uint k = 0; k < RimSteps && open > 0.0; ++k)
+		{
+			const float here = HeadSurface(SafeNormalize(a_direction + float3(0, 0, RimStep * k), float3(0, 0, 1)));
+			const float closed = smoothstep(RimShare.x * crown, RimShare.y * crown, here);
+			surface += open * closed * here;
+			open *= 1.0 - closed;
+		}
+		return surface + open * crown;
 	}
 
-	// Pushes a camera-relative point out of the head along the direction from the field's centre,
-	// to no less depth than a_targetDepth (its target's, from HeadDepth).
-	float3 CollideHead(float3 a_p, float a_targetDepth, HeadFrame a_head)
+	// Pushes a camera-relative point out of the head along the direction from the field's centre, to no
+	// less depth than its styled place a_target has.
+	float3 CollideHead(float3 a_p, float3 a_target, HeadFrame a_head)
 	{
 		const float3 q = mul(a_head.toSkin, a_p - a_head.origin) - HeadFieldCentre;
 		const float distance = length(q);
 		const float3 direction = SafeNormalize(q, float3(0, 0, 1));
 		const float surface = HeadSurface(direction);
-		const float allowed = max(surface - a_targetDepth, surface * MinColliderDepth);
-		if (!(surface > 0.0) || distance >= allowed)
+		if (distance >= surface)
+			return a_p;
+		const float3 styled = mul(a_head.toSkin, a_target - a_head.origin) - HeadFieldCentre;
+		const float allowed = surface - max(StyledSurface(SafeNormalize(styled, float3(0, 0, 1))) - length(styled), 0.0);
+		if (distance >= allowed)
 			return a_p;
 		return a_head.origin + mul(a_head.fromSkin, HeadFieldCentre + direction * allowed);
 	}
@@ -374,13 +371,42 @@ namespace HairStrandsSkin
 		return motion.w > MinBodyWeight ? motion.xyz / motion.w : root;
 	}
 
-	// How far off the body a point whose target is a_target is kept: as far as its target lies (its
-	// styled shape rests where it is styled) but no less than BodyMinClearance and no more than
-	// BodyMaxClearance (a target inside the body or what it wears rests BodyMinClearance outside it).
+	// How far the surface near camera-relative point a_p, where it ends the frame, has moved over it.
+	float3 BodyMoveTo(float3 a_p)
+	{
+		// The root's move is that of what starts at a point: its turn and scale undone, from where this started.
+		const float3x3 turn = float3x3(BodyRootMove[0].xyz + float3(1, 0, 0), BodyRootMove[1].xyz + float3(0, 1, 0), BodyRootMove[2].xyz + float3(0, 0, 1));
+		const float3 root = a_p - mul(a_p - float3(BodyRootMove[0].w, BodyRootMove[1].w, BodyRootMove[2].w), turn) / dot(turn[0], turn[0]);
+		const float3 cell = BodyCell(a_p);
+		if (!(Flags & HAIR_STRANDS_FLAG_BODY_MOVES) || any(cell < 0.5) || any(cell > BodyGridSize - 0.5))
+			return root;
+		const float4 motion = BodyMotion.SampleLevel(BodySampler, cell * BodyMotionTexel, 0);
+		return motion.w > MinBodyWeight ? motion.xyz / motion.w : root;
+	}
+
+	// Hair that lies a little in what it touches is left there: put out of it point by point, it would
+	// take on every seam and strap it passes over. A contact starts gently over this much (units), and
+	// what is left of it is shared along the hair (ContactSpread): something narrow sinks into the
+	// hair, something broad or deep lifts the hair over it in one bend.
+	static const float ContactEase = 0.6;
+	static const float ContactSpread = 2.2;  // units along the hair
+
+	// How far a point a_depth beyond where it is kept is put back: all the way from ContactEase on.
+	float Ease(float a_depth)
+	{
+		return a_depth * smoothstep(0.0, ContactEase, a_depth);
+	}
+
+	// How far off the body hair whose target is a_target is kept: as far as it is styled, BodyMaxClearance at
+	// most. Hair styled inside it (a shoulder, a strap, armour) stays as deep as that (negative): lifted
+	// out point by point, its ends would stand off the shoulder in rags. But hair made for a physics mod is
+	// styled without regard to the body, for the mod to lay it on: all of it is kept BodyMinClearance off at least.
 	float BodyClearance(float3 a_target)
 	{
 		float distance;
-		return BodyDistance(a_target, distance) ? clamp(distance, BodyMinClearance, BodyMaxClearance) : BodyMaxClearance;
+		if (!BodyDistance(a_target, distance))
+			return BodyMaxClearance;
+		return min((Flags & HAIR_STRANDS_FLAG_KEPT_OUT) ? max(distance, BodyMinClearance) : distance, BodyMaxClearance);
 	}
 
 	// How far a point is believed to lie a_distance off the body, 0 to 1. Deep inside, the field is
@@ -393,14 +419,33 @@ namespace HairStrandsSkin
 		return smoothstep(-BodyTrust, -0.4 * BodyTrust, a_distance);
 	}
 
-	// Keeps camera-relative point io_p a_clearance off the body (BodyClearance) as far as it is
-	// believed to be nearer: back along BodyNormal. The field is this frame's; a_ahead is the
-	// surface's move from the point's time to the frame's end (from BodyMove).
-	void CollideBody(inout float3 io_p, float3 a_ahead, float a_clearance)
+	// Of the distance hair is kept off the body, what is left of it however hard it is pressed there.
+	static const float PressedClearance = 0.4;
+	static const uint BodySteps = 3;  // it is put back there in
+
+	// What puts hair that follows its guides to a_p back off the body, a_clearance off it (BodyClearance). Hair
+	// lying on hair is pressed together there, never through it: the deeper it lies, the nearer the body
+	// it is kept, but no nearer than BodyMinClearance unless it is styled so. It is only placed, not
+	// thrown, so it is believed to be in the body deeper than a guide is (BodyBelief). To be shared
+	// along the hair (ContactSpread).
+	float3 OffBody(float3 a_p, float a_clearance)
 	{
 		float distance;
-		if (BodyDistance(io_p + a_ahead, distance) && distance < a_clearance)
-			io_p += BodyNormal(io_p + a_ahead, distance) * ((a_clearance - distance) * BodyBelief(distance));
+		if (!BodyDistance(a_p, distance) || distance >= a_clearance)
+			return 0;
+		const float pressed = min(max(a_clearance * PressedClearance, BodyMinClearance), a_clearance);
+		const float kept = a_clearance > 0.0 ? lerp(pressed, a_clearance, exp((distance - a_clearance) / a_clearance)) : a_clearance;
+		const float off = distance + Ease(kept - distance);
+		const float belief = smoothstep(-3.0 * BodyTrust, -1.8 * BodyTrust, distance);
+		// Over a fold or a ridge the way out turns on the way: gone again from where the last step led.
+		float3 push = 0;
+		[loop] for (uint k = 0; k < BodySteps && distance < off; ++k)
+		{
+			push += BodyNormal(a_p + push, distance, 1.0) * (off - distance);
+			if (!BodyDistance(a_p + push, distance))
+				break;
+		}
+		return push * belief;
 	}
 }
 

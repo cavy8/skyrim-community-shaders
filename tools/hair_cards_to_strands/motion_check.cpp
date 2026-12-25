@@ -56,6 +56,16 @@ namespace
 		return affine;
 	}
 
+	/** a_t of the way from one transform to the other, as skinning blends its bones. */
+	Affine Blend(const Affine& a_from, const Affine& a_to, float a_t)
+	{
+		Affine blend;
+		for (int r = 0; r < 3; ++r)
+			for (int k = 0; k < 4; ++k)
+				blend.rows[r][k] = a_from.rows[r][k] + (a_to.rows[r][k] - a_from.rows[r][k]) * a_t;
+		return blend;
+	}
+
 	/** Guides of one shape, simulated along a path of the head. */
 	struct Lock
 	{
@@ -66,11 +76,12 @@ namespace
 		StrandMotion motion;
 		HeadShape head;
 		Vec3 wind;
+		bool spine = false;         // skinned to the head down to the neck, and from the shoulders on to a spine that moves with it but does not turn
 		std::vector<Capsule> body;  // styled with the head in the bind pose, and carried as the path's move carries it
 
 		StrandSimulator sim;
 		SimClock clock;
-		std::vector<Vec3> targets, previous;
+		std::vector<Vec3> targets, previous, ups;
 		Affine pose;
 		Vec3 bodyMove;
 		float time = 0.0f;
@@ -82,7 +93,7 @@ namespace
 			if (std::exchange(sampled, false))
 				Sample();
 			pose = Pose(a_path(0.0f));
-			Skin(pose, targets);
+			Skin(pose, a_path(0.0f).move, targets);
 			sim.Reset(rest, hold, points, targets.data());
 			clock.Reset();
 			time = stretch = 0.0f;
@@ -106,11 +117,17 @@ namespace
 			hold = std::move(holds);
 			points = guidePoints;
 		}
-		void Skin(const Affine& a_pose, std::vector<Vec3>& o_points) const
+		void Skin(const Affine& a_pose, const Vec3& a_move, std::vector<Vec3>& o_points)
 		{
 			o_points.resize(rest.size());
-			for (size_t i = 0; i < rest.size(); ++i)
-				o_points[i] = a_pose.Apply(rest[i]);
+			ups.resize(rest.size());
+			const Affine still = Pose({ a_move });
+			for (size_t i = 0; i < rest.size(); ++i) {
+				const float t = spine ? std::clamp((rest[i].z - 104.0f) / 14.0f, 0.0f, 1.0f) : 1.0f;
+				const Affine skin = Blend(still, a_pose, t * t * (3.0f - 2.0f * t));
+				o_points[i] = skin.Apply(rest[i]);
+				ups[i] = skin.ApplyLinear(Vec3(0.0f, 0.0f, 1.0f)).Normalized();
+			}
 		}
 		void Frame(const Path& a_path, float a_dt)
 		{
@@ -119,8 +136,9 @@ namespace
 			StrandSimulator::Pose now;
 			now.previousHead = pose;
 			now.head = pose = Pose(a_path(time));
-			Skin(pose, targets);
+			Skin(pose, a_path(time).move, targets);
 			now.targets = targets.data();
+			now.ups = ups.data();
 			now.previousTargets = previous.data();
 			now.headShape = head.surface ? &head : nullptr;
 			std::vector<Capsule> before, after;
@@ -222,6 +240,28 @@ int main()
 			locks[k].Run(kStill, 5.0f);
 			Expect(names[k], locks[k].Offset(), 0.0f, 0.03f);
 		}
+	}
+	{
+		// Long hair skinned to the spine from the shoulders on stays on the back while the head looks round and
+		// down, and swings no less than other hair does when the whole body moves.
+		const Path look = [](float t) { const float s = std::min(t, 1.0f); return Move{ {}, 0.96f * s, 0.35f * s }; };
+		Lock lock = Hanging(34.0f, 24);
+		lock.spine = true;
+		lock.Start(look);
+		lock.Run(look, 6.0f);
+		Expect("rest, on the back of a turned head: moves", lock.Offset(), 0.0f, 1.0f);
+		const Path step = [](float t) { return Move{ Vec3(0.0f, 6.0f * std::sin(4.0f * std::min(t, 2.0f)), 0.0f) }; };
+		float swing[2]{};
+		for (int k = 0; k < 2; ++k) {
+			Lock other = Hanging(34.0f, 24);
+			other.spine = k == 1;
+			other.Start(step);
+			for (int i = 0; i < 120; ++i) {
+				other.Frame(step, 1.0f / 60.0f);
+				swing[k] = std::max(swing[k], other.Tip().Length());
+			}
+		}
+		Expect("skinned to the spine: swings, against the head's", swing[1] / swing[0], 0.95f, 1.05f);
 	}
 	{
 		// A limp hanging chain swings with a period of 2 pi / (1.2024 sqrt(g / L)): the first root of J0, over two.
@@ -365,7 +405,7 @@ int main()
 			}
 			Expect(c.name, swing, 0.2f, c.swing);
 			Expect("  inside the head", inside, -100.0f, 0.35f);
-			Expect("  stretch", lock.stretch, 0.0f, 0.03f);
+			Expect("  stretch", lock.stretch, 0.0f, 0.0505f);  // what a contact may draw it, kContactSlack
 		}
 	}
 	{
@@ -485,6 +525,79 @@ int main()
 			}
 		}
 		Expect("cohesion: neighbours part, against without", apart[1] / apart[0], 0.0f, 0.6f);
+	}
+	{
+		// Curls tighter than a guide's points can follow: guided down their middle, not from one side to the other. A
+		// ring keeps its points apart.
+		const auto sharpest = [](bool a_ring) {
+			std::array<Vec3, 32> strand;
+			std::array<float, 32> hold{};
+			for (int i = 0; i < 32; ++i) {
+				const float t = static_cast<float>(i) / 31.0f, turn = t * (a_ring ? 1.0f : 7.0f) * 2.0f * kPi;
+				strand[i] = Vec3(2.0f * std::cos(turn), 2.0f * std::sin(turn), a_ring ? 0.0f : -30.0f * t);
+			}
+			std::array<Vec3, GuideSampling::kMaxPoints> points;
+			std::array<float, GuideSampling::kMaxPoints> holds;
+			const uint32_t n = a_ring ? GuideSampling::kMinPoints : GuideSampling::kMaxPoints;
+			GuideSampling::Sample(strand.data(), hold.data(), 32, n, points.data(), holds.data());
+			float turn = 0.0f, shortest = 1e9f;
+			for (uint32_t k = 3; k + 1 < n; ++k) {
+				const Vec3 a = points[k] - points[k - 1], b = points[k + 1] - points[k];
+				turn = std::max(turn, std::acos(std::clamp(a.Normalized().Dot(b.Normalized()), -1.0f, 1.0f)) * 180.0f / kPi);
+				shortest = std::min({ shortest, a.Length(), b.Length() });
+			}
+			return a_ring ? shortest : turn;
+		};
+		Expect("tight curls: a guide's sharpest turn, degrees", sharpest(false), 0.0f, 50.0f);
+		Expect("a ring: a guide's shortest segment", sharpest(true), 0.2f, 100.0f);
+	}
+	{
+		// Styled in the neck, across the rim of the head's opening, and deep in the head: it lies as styled.
+		float moved = 0.0f;
+		for (int c = 0; c < 2; ++c) {
+			Lock lock;
+			lock.points = 24;
+			for (int i = 0; i < 24; ++i) {
+				const float t = static_cast<float>(i) / 23.0f;
+				lock.rest.push_back(kSkull + (c ? Vec3(-4.0f + 8.0f * t, 1.0f, 2.0f) : Vec3(0.0f, -5.5f + 1.5f * t, 2.0f - 9.0f * t)));
+			}
+			lock.head = { kSkull, [](const Vec3& a_d) { return a_d.z < -0.5f ? 0.0f : 7.4f; } };
+			const Path still = [](float) { return Move{}; };
+			lock.Start(still);
+			for (int i = 0; i < 60; ++i) {
+				lock.Frame(still, 1.0f / 60.0f);
+				moved = std::max(moved, lock.Offset());
+			}
+		}
+		Expect("styled in the head and under its opening: leaves its place", moved, 0.0f, 0.1f);
+	}
+	{
+		// A quarter turn on the spot, out of a turn the other way from one frame to the next, at few and uneven frames
+		// a second and with a frame of 200 ms in it: hair may lag, but swings no further than at a steady 60.
+		const Path turn = [](float t) { return Move{ Vec3(60.0f * std::clamp(t - 0.5f, 0.0f, 0.36f), 0.0f, 0.0f), t < 0.5f ? 0.5f * kPi : std::min((t - 0.5f) * 4.36f, 0.5f * kPi) }; };
+		const Path run = [](float t) { return Move{ Vec3(0.0f, 300.0f * std::max(t - 0.5f, 0.0f), 0.0f) }; };
+		const auto furthest = [&](const Path& a_path, float a_fps, float a_hitchAt) {
+			Lock lock = Hanging(30.0f, 24);
+			lock.Start(a_path);
+			float worst = 0.0f;
+			while (lock.time < 2.5f) {
+				const float dt = 1.0f / a_fps;
+				lock.Frame(a_path, lock.time <= a_hitchAt && lock.time + dt > a_hitchAt ? 0.2f : dt);
+				worst = std::max(worst, lock.Offset());
+			}
+			return worst;
+		};
+		const float steady = furthest(turn, 60.0f, 9.0f);
+		float worst = 0.0f;
+		for (const float fps : { 7.0f, 11.0f, 14.0f, 19.0f, 23.0f, 28.0f, 30.0f, 36.0f, 41.0f, 53.0f })
+			worst = std::max(worst, furthest(turn, fps, 9.0f));
+		Expect("a turn at 7 to 53 fps: swing against 60", worst / steady, 0.0f, 1.25f);
+		worst = 0.0f;
+		for (const float at : { 0.45f, 0.55f, 0.65f, 0.75f })
+			for (const float fps : { 60.0f, 30.0f })
+				worst = std::max(worst, furthest(turn, fps, at));
+		Expect("a frame of 200 ms in the turn: swing against none", worst / steady, 0.0f, 1.1f);
+		Expect("a frame of 200 ms in a run: swing against none", furthest(run, 60.0f, 1.5f) / furthest(run, 60.0f, 9.0f), 0.0f, 1.1f);
 	}
 	std::printf("%s\n", failures ? "FAILED" : "all passed");
 	return failures ? 1 : 0;

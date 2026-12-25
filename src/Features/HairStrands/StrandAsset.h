@@ -29,7 +29,7 @@ namespace Strands
 		float random;    // uniform [0, 1), stable per strand
 		uint32_t guide;  // the simulated strand this one follows most (itself for a guide)
 		float clumpRandom;
-		float width;                  // relative: scales the style's root and tip widths (1 for converted hair; the designer's Set Thickness)
+		float width;                  // relative: scales the style's root and tip widths (1 for converted hair; the designer's Set Thickness); below 0: as much, but it starts in the open (GrowStrands)
 		uint32_t curl = 0xFFFFFFFFu;  // how curly the cards are painted along it (CardsToStrands::Strand::curl), four unorm8 from root to tip
 		float curlShift = 0.0f;       // added to the distance its waves and curls are drawn from (CardsToStrands::Strand::curlShift)
 		uint32_t nearGuides = 0;      // two more guides it follows, 16 bits each,
@@ -86,7 +86,7 @@ namespace Strands
 		uint32_t indexCount = 0;
 	};
 
-	/** @brief What moves a vertex of a lock: two of StrandAssetData::cardVertices along the lock, or itself. */
+	/** @brief What moves a vertex of a lock: two of StrandAssetData::cardVertices, along the lock or of the card it was cut from, or itself. */
 	struct LockPlace
 	{
 		uint32_t vertex = 0;

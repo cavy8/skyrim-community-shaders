@@ -71,10 +71,13 @@ namespace Strands
 		float previousWidthScale;
 		float previousMinWidthPerDistance;
 		uint32_t curlAsPainted;
-		float tucked;  // units: how far behind the hair's cards strands that lie as styled are drawn
+		float tucked;  // units: how far behind the hair's cards strands are drawn as they come loose
+
+		uint32_t forward;  // 1: the hair's cards are blended, and so lit forward
+		float3 pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(StrandDrawCB);
-	static_assert(sizeof(StrandDrawCB) == 96);
+	static_assert(sizeof(StrandDrawCB) == 112);
 
 	/** @brief Mirrors cbuffer CardDraw (b7) in HairStrands/CardLighting.hlsl. */
 	struct alignas(16) CardDrawCB
@@ -90,7 +93,8 @@ namespace Strands
 		float gather;           // how far cards give way to their strands where the hair has moved; 1: altogether
 		float styled;           // how much of their width strands have where it has not
 		uint32_t grown;         // 1: to strands that grow under them, only where those do
-		float2 pad;
+		uint32_t forward;       // 1: the hair's cards are blended, and so lit forward
+		float pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(CardDrawCB);
 	static_assert(sizeof(CardDrawCB) == 80);
@@ -128,14 +132,15 @@ namespace Strands
 	{
 		enum Flags : uint32_t
 		{
-			kFollow = 1,      // strands follow their simulated guides
-			kReset = 2,       // guides restart from their targets
-			kCollide = 4,     // guides keep out of the colliders
-			kHeadField = 8,   // every strand keeps out of the head field (t4)
-			kBodyField = 16,  // every strand keeps off the body's distance field (t5, t6)
-			kCardField = 32,  // every strand keeps off the kept cards' field (b1, t7, t8)
-			kGrid = 64,       // guide interaction grid (t9)
-			kBodyMoves = 128  // t5 holds the body's own moves over this frame
+			kFollow = 1,       // strands follow their simulated guides
+			kReset = 2,        // guides restart from their targets
+			kCollide = 4,      // guides keep out of the colliders
+			kHeadField = 8,    // every strand keeps out of the head field (t4)
+			kBodyField = 16,   // every strand keeps off the body's distance field (t5, t6)
+			kCardField = 32,   // every strand keeps off the kept cards' field (b1, t7, t8)
+			kGrid = 64,        // guide interaction grid (t9)
+			kBodyMoves = 128,  // t5 holds the body's own moves over this frame
+			kKeptOut = 256     // hair made for a physics mod: kept out of the body even where it is styled in it
 		};
 
 		uint32_t pointCount;
@@ -146,7 +151,7 @@ namespace Strands
 		uint32_t headBone;
 		uint32_t flags;
 		float simWeight;
-		float guidance;
+		float inertia;
 
 		float3 eyeShift;
 		uint32_t step;
@@ -181,10 +186,10 @@ namespace Strands
 		float3 wind;  // units/s
 		float windTime;
 
-		float inertia;
 		uint32_t colliderCount;
-		uint32_t chainBoneBase;  // palette bones from here on are chain joints (hanging braids)
 		uint32_t historyPoints;  // guides before this one start over
+		float frameTime;         // seconds since the last frame, 0 while paused
+		float stirred;           // 0 to 1: how far the actor's own movement has set its hair loose
 
 		float3 headFieldCentre;  // skin space
 		float bodyMinClearance;  // units
@@ -201,13 +206,9 @@ namespace Strands
 
 		uint32_t guidePoints;  // points a guide is simulated with
 		float3 bodyMotionTexel;
-
-		float frameTime;  // seconds since the last frame, 0 while paused
-		float stirred;    // 0 to 1: how far the actor's own movement has set its hair loose
-		float2 pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SkinCB);
-	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 160);
+	static_assert(sizeof(SkinCB) == 224 + kMaxColliders * 64 + 144);
 
 	/** @brief Whose hair it is: each has a look of its own. */
 	enum class ActorGroup : uint32_t

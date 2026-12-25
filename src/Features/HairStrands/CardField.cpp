@@ -248,15 +248,16 @@ namespace Strands
 		view.trust = kOutsideBand * field.cellSize;
 		view.cellSize = field.cellSize;
 		view.moves = field.motion ? 1u : 0u;
-		// The head's move over the frame, as a camera-relative point's: R (p - o0) + o1 - p, R = A1 A0^T.
+		// The head's move over the frame, as that of what ends it at camera-relative point p, where the field is:
+		// p - (R (p - o1) + o0), R = A0 A1^T.
 		const float3 jump = head.origin - before.origin;
 		if (jump.Length() <= kMaxMotion * head.scale) {
 			const auto axis = [](const float3& a_v, int a_r) { return a_r == 0 ? a_v.x : (a_r == 1 ? a_v.y : a_v.z); };
 			for (int r = 0; r < 3; ++r) {
 				float3 row;
 				for (int k = 0; k < 3; ++k)
-					row += before.axes[k] * axis(head.axes[k], r);
-				view.rootMove[r] = { row.x - (r == 0 ? 1.0f : 0.0f), row.y - (r == 1 ? 1.0f : 0.0f), row.z - (r == 2 ? 1.0f : 0.0f), axis(head.origin, r) - row.Dot(before.origin) };
+					row += head.axes[k] * axis(before.axes[k], r);
+				view.rootMove[r] = { (r == 0 ? 1.0f : 0.0f) - row.x, (r == 1 ? 1.0f : 0.0f) - row.y, (r == 2 ? 1.0f : 0.0f) - row.z, row.Dot(head.origin) - axis(before.origin, r) };
 			}
 		}
 		o_view.motion = field.motion;

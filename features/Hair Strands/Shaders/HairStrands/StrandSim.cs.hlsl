@@ -76,9 +76,10 @@ namespace HairStrandsSim
 	static const float CrossingSlack = 0.4;       // units: how much further off the surface than the step between them two such places may read
 	static const float CrossingTurn = -0.3;       // the cosine between the normals either side of a surface: below this
 	static const uint LayPushes = 4;              // how often a point laid over the body is put out of it, at most
-	static const float SunkDepth = 0.7;           // of BodyTrust: a point deeper in the body than this is sunk
-	static const float SunkSteps = 60.0;          // for this long: its strand is laid out over the body anew,
-	static const float SunkAtFirst = 4.0;         // and after no longer than this just after a restart: what is worn may come a few frames late
+	static const float SunkDepth = 0.7;           // of BodyTrust: a point this much deeper in the body than it is styled is sunk
+	static const float LiftedPlace = 0.4;         // units: hair this near its styled place lies as it is styled, whatever of it is in the body
+	static const float SunkSteps = 60.0;          // for this long: its strand goes back to its styled place (LayOut),
+	static const float SunkAtFirst = 4.0;         // and hair kept out of the body after no longer than this just after a restart: what is worn may come a few frames late
 	static const uint CheckEvery = 4;             // steps between a guide's looks for whether it lies stuck or sunk, a thread group at a time
 	static const float StillWind = 40.0;          // units/s: in more wind than this, its own or from running, none is stuck
 	static const float Stirred = 0.8;             // units/s: the change of the root's speed in a step that sets hair going,
@@ -86,17 +87,18 @@ namespace HairStrandsSim
 	static const float WindPeriod = 200.0;        // seconds (SimClock::kWindPeriod steps)
 
 	// The rod: one guide's points, relative to where its root was at the start of the step.
-	static float3 X[MAX_POINTS];        // position
-	static float3 V[MAX_POINTS];        // velocity
-	static float3 Old[MAX_POINTS];      // position at the start of the substep
-	static float3 From[MAX_POINTS];     // the targets at the start of the step,
-	static float3 To[MAX_POINTS];       // and at its end
-	static float4 Edge[MAX_POINTS];     // the styled segment from the point to the next: its direction, its length
-	static float4 Mass[MAX_POINTS];     // mass, what the tensions see of its inverse (0 if pinned), the pull to the target (1/s^2), the damping relative to it (1/s)
-	static float Bend[MAX_POINTS];      // the bending stiffness at the point, 0 at the ends
-	static float4 Support[MAX_POINTS];  // what the head holds the styled shape up with (an acceleration), and the styled tension of the segment to the next point
-	static float3 Set[MAX_POINTS];      // the moment the strand's own set holds it up with
-	static float3 Pull[MAX_POINTS];     // the neighbours', an acceleration
+	static float3 X[MAX_POINTS];         // position
+	static float3 V[MAX_POINTS];         // velocity
+	static float3 Old[MAX_POINTS];       // position at the start of the substep
+	static float3 From[MAX_POINTS];      // the targets at the start of the step,
+	static float3 To[MAX_POINTS];        // and at its end
+	static float4 Edge[MAX_POINTS];      // the styled segment from the point to the next: its direction, its length
+	static float4 Mass[MAX_POINTS];      // mass, what the tensions see of its inverse (0 if pinned), the pull to the target (1/s^2), the damping relative to it (1/s)
+	static float Bend[MAX_POINTS];       // the bending stiffness at the point, 0 at the ends
+	static float3x3 Styled[MAX_POINTS];  // how the point's bones turn it from how it was styled: the head's turn, or on the back the spine's
+	static float4 Support[MAX_POINTS];   // what the head holds the styled shape up with (an acceleration), and the styled tension of the segment to the next point
+	static float3 Set[MAX_POINTS];       // the moment the strand's own set holds it up with
+	static float3 Pull[MAX_POINTS];      // the neighbours', an acceleration
 	static float3 Rhs[MAX_POINTS];
 	static float3x3 One[MAX_POINTS];      // SolveBends: what ties the point to the next, over its own inverse diagonal,
 	static float3x3 Two[MAX_POINTS];      // and to the one after
@@ -109,6 +111,13 @@ namespace HairStrandsSim
 	int RodPoints()
 	{
 		return min(GuidePoints, MAX_POINTS);
+	}
+
+	// The way that was up when the point was styled, as its bones turn it. Hair that lies on the back while
+	// the head tilts hangs as it was styled to.
+	float3 Up(uint a_i)
+	{
+		return HairStrandsSkin::SafeNormalize(float3(Styled[a_i][0].z, Styled[a_i][1].z, Styled[a_i][2].z), float3(0, 0, 1));
 	}
 
 	bool Pinned(uint a_i)
@@ -199,9 +208,9 @@ namespace HairStrandsSim
 
 	// Point a_i's share of holding the styled shape up, a_segment being the one it hangs by, towards
 	// a_away's other end; io_below is the pull of what hangs from it. See Prepare.
-	void Hang(uint a_i, uint a_segment, float3 a_away, float a_mostSet, float3 a_up, inout float3 io_below)
+	void Hang(uint a_i, uint a_segment, float3 a_away, float a_mostSet, inout float3 io_below)
 	{
-		float3 load = io_below - a_up * (Gravity * Mass[a_i].x);
+		float3 load = io_below - Up(a_i) * (Gravity * Mass[a_i].x);
 		if (a_mostSet > 0.0) {
 			load -= Set[a_i] * BendRow(a_i, a_i);
 			if (int(a_i) + 1 < RodPoints())
@@ -222,9 +231,8 @@ namespace HairStrandsSim
 		Support[a_i].xyz = -load / Mass[a_i].x;
 	}
 
-	// The parts that stay the same over the step. Mass[].x holds the points' holds on entry; a_up is
-	// the way that was up when the hair was styled, as the head is turned.
-	void Prepare(float3 a_up, float a_h, float a_stiffness)
+	// The parts that stay the same over the step. Mass[].x holds the points' holds on entry.
+	void Prepare(float a_h, float a_stiffness)
 	{
 		int i;
 		const int n = RodPoints();
@@ -288,16 +296,16 @@ namespace HairStrandsSim
 				{
 					if (Pinned(k))
 						break;
-					if (dot(To[k] - To[lowest], a_up) < 0.0)
+					if (dot(To[k] - To[lowest], Up(k)) < 0.0)
 						lowest = k;
 				}
 				below = 0;
 				[loop] for (k = lowest + 1; k < last; ++k)
-					Hang(k, k, -Edge[k].xyz, 0.0, a_up, below);
+					Hang(k, k, -Edge[k].xyz, 0.0, below);
 				below = 0;
 			}
 			if (last == n || i <= lowest)
-				Hang(i, i - 1, Edge[i - 1].xyz, last == n ? MaxSet : 0.0, a_up, below);
+				Hang(i, i - 1, Edge[i - 1].xyz, last == n ? MaxSet : 0.0, below);
 		}
 	}
 
@@ -517,7 +525,7 @@ namespace HairStrandsSim
 	};
 
 	// Where the frame starts from: a point of last frame taken along by what of the head's turn is too
-	// fast for hair to lag behind.
+	// fast for hair to lag behind, and by its move in what of a long frame is not simulated.
 	float3 Excess(float3 a_p)
 	{
 		return ExcessTo + HairStrandsSkin::Rotate(ExcessTurn, a_p - ExcessFrom);
@@ -526,7 +534,7 @@ namespace HairStrandsSim
 	// A surface's move over the frame from there, given all of it: a_move, ending at a_end.
 	float3 MoveAfterExcess(float3 a_end, float3 a_move)
 	{
-		return ExcessTurn.w < 1.0 ? a_end - Excess(a_end - a_move) : a_move;
+		return ExcessTurn.w < 1.0 || any(ExcessFrom != ExcessTo) ? a_end - Excess(a_end - a_move) : a_move;
 	}
 
 	// The point of last frame that Excess takes to a_p.
@@ -542,9 +550,11 @@ namespace HairStrandsSim
 		return lengthSquared > 1e-12 ? a_a + d * saturate(dot(a_p - a_a, d) / lengthSquared) : a_a;
 	}
 
-	// Out of the capsules, but no further out than the styled place lies and never nearer the axis
-	// than half a radius. a_f is how far through the frame the substep ends, a_shift where the
-	// surface is to the point (Jump).
+	// Hair made for a physics mod is kept this share of a capsule's radius off its axis, wherever it is styled.
+	static const float KeptOutDepth = 0.5;
+
+	// Out of the capsules, but no further out than the styled place lies. a_f is how far through the
+	// frame the substep ends, a_shift where the surface is to the point (Jump).
 	void CollideCapsules(uint a_i, inout float3 io_p, float3 a_target, float a_f, float3 a_shift, inout Contact io_contact)
 	{
 		[loop] for (uint c = 0; c < ColliderCount; ++c)
@@ -552,7 +562,7 @@ namespace HairStrandsSim
 			const float3 moveA = Colliders[c * 2].xyz - PreviousColliders[c * 2].xyz, moveB = Colliders[c * 2 + 1].xyz - PreviousColliders[c * 2 + 1].xyz;
 			const float3 a = PreviousColliders[c * 2].xyz + moveA * a_f + a_shift, b = PreviousColliders[c * 2 + 1].xyz + moveB * a_f + a_shift;
 			const float radius = Colliders[c * 2].w;
-			const float allowed = max(min(radius, distance(a_target, ClosestOnSegment(a_target, a, b))), radius * HairStrandsSkin::MinColliderDepth);
+			const float allowed = max(min(radius, distance(a_target, ClosestOnSegment(a_target, a, b))), (Flags & HAIR_STRANDS_FLAG_KEPT_OUT) ? KeptOutDepth * radius : 0.0);
 			const float3 nearest = ClosestOnSegment(io_p, a, b);
 			const float3 away = io_p - nearest;
 			const float off = length(away);
@@ -579,7 +589,7 @@ namespace HairStrandsSim
 		float3 normal = HairStrandsSkin::BodyNormal(io_p + ahead, distance);
 		if (belief <= 0.0 || !any(normal != 0))
 			return;
-		const float3 surfaceMove = (MoveAfterExcess(io_p + ahead, HairStrandsSkin::BodyMove(io_p + ahead, 1.0)) * StepFraction - Jump[a_i]) / Substeps;
+		const float3 surfaceMove = (MoveAfterExcess(io_p + ahead, HairStrandsSkin::BodyMoveTo(io_p + ahead)) * StepFraction - Jump[a_i]) / Substeps;
 		const float3 start = a_start + surfaceMove;
 		const float climb = ClimbSpeed * StepTime / Substeps;
 		float push = belief * min(a_clearance - distance, max(dot(start - io_p, normal), 0.0) + climb);
@@ -633,15 +643,12 @@ namespace HairStrandsSim
 		io_contact.SurfaceMove = surfaceMove;
 	}
 
-	// Whether the body has left the place of a point styled at a_target (this frame's) free.
-	bool OpenPlace(float3 a_target, bool a_body)
+	// Whether the capsules leave the place of a point styled at a_target (this frame's) free.
+	bool OpenPlace(float3 a_target)
 	{
 		bool open = true;
 		[loop] for (uint c = 0; c < ColliderCount; ++c)
 			open = open && distance(a_target, ClosestOnSegment(a_target, Colliders[c * 2].xyz, Colliders[c * 2 + 1].xyz)) > 0.95 * Colliders[c * 2].w;
-		float distance;
-		if (a_body && HairStrandsSkin::BodyDistance(a_target, distance))
-			open = open && distance > 0.0;
 		return open;
 	}
 
@@ -673,6 +680,7 @@ namespace HairStrandsSim
 		return through;
 	}
 
+	static float Clearance[MAX_POINTS];  // how far off the body each point is kept (HairStrandsSkin::BodyClearance)
 	static float3 Laid[MAX_POINTS];
 
 	// a_p, put the shortest way out of the body and a_clearance off it.
@@ -684,38 +692,39 @@ namespace HairStrandsSim
 		return a_p;
 	}
 
-	// The strand laid out (Laid) as it is styled at a_target, but over the body and not through it.
-	// What is styled in the body goes the shortest way out of it. What leads there through the gap
+	// The strand laid out (Laid) as it is styled at a_target; one kept out of the body, over it and not through
+	// it. What is styled in the body goes the shortest way out of it. What leads there through the gap
 	// between a neck and a collar comes out over the collar with it: from the tip back, no segment may
 	// lead through a surface. The points it is held by stay in their places.
-	void LayOut(float3 a_target[MAX_POINTS], float a_hold[MAX_POINTS], bool a_body)
+	void LayOut(float3 a_target[MAX_POINTS], float a_hold[MAX_POINTS], bool a_keptOut)
 	{
 		const int n = RodPoints();
 		int i;
 		[loop] for (i = 0; i < MAX_POINTS; ++i)
 			Laid[i] = a_target[i];
-		if (!a_body)
-			return;
-		[loop] for (i = 2; i < n; ++i)
+		[branch] if (a_keptOut)
 		{
-			if (a_hold[i] < PinnedHold)
-				Laid[i] = OutOfBody(a_target[i], HairStrandsSkin::BodyClearance(a_target[i]));
-		}
-		[loop] for (i = n - 2; i >= 2; --i)
-		{
-			float3 normal;
-			float distance;
-			if (a_hold[i] < PinnedHold && ThroughBody(Laid[i + 1], Laid[i], normal) && HairStrandsSkin::BodyDistance(Laid[i], distance))
-				Laid[i] += normal * (abs(distance) + HairStrandsSkin::BodyClearance(a_target[i]));
-		}
-		// Each segment as long as it is styled.
-		[loop] for (i = 2; i < n; ++i)
-		{
-			if (a_hold[i] >= PinnedHold)
-				continue;
-			const float3 styled = a_target[i] - a_target[i - 1];
-			const float3 p = Laid[i - 1] + HairStrandsSkin::SafeNormalize(Laid[i] - Laid[i - 1], styled) * length(styled);
-			Laid[i] = OutOfBody(p, HairStrandsSkin::BodyClearance(a_target[i]));
+			[loop] for (i = 2; i < n; ++i)
+			{
+				if (a_hold[i] < PinnedHold)
+					Laid[i] = OutOfBody(a_target[i], Clearance[i]);
+			}
+			[loop] for (i = n - 2; i >= 2; --i)
+			{
+				float3 normal;
+				float distance;
+				if (a_hold[i] < PinnedHold && ThroughBody(Laid[i + 1], Laid[i], normal) && HairStrandsSkin::BodyDistance(Laid[i], distance))
+					Laid[i] += normal * (abs(distance) + Clearance[i]);
+			}
+			// Each segment as long as it is styled.
+			[loop] for (i = 2; i < n; ++i)
+			{
+				if (a_hold[i] < PinnedHold) {
+					const float3 styled = a_target[i] - a_target[i - 1];
+					const float3 p = Laid[i - 1] + HairStrandsSkin::SafeNormalize(Laid[i] - Laid[i - 1], styled) * length(styled);
+					Laid[i] = OutOfBody(p, Clearance[i]);
+				}
+			}
 		}
 	}
 
@@ -768,12 +777,12 @@ namespace HairStrandsSim
 		[loop] for (i = 0; i < n; ++i)
 		{
 			const HairStrands::RestPoint rest = RestPoints[base + i];
-			float3x4 current, previousFrame, targetCurrent, targetPrevious;
+			float3x4 current, previousFrame;
 			HairStrandsSkin::Skin(rest, current, previousFrame);
-			HairStrandsSkin::TargetSkin(rest, current, previousFrame, targetCurrent, targetPrevious);
+			Styled[i] = (float3x3)current;
 			const float4 restPosition = float4(rest.Position, 1.0);
-			target[i] = mul(i < 2 ? current : targetCurrent, restPosition);
-			const float3 previousTarget = Excess(mul(i < 2 ? previousFrame : targetPrevious, restPosition) + PreviousToCurrent);
+			target[i] = mul(current, restPosition);
+			const float3 previousTarget = Excess(mul(previousFrame, restPosition) + PreviousToCurrent);
 			stepTarget[i] = lerp(previousTarget, target[i], f);
 			if (i == 0)
 				rootMove = target[i] - previousTarget;
@@ -797,10 +806,14 @@ namespace HairStrandsSim
 		float hold[MAX_POINTS];
 		[loop] for (i = 0; i < n; ++i)
 			hold[i] = Mass[i].x;
+		if (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) {
+			[loop] for (i = 0; i < n; ++i)
+				Clearance[i] = HairStrandsSkin::BodyClearance(target[i]);
+		}
+		const bool keptOut = (Flags & HAIR_STRANDS_FLAG_KEPT_OUT) != 0 && (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) != 0;
 		[branch] if (reset && first)
 		{
-			// Styled for a bare neck, hair may run through what is worn: it starts lying on it.
-			LayOut(target, hold, (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) != 0);
+			LayOut(target, hold, keptOut);
 			[loop] for (i = 0; i < n; ++i)
 			{
 				X[i] = Laid[i];
@@ -832,32 +845,33 @@ namespace HairStrandsSim
 
 			// A guide come to rest out of its styled place (thrown over the head, or on the wrong side of
 			// the neck) goes back to it and stays, touching nothing. The head moving sets it free. A
-			// place the body has moved into is none to go to. (StrandSimulator::Return.)
-			const float3 up = HairStrandsSkin::SafeNormalize(mul((float3x3)HairStrandsSkin::LoadBone(HeadBone, 0), float3(0, 0, 1)), float3(0, 0, 1));
+			// place a capsule has moved into is none to go to, nor one in the body for hair kept out of it. (StrandSimulator::Return.)
 			float share = 0.0;
 			{
 				const float3 fromRoot = X[0] - stepOffset[0];
 				const float3 rootSpeed = (stepTarget[0] - fromRoot) / StepTime;
 				const float3 air = Wind - rootSpeed;
-				const float tilt = distance(up, float3(0, 0, 1));
 				bool stirred = distance(rootSpeed, V[0]) > Stirred;
 				bool still = true, open = dot(air, air) < StillWind * StillWind;
-				float beyond = 0.0, along = 0.0;
+				float beyond = 0.0, leans = 0.0;  // how far the tilt of what carries it lets it hang from its place
 				[loop] for (i = 2; i < n; ++i)
 				{
 					stirred = stirred || distance(stepTarget[i] - stepTarget[0], X[i] - stepOffset[i] - fromRoot) > Swung;
 					still = still && distance(stepOffset[i], previousStepOffset[i]) < StillSpeed * StepTime;
-					along += distance(stepTarget[i], stepTarget[i - 1]);
-					beyond = max(beyond, length(stepOffset[i]) - along * tilt);
+					leans += distance(stepTarget[i], stepTarget[i - 1]) * distance(Up(i), float3(0, 0, 1));
+					beyond = max(beyond, length(stepOffset[i]) - leans);
 				}
-				const bool leaning = along * tilt > Leaning, returning = stillSteps >= StillSteps && stillSteps != Spent;
+				const bool leaning = leans > Leaning, returning = stillSteps >= StillSteps && stillSteps != Spent;
 				const bool stuck = still && !leaning && beyond > OutOfPlace, looks = (StepIndex + Step + a_guide / 32) % CheckEvery == 0;
 				float3 normal;
 				// Whether its place is free is only worth knowing of a strand that would go there.
 				[branch] if (open && !stirred && (returning || (looks && stuck)))
 				{
 					[loop] for (i = 2; i < n && open; ++i)
-						open = hold[i] >= PinnedHold || (OpenPlace(target[i], collideBody) && !(collideBody && ThroughBody(target[i - 1], target[i], normal)));
+					{
+						float depth;
+						open = hold[i] >= PinnedHold || (OpenPlace(target[i]) && !(keptOut && ((HairStrandsSkin::BodyDistance(target[i], depth) && depth <= 0.0) || ThroughBody(target[i - 1], target[i], normal))));
+					}
 				}
 				bool sunk = false;
 				[branch] if (collideBody && looks && sunkSteps < SunkSteps)
@@ -865,7 +879,7 @@ namespace HairStrandsSim
 					[loop] for (i = 2; i < n && !sunk; ++i)
 					{
 						float depth;
-						sunk = hold[i] < PinnedHold && ((HairStrandsSkin::BodyDistance(X[i], depth) && depth < -SunkDepth * BodyTrust) || ThroughBody(X[i - 1], X[i], normal));
+						sunk = hold[i] < PinnedHold && (keptOut || length(stepOffset[i]) > LiftedPlace) && ((HairStrandsSkin::BodyDistance(X[i], depth) && depth < min(Clearance[i], 0.0) - SunkDepth * BodyTrust) || (ThroughBody(X[i - 1], X[i], normal) && (keptOut || !ThroughBody(target[i - 1], target[i], normal))));
 					}
 				}
 				if (stirred)
@@ -877,7 +891,7 @@ namespace HairStrandsSim
 				if (stillSteps >= StillSteps && stillSteps != Spent)
 					share = ReturnRate * StepTime * (stillSteps - StillSteps + 1.0) / (ReturnSteps + 1.0);
 				// A strand that something moved into, or that was flung through a thin part, lies in the body
-				// deeper than it is pushed out of. It is drawn out over it, and not again till something moves
+				// deeper than it is pushed out of. It goes back to where it is laid out (LayOut), and not again till something moves
 				// it: a strand that sinks once more in an actor at rest would go up and down for ever.
 				if (sunkSteps == Spent)
 					sunkSteps = stirred ? 0.0 : Spent;
@@ -889,13 +903,9 @@ namespace HairStrandsSim
 					sunkSteps = Spent;
 				else if (sunkSteps >= SunkSteps)
 					share = 1.0 / (SunkSteps + ReturnSteps - sunkSteps);
+				LayOut(stepTarget, hold, keptOut && sunkSteps >= SunkSteps && sunkSteps < Spent);
 			}
-			if (sunkSteps >= SunkSteps && sunkSteps < Spent)
-				LayOut(stepTarget, hold, true);
-			else
-				Laid = stepTarget;
 
-			float bodyClearance[MAX_POINTS];  // how far off the body each point is kept
 			[loop] for (i = 0; i < n; ++i)
 			{
 				const float3 from = X[i] - stepOffset[i];
@@ -907,17 +917,15 @@ namespace HairStrandsSim
 				BodyMoves[i] = 0;
 				CardMoves[i] = 0;
 				Card[i] = float4(0, 0, 0, -1);
-				bodyClearance[i] = 0;
 				if (collideBody) {
 					const float3 before = BeforeExcess(X[i] - late);
 					const float3 bodyMove = HairStrandsSkin::BodyMove(before, f - StepFraction);
 					BodyMoves[i] = MoveAfterExcess(before + bodyMove * (1.0 - (f - StepFraction)), bodyMove);
-					bodyClearance[i] = HairStrandsSkin::BodyClearance(target[i]);
 				}
 				if (collideCards) {
-					CardMoves[i] = HairStrandsCards::CardsMove(X[i] - late, (stepTarget[i] - from) / max(StepFraction, 1e-4));
 					float distance;
 					float3 normal, move;
+					CardMoves[i] = HairStrandsCards::SampleCards(X[i] - late, distance, normal, move) ? MoveAfterExcess(X[i] - late, move) : (stepTarget[i] - from) / max(StepFraction, 1e-4);
 					if (HairStrandsCards::SampleCards(X[i] - late + CardMoves[i] * (1.0 - (f - StepFraction)), distance, normal, move))
 						Card[i] = float4(normal, distance);
 				}
@@ -937,7 +945,7 @@ namespace HairStrandsSim
 				if (hold[i] < PinnedHold)
 					V[i] = rootVelocity + LimitLength(HairStrandsSkin::Rotate(CarriedTurn, V[i] - before) + before + carried - rootVelocity, MaxSpeed);
 			}
-			Prepare(up, h, Strands[a_guide].Stiffness);
+			Prepare(h, Strands[a_guide].Stiffness);
 			// The wind where each point is styled, the same all step.
 			[loop] for (i = 0; i < n; ++i)
 				Along[i] = float4(WindAt(RestPoints[base + i].Position), 0.0);
@@ -958,16 +966,16 @@ namespace HairStrandsSim
 				{
 					Contact contact = (Contact)0;
 					float3 put = X[i];
+					const float3 styled = lerp(From[i], To[i], end) + origin;
 					if (!Pinned(i)) {
 						float3 p = X[i] + origin;
-						const float3 styled = lerp(From[i], To[i], end) + origin;
 						CollideCapsules(i, p, styled, at, Jump[i] * left, contact);
 						if (collideBody)
-							CollideBody(i, p, Old[i] + origin, bodyClearance[i], at, left, contact);
+							CollideBody(i, p, Old[i] + origin, Clearance[i], at, left, contact);
 						if (collideCards)
 							CollideCards(i, p, Old[i] + origin, target[i], at, left, contact);
 						if (collideHead) {
-							const float3 pushed = HairStrandsSkin::CollideHead(p, HairStrandsSkin::HeadDepth(styled, head), head);
+							const float3 pushed = HairStrandsSkin::CollideHead(p, styled, head);
 							const float depth = distance(pushed, p);
 							if (depth > 0.0) {
 								contact.Depth = depth;
@@ -980,14 +988,18 @@ namespace HairStrandsSim
 					}
 					// A contact takes the point's motion into the surface from it, and friction, as much as
 					// that loads it, from its slide along. Being put back on the surface is no motion: it
-					// gives the strand no speed.
+					// gives the strand no speed. Friction takes hold of hair sliding off, not of hair on its way
+					// back to where it is styled: a lock would lie by itself wherever a turn of the head left it.
 					float3 moved = X[i] - Old[i];
 					if (contact.Depth > 0.0) {
 						touching = true;
 						const float3 relative = moved - contact.SurfaceMove;
 						const float inward = max(-dot(relative, contact.Normal), 0.0);
 						const float3 slide = relative - contact.Normal * dot(relative, contact.Normal);
-						const float3 rubbed = slide * min(Friction * inward / max(length(slide), 1e-7), 1.0);
+						const float3 home = styled - origin - put;
+						const float3 back = HairStrandsSkin::SafeNormalize(home - contact.Normal * dot(home, contact.Normal), 0);
+						const float3 off = slide - back * max(dot(slide, back), 0.0);
+						const float3 rubbed = off * min(Friction * inward / max(length(off), 1e-7), 1.0);
 						moved += contact.Normal * inward - rubbed;
 						X[i] = put - rubbed;
 					}
@@ -1022,7 +1034,6 @@ namespace HairStrandsSim
 
 		// Drawn: the offsets interpolated from the step before the last to the last, at the time this
 		// frame is past the last step, and added to this frame's targets.
-		const float3x3 styled = (float3x3)HairStrandsSkin::LoadBone(HeadBone, 0);
 		float4 drawnFrame = float4(0, 0, 0, 1);
 		float3 drawnTangent = float3(0, 0, -1), restTangent = drawnTangent;
 		[loop] for (i = 0; i < n; ++i)
@@ -1047,11 +1058,11 @@ namespace HairStrandsSim
 			result.Offset = lerp(previousStepOffset[i], stepOffset[i], DisplayAlpha);
 			result.PreviousOffset = reset ? result.Offset : (first ? Guides[base + i].Offset : Guides[base + i].PreviousOffset);
 			result.StillSteps = reset ? 0.0 : stillSteps;
-			result.SunkSteps = reset ? SunkSteps - SunkAtFirst : sunkSteps;
+			result.SunkSteps = reset ? (keptOut ? SunkSteps - SunkAtFirst : 0.0) : sunkSteps;
 			result.Pad2 = 0;
 			result.Pad3 = 0;
 			Guides[base + i] = result;
-			Joints[base + i] = HairStrandsSkin::MakeJoint(result, RestPoints[base + i].Position, styled);
+			Joints[base + i] = HairStrandsSkin::MakeJoint(result, RestPoints[base + i].Position, Styled[i]);
 		}
 	}
 }

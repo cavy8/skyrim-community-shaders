@@ -293,44 +293,318 @@ namespace Strands
 
 	namespace
 	{
-		// How near a strand lies to hair it can take the place of, and how far from hair it cannot (units).
-		constexpr float kCovers = 0.6f;
-		constexpr float kCoversNothing = 1.5f;
+		// How thickly strands must lie about hair to take its place, and with how few they cannot at all. One strand
+		// near it hides nothing: strands as wide as kStrandWidth lying two and a half deep leave a tenth of what is under
+		// them to be seen.
+		constexpr float kCoverCell = 1.0f;  // units
+		constexpr float kStrandWidth = 0.06f;
+		constexpr float kCoversNothing = 0.8f;  // strands deep, on the mean
+		constexpr float kCovers = 2.5f;
 
-		// Tells every loose vertex of the cards how near the strands grown lie to it (CardVertex::Covered).
-		void MarkCovered(StrandAssetData& io_cards, const StrandAssetData& a_grown)
+		// A strand whose root is further from the head's centre than this, in its radii, starts in the open, off the scalp.
+		constexpr float kOpenRoot = 1.35f;
+
+		// How far from its root a strand starts to be seen. Mirrors HairStrands::OpenStart and its use in StrandLighting.hlsl.
+		float StartsAt(const StrandInfo& a_strand)
 		{
-			const auto cell = [](const float3& a_p) {
-				const auto axis = [](float a_v) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(a_v / kCoversNothing)) & 0x1FFFFF); };
-				return axis(a_p.x) | axis(a_p.y) << 21 | axis(a_p.z) << 42;
+			if (a_strand.width >= 0.0f)
+				return 0.0f;
+			const float own = a_strand.random * 31.7f;
+			return std::min(6.0f, 0.4f * a_strand.length) * (own - std::floor(own));
+		}
+
+		constexpr float kSharpest = 1.0471976f;   // 60 degrees between two parts of a strand: it went over to another card there
+		constexpr float kSharperThanCurl = 2.0f;  // ...unless it bends nearly as much on both sides, as a coil does
+
+		// Whether a strand turns sharply in an otherwise smooth run, as no hair does. Tight curls turn as much at every point.
+		bool TurnsCorner(const RestPoint* a_points, uint32_t a_count)
+		{
+			const auto bend = [&](uint32_t a_i) {
+				if (a_i == 0 || a_i + 1 >= a_count)
+					return 0.0f;
+				const float3 from = a_points[a_i].position - a_points[a_i - 1].position, to = a_points[a_i + 1].position - a_points[a_i].position;
+				const float lengths = from.Length() * to.Length();
+				return lengths > 1e-8f ? std::acos(std::clamp(from.Dot(to) / lengths, -1.0f, 1.0f)) : 0.0f;
 			};
-			std::unordered_map<uint64_t, std::vector<float3>> cells;
-			const uint32_t n = a_grown.pointsPerStrand;
-			for (uint32_t s = 0; s < a_grown.StrandCount(); ++s)
-				for (uint32_t i = 0; i < n; ++i) {
-					const float3& at = a_grown.points[s * n + i].position;
-					cells[cell(at)].push_back(at);
-					if (i + 1 < n) {
-						const float3 half = (at + a_grown.points[s * n + i + 1].position) * 0.5f;
-						cells[cell(half)].push_back(half);
+			float before = 0.0f, own = bend(1);
+			for (uint32_t i = 1; i + 1 < a_count; ++i) {
+				const float after = bend(i + 1);
+				if (own > kSharpest && own > kSharperThanCurl * std::min(before, after))
+					return true;
+				before = own;
+				own = after;
+			}
+			return false;
+		}
+
+		// The strands grown, in short pieces, by where they lie.
+		class StrandCells
+		{
+		public:
+			struct Piece
+			{
+				float3 at, way;
+				float length;
+				uint32_t strand, point;  // of it, the one before
+			};
+
+			explicit StrandCells(const StrandAssetData& a_grown)
+			{
+				float3 most(-1e9f, -1e9f, -1e9f);
+				least = -most;
+				for (const auto& point : a_grown.points) {
+					least = float3::Min(least, point.position);
+					most = float3::Max(most, point.position);
+				}
+				// Room for what is set over (FillGaps) and to look about it.
+				least -= float3(2.0f * kCoverCell, 2.0f * kCoverCell, 2.0f * kCoverCell);
+				for (int k = 0; k < 3; ++k)
+					size[k] = std::clamp(static_cast<int>(((&most.x)[k] - (&least.x)[k]) / kCoverCell) + 3, 3, 512);
+				cells.resize(static_cast<size_t>(size[0]) * size[1] * size[2]);
+				for (uint32_t s = 0; s < a_grown.StrandCount(); ++s)
+					Add(a_grown, s);
+			}
+
+			void Add(const StrandAssetData& a_grown, uint32_t a_strand)
+			{
+				const uint32_t n = a_grown.pointsPerStrand;
+				const RestPoint* points = &a_grown.points[static_cast<size_t>(a_strand) * n];
+				float unseen = StartsAt(a_grown.strands[a_strand]);
+				for (uint32_t i = 0; i + 1 < n; ++i) {
+					const float3 &from = points[i].position, &to = points[i + 1].position;
+					const float length = (to - from).Length();
+					unseen -= length;
+					if (unseen > 0.0f || length < 1e-4f)
+						continue;
+					const int parts = std::max(1, static_cast<int>(std::ceil(length / kPiece)));
+					for (int k = 0; k < parts; ++k) {
+						const float3 at = float3::Lerp(from, to, (static_cast<float>(k) + 0.5f) / static_cast<float>(parts));
+						cells[Cell(Down(at, 0), Down(at, 1), Down(at, 2))].push_back({ at, (to - from) / length, length / static_cast<float>(parts), a_strand, i });
 					}
 				}
+			}
+
+			// Every piece within a cell of a place, and some further off, till a_do has had enough and returns false.
+			template <class F>
+			void About(const float3& a_at, F&& a_do) const
+			{
+				const int x = Down(a_at, 0), y = Down(a_at, 1), z = Down(a_at, 2);
+				for (int k : { 13, 4, 10, 12, 14, 16, 22, 1, 3, 5, 7, 9, 11, 15, 17, 19, 21, 23, 25, 0, 2, 6, 8, 18, 20, 24, 26 })  // the nearest first
+					for (const Piece& piece : cells[Cell(x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1)])
+						if (!a_do(piece))
+							return;
+			}
+
+			// How deep strands lie over and under a card, within a_radius of a line through it. Only those that run as its hair
+			// does (a_way; any, if that is not known) can stand for it: others go elsewhere when the hair moves.
+			// a_enough: no more is counted than this.
+			float Deep(const float3& a_at, const float3& a_normal, const float3& a_way, float a_radius, float a_enough) const
+			{
+				float sum = 0.0f;
+				const float area = 3.14159265f * a_radius * a_radius / kStrandWidth;
+				const bool any = a_way.LengthSquared() < 0.25f;
+				About(a_at, [&](const Piece& a_piece) {
+					const float3 off = a_piece.at - a_at;
+					const float height = off.Dot(a_normal);
+					if (std::abs(height) < kCoverCell && (off - a_normal * height).LengthSquared() < a_radius * a_radius && (any || std::abs(a_piece.way.Dot(a_way)) > kSameWay))
+						sum += a_piece.length;
+					return sum < a_enough * area;
+				});
+				return sum / area;
+			}
+
+			static constexpr float kSameWay = 0.87f;  // cosine
+
+		private:
+			// Of the cells but the outermost, which stay empty.
+			int Down(const float3& a_at, int a_axis) const { return std::clamp(static_cast<int>(((&a_at.x)[a_axis] - (&least.x)[a_axis]) / kCoverCell), 1, size[a_axis] - 2); }
+			size_t Cell(int a_x, int a_y, int a_z) const { return (static_cast<size_t>(a_z) * size[1] + a_y) * size[0] + a_x; }
+			static constexpr float kPiece = 0.4f;  // units
+
+			float3 least;
+			int size[3];
+			std::vector<std::vector<Piece>> cells;
+		};
+
+		float3 Unit(const float3& a_v)
+		{
+			const float length = a_v.Length();
+			return length > 1e-6f ? a_v / length : float3(0.0f, 0.0f, 0.0f);
+		}
+
+		constexpr float kPlaces = 8.0f;  // looked at in a square unit of card
+
+		// Calls a_do with random places on the cards' hair: its triangle's vertices, the shares of each and how opaque it is there.
+		template <class Random, class F>
+		void OverCards(const StrandAssetData& a_cards, const CoverageMask& a_coverage, Random&& a_random, F&& a_do)
+		{
+			const uint32_t begin = a_cards.locks ? a_cards.locks.firstIndex : 0, end = a_cards.locks ? begin + a_cards.locks.indexCount : a_cards.HairIndexCount();
+			for (uint32_t t = begin; t + 2 < end; t += 3) {
+				const std::array<const CardVertex*, 3> v{ &a_cards.cardVertices[a_cards.cardIndices[t]], &a_cards.cardVertices[a_cards.cardIndices[t + 1]], &a_cards.cardVertices[a_cards.cardIndices[t + 2]] };
+				const float area = 0.5f * (v[1]->position - v[0]->position).Cross(v[2]->position - v[0]->position).Length();
+				for (float left = area * kPlaces; left > 0.0f && (left >= 1.0f || a_random() < left); left -= 1.0f) {
+					float b = a_random(), c = a_random();
+					if (b + c > 1.0f) {
+						b = 1.0f - b;
+						c = 1.0f - c;
+					}
+					const float3 shares(1.0f - b - c, b, c);
+					a_do(v, shares, a_coverage.Sample(shares.x * v[0]->u + b * v[1]->u + c * v[2]->u, shares.x * v[0]->v + b * v[1]->v + c * v[2]->v));
+				}
+			}
+		}
+
+		// Even random numbers from 0 to 1, the same ones every time.
+		struct Even
+		{
+			uint32_t seed = 0x9E3779B9u;
+			float operator()()
+			{
+				seed ^= seed << 13;
+				seed ^= seed >> 17;
+				seed ^= seed << 5;
+				return static_cast<float>(seed >> 8) / 16777216.0f;
+			}
+		};
+
+		// The converter spreads strands evenly over the cards on the whole, not everywhere: along the seam of two cards, or where
+		// one it could not follow lies, a line is left with hardly any, and shows as a slit once the cards give way. There more are
+		// grown: a strand beside the line again, set over to it from its root on. Best by as much to its own side
+		// and off the scalp all along: one step in space lifts it off a head that curves away. Never does it come to lie over the
+		// cards, where it would stand up off the crown.
+		void FillGaps(const StrandAssetData& a_cards, StrandAssetData& io_grown, StrandCells& io_cells, const CoverageMask& a_coverage)
+		{
+			struct Place
+			{
+				float3 at, normal, way;
+				float deep;
+			};
+			constexpr float kFull = 1.8f;       // strands deep: enough,
+			constexpr float kRadius = 0.3f;     // units, so close about a place
+			constexpr float kFromRoot = 3.0f;   // units over which a strand is set over
+			constexpr float kMostOver = 0.9f;   // and how far at most
+			constexpr size_t kTries = 12;       // strands beside a place to try
+			constexpr float kMostMore = 0.35f;  // of the strands there are
+			constexpr float kOnCards = 0.8f;    // the share of it that must lie where cards show hair
+			constexpr float kOverCards = 0.3f;  // units it may lie over them, if the strand beside lies no further
+			constexpr float kBlock = 0.5f;      // units
+			Even random;
+			const auto block = [](const float3& a_at, int a_x, int a_y, int a_z) {
+				const auto axis = [](float a_v, int a_off) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(a_v / kBlock)) + a_off) & 0x1FFFFF; };
+				return axis(a_at.x, a_x) | axis(a_at.y, a_y) << 21 | axis(a_at.z, a_z) << 42;
+			};
+			std::vector<Place> places;
+			std::unordered_map<uint64_t, std::vector<float3>> shown;  // where cards show hair
+			// How far a place lies over the outermost card there, away from the head; kNoCard: there is none.
+			constexpr float kNoCard = -1e9f;
+			const auto overCards = [&](const float3& a_at) {
+				float3 out = a_at - io_grown.headCentre;
+				out.z = std::max(out.z, 0.0f);
+				out = Unit(out);
+				float least = FLT_MAX;
+				for (int k = 0; k < 27; ++k)
+					if (const auto cell = shown.find(block(a_at, k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)); cell != shown.end())
+						for (const float3& at : cell->second) {
+							const float3 off = a_at - at;
+							const float height = off.Dot(out);
+							if (height < least && (off - out * height).LengthSquared() < kBlock * kBlock)
+								least = height;
+						}
+				return least < FLT_MAX ? least : kNoCard;
+			};
+			OverCards(a_cards, a_coverage, random, [&](const auto& a_v, const float3& a_shares, float a_alpha) {
+				if (a_alpha < 0.35f)
+					return;
+				const float3 at = a_v[0]->position * a_shares.x + a_v[1]->position * a_shares.y + a_v[2]->position * a_shares.z;
+				shown[block(at, 0, 0, 0)].push_back(at);
+				if (a_v[0]->Loose() && a_v[1]->Loose() && a_v[2]->Loose())
+					places.push_back({ at, Unit((a_v[1]->position - a_v[0]->position).Cross(a_v[2]->position - a_v[0]->position)), Unit(Unit(a_v[0]->Flow()) * a_shares.x + Unit(a_v[1]->Flow()) * a_shares.y + Unit(a_v[2]->Flow()) * a_shares.z), 0.0f });
+			});
+			const uint32_t n = io_grown.pointsPerStrand, before = io_grown.StrandCount();
+			const uint32_t most = before + static_cast<uint32_t>(kMostMore * static_cast<float>(before));
+			std::vector<RestPoint> moved(n);
+			std::vector<float3> out(n), side(n);
+			// Whether a strand can be set over to a place, as moved: along its own sides (a_turning) or by one step in space.
+			const auto setOver = [&](const StrandCells::Piece& a_beside, const float3& a_at, bool a_turning) {
+				const float3 off = a_at - a_beside.at, over = off - a_beside.way * off.Dot(a_beside.way);
+				const RestPoint* points = &io_grown.points[static_cast<size_t>(a_beside.strand) * n];
+				// Which way is out and which to the side at each of its points.
+				for (uint32_t i = 0; i < n; ++i) {
+					const float3 way = Unit(points[std::min(i + 1, n - 1)].position - points[i > 0 ? i - 1 : 0].position);
+					out[i] = Unit(points[i].normal - way * points[i].normal.Dot(way));
+					if (i > 0 && out[i].Dot(out[i - 1]) < 0.0f)
+						out[i] = -out[i];
+					side[i] = way.Cross(out[i]);
+				}
+				const float aside = over.Dot(side[a_beside.point]), up = over.Dot(out[a_beside.point]);
+				uint32_t on = 0;
+				float run = 0.0f;
+				for (uint32_t i = 0; i < n; ++i) {
+					run += i > 0 ? (points[i].position - points[i - 1].position).Length() : 0.0f;
+					moved[i] = points[i];
+					moved[i].position += (a_turning ? side[i] * aside + out[i] * up : over) * std::min(run / kFromRoot, 1.0f);
+					const float height = overCards(moved[i].position), was = overCards(points[i].position);
+					on += height != kNoCard;
+					if ((height > kOverCards && height > std::min(was, kBlock)) || (!a_turning && height == kNoCard && was != kNoCard))
+						return false;
+				}
+				return static_cast<float>(on) >= kOnCards * static_cast<float>(n) && !TurnsCorner(moved.data(), n);
+			};
+			for (int pass = 0; pass < 4 && io_grown.StrandCount() < most; ++pass) {
+				std::erase_if(places, [&](Place& a_place) { return (a_place.deep = io_cells.Deep(a_place.at, a_place.normal, a_place.way, kRadius, kFull)) >= kFull; });
+				std::ranges::stable_sort(places, {}, &Place::deep);
+				for (const Place& place : places) {
+					if (io_grown.StrandCount() >= most)
+						break;
+					if (io_cells.Deep(place.at, place.normal, place.way, kRadius, kFull) >= kFull)
+						continue;
+					// The strands beside it, the nearest first.
+					const bool any = place.way.LengthSquared() < 0.25f;
+					std::array<std::pair<float, StrandCells::Piece>, kTries> beside;
+					beside.fill({ kMostOver * kMostOver, { .strand = UINT32_MAX } });
+					io_cells.About(place.at, [&](const StrandCells::Piece& a_piece) {
+						const float apart = (a_piece.at - place.at).LengthSquared() * (1.0f + random());
+						if (apart >= beside.back().first || !(any || a_piece.way.Dot(place.way) > StrandCells::kSameWay))
+							return true;
+						size_t k = 0;
+						while (k + 1 < kTries && beside[k].second.strand != a_piece.strand)
+							++k;
+						if (apart < beside[k].first) {
+							for (; k > 0 && apart < beside[k - 1].first; --k)
+								beside[k] = beside[k - 1];
+							beside[k] = { apart, a_piece };
+						}
+						return true;
+					});
+					const auto one = std::ranges::find_if(beside, [&](const auto& a_near) { return a_near.second.strand != UINT32_MAX && (setOver(a_near.second, place.at, true) || setOver(a_near.second, place.at, false)); });
+					if (one == beside.end())
+						continue;
+					StrandInfo strand = io_grown.strands[one->second.strand];
+					strand.random = random();
+					io_grown.points.insert(io_grown.points.end(), moved.begin(), moved.end());
+					io_grown.strands.push_back(strand);
+					io_cells.Add(io_grown, io_grown.StrandCount() - 1);
+				}
+			}
+			// Any first part of the strands is an even thinning of them.
+			for (uint32_t s = before; s < io_grown.StrandCount(); ++s) {
+				const uint32_t other = io_grown.guideCount + std::min(static_cast<uint32_t>(random() * static_cast<float>(s + 1 - io_grown.guideCount)), s - io_grown.guideCount);
+				if (other != s) {
+					std::swap(io_grown.strands[s], io_grown.strands[other]);
+					std::swap_ranges(&io_grown.points[static_cast<size_t>(s) * n], &io_grown.points[static_cast<size_t>(s) * n] + n, &io_grown.points[static_cast<size_t>(other) * n]);
+				}
+			}
+		}
+
+		// Tells every loose vertex of the cards how thickly the strands grown lie about it (CardVertex::Covered).
+		void MarkCovered(StrandAssetData& io_cards, const StrandCells& a_cells)
+		{
+			constexpr float kRadius = 0.6f;  // units
 			for (auto& vertex : io_cards.cardVertices) {
 				vertex.hair &= 0x01FFFFFFu;
 				if (!vertex.Loose())
 					continue;
-				// The vertex's own cell first (13 of 27): most find a strand near enough in it.
-				float nearest = kCoversNothing * kCoversNothing;
-				for (int k = 13; k < 40 && nearest > kCovers * kCovers; ++k) {
-					const float3 beside(static_cast<float>(k % 27 % 3 - 1), static_cast<float>(k % 27 / 3 % 3 - 1), static_cast<float>(k % 27 / 9 - 1));
-					const auto it = cells.find(cell(vertex.position + beside * kCoversNothing));
-					if (it == cells.end())
-						continue;
-					for (const auto& at : it->second)
-						if (nearest = std::min(nearest, (at - vertex.position).LengthSquared()); nearest <= kCovers * kCovers)
-							break;
-				}
-				const float covered = std::clamp((kCoversNothing - std::sqrt(nearest)) / (kCoversNothing - kCovers), 0.0f, 1.0f);
+				const float covered = std::clamp((a_cells.Deep(vertex.position, Unit(vertex.normal), Unit(vertex.Flow()), kRadius, kCovers) - kCoversNothing) / (kCovers - kCoversNothing), 0.0f, 1.0f);
 				vertex.hair |= static_cast<uint32_t>(std::lround(covered * 127.0f)) << 25;
 			}
 		}
@@ -368,14 +642,82 @@ namespace Strands
 		}
 	}
 
-	bool GrowStrands(StrandAssetData& io_cards, StrandAssetData&& a_grown)
+	namespace
+	{
+		constexpr float kLeastLength = 3.0f;  // units: a shorter strand is a scrap of a card, and shows as a dash
+		constexpr float kLeastShare = 0.3f;   // ...or of the length most of the hair has, in short hair
+
+		// Which strands would show as scraps and spikes where the cards over them give way.
+		std::vector<bool> Unfit(const StrandAssetData& a_grown)
+		{
+			const uint32_t n = a_grown.pointsPerStrand, count = a_grown.StrandCount();
+			float sum = 0.0f, squares = 0.0f;
+			for (const auto& strand : a_grown.strands) {
+				sum += strand.length;
+				squares += strand.length * strand.length;
+			}
+			const float least = std::min(kLeastLength, kLeastShare * squares / std::max(sum, 1e-6f));
+			std::vector<bool> unfit(count);
+			for (uint32_t s = 0; s < count; ++s)
+				unfit[s] = a_grown.strands[s].length < least || TurnsCorner(&a_grown.points[static_cast<size_t>(s) * n], n);
+			return unfit;
+		}
+	}
+
+	namespace
+	{
+		constexpr float kSparse = 0.8f;        // cards deep: hair painted thinner than this
+		constexpr float kSparseWithin = 0.6f;  // units about a strand
+		constexpr float kSparseShare = 0.4f;   // of a strand's length on such hair for it to go
+
+		// Which strands have little painted hair about them that runs as they do. On a wisp of a few hairs strands, as thick
+		// wherever they are grown, would make a solid ribbon; and one that crosses from lock to lock shows as a zigzag.
+		std::vector<bool> Sparse(const StrandAssetData& a_cards, const StrandAssetData& a_grown, const CoverageMask& a_coverage)
+		{
+			const auto block = [](const float3& a_at, int a_x, int a_y, int a_z) {
+				const auto axis = [](float a_v, int a_off) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(a_v / kSparseWithin)) + a_off) & 0x1FFFFF; };
+				return axis(a_at.x, a_x) | axis(a_at.y, a_y) << 21 | axis(a_at.z, a_z) << 42;
+			};
+			struct Place
+			{
+				float3 at, way;  // no way: it is not known
+				float alpha;
+			};
+			std::unordered_map<uint64_t, std::vector<Place>> painted;
+			OverCards(a_cards, a_coverage, Even{}, [&](const auto& a_v, const float3& a_shares, float a_alpha) {
+				const float3 at = a_v[0]->position * a_shares.x + a_v[1]->position * a_shares.y + a_v[2]->position * a_shares.z;
+				if (a_alpha > 0.0f)
+					painted[block(at, 0, 0, 0)].push_back({ at, Unit(Unit(a_v[0]->Flow()) * a_shares.x + Unit(a_v[1]->Flow()) * a_shares.y + Unit(a_v[2]->Flow()) * a_shares.z), a_alpha });
+			});
+			constexpr float kFull = kSparse * kPlaces * 3.14159265f * kSparseWithin * kSparseWithin;
+			const uint32_t n = a_grown.pointsPerStrand;
+			std::vector<bool> sparse(a_grown.StrandCount());
+			for (uint32_t s = 0; s < a_grown.StrandCount(); ++s) {
+				const RestPoint* points = &a_grown.points[static_cast<size_t>(s) * n];
+				uint32_t thin = 0;
+				for (uint32_t i = 0; i < n; ++i) {
+					const float3 way = Unit(points[std::min(i + 1, n - 1)].position - points[i > 0 ? i - 1 : 0].position);
+					float sum = 0.0f;
+					for (int k = 0; k < 27 && sum < kFull; ++k)
+						if (const auto cell = painted.find(block(points[i].position, k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)); cell != painted.end())
+							for (const Place& place : cell->second)
+								if ((place.at - points[i].position).LengthSquared() < kSparseWithin * kSparseWithin && (place.way.LengthSquared() < 0.25f || std::abs(place.way.Dot(way)) > StrandCells::kSameWay))
+									sum += place.alpha;
+					thin += sum < kFull;
+				}
+				sparse[s] = static_cast<float>(thin) > kSparseShare * static_cast<float>(n);
+			}
+			return sparse;
+		}
+	}
+
+	bool GrowStrands(StrandAssetData& io_cards, StrandAssetData&& a_grown, const CoverageMask& a_coverage)
 	{
 		if (!io_cards.carried || io_cards.grown || a_grown.guideCount == 0 || a_grown.pointsPerStrand < 2 || !io_cards.guidePoints.empty() || !a_grown.guidePoints.empty())
 			return false;
 		const uint32_t first = a_grown.guideCount, carriers = io_cards.guideCount, n = a_grown.pointsPerStrand;
 		if (first + carriers > 0xFFFFu)
 			return false;
-		MarkCovered(io_cards, a_grown);
 		HangOnChains(a_grown, io_cards);
 
 		// Both kinds of guide are simulated as one, so they have as many points.
@@ -385,6 +727,33 @@ namespace Strands
 			a_grown.guidePoints.clear();
 			a_grown.BindGuides(io_cards.guidePointCount);
 		}
+
+		// Strands not fit to be seen go; those that are guides stay for what follows them, with every point at the root.
+		std::vector<bool> unfit = Unfit(a_grown);
+		const std::vector<bool> sparse = Sparse(io_cards, a_grown, a_coverage);
+		for (size_t s = 0; s < unfit.size(); ++s)
+			unfit[s] = unfit[s] || sparse[s];
+		uint32_t kept = first;
+		for (uint32_t s = 0; s < a_grown.StrandCount(); ++s) {
+			RestPoint* points = &a_grown.points[static_cast<size_t>(s) * n];
+			if (float& width = a_grown.strands[s].width; a_grown.headRadius > 0.0f && float3::Distance(points[0].position, a_grown.headCentre) > kOpenRoot * a_grown.headRadius)
+				width = -std::abs(width);
+			if (s < first) {
+				// On the root's bones and bound to its guide's root, too, or its points would part as those of the guide do.
+				if (unfit[s]) {
+					points[0].binding = 0;
+					std::fill_n(points + 1, n - 1, points[0]);
+				}
+			} else if (!unfit[s]) {
+				std::copy_n(points, n, &a_grown.points[static_cast<size_t>(kept) * n]);
+				a_grown.strands[kept++] = a_grown.strands[s];
+			}
+		}
+		a_grown.strands.resize(kept);
+		a_grown.points.resize(static_cast<size_t>(kept) * n);
+		StrandCells cells(a_grown);
+		FillGaps(io_cards, a_grown, cells, a_coverage);
+		MarkCovered(io_cards, cells);
 
 		// The cards' guides after the strands' own. They are not to be seen: every point of one is at its root.
 		std::vector<RestPoint> points;

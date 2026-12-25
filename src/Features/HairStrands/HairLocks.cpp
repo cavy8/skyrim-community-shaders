@@ -196,9 +196,12 @@ namespace Strands
 					width *= 1.6f;
 				}
 				set.indexCount = static_cast<uint32_t>(asset.cardIndices.size()) - set.firstIndex;
-				Bind();
-				if (laid)
+				if (laid) {
+					Bind();
 					LayStrands(set);
+				} else {
+					FollowCards();
+				}
 				Simplify(set, kTolerance);
 				asset.locks = set;
 			}
@@ -397,10 +400,11 @@ namespace Strands
 					}
 					const bool cut = known && last - first < kMostCuts && std::ranges::any_of(v, [&](uint32_t a_v) { return Free(asset.cardVertices[a_v]); });
 					if (!cut) {
-						// Its place across starts again every span, on a copy of the vertices.
+						// Its place across starts again every span, on a copy of the vertices. Where a vertex was put on a cut it is on it
+						// here, too, or the hairs drawn (Locks.hlsli) would jump where this borders on hair that is cut.
 						const int span = known ? static_cast<int>(std::floor((across[place[0]] + across[place[1]] + across[place[2]]) / (3.0f * kAcrossSpan))) : 0;
 						for (int k = 0; k < 3; ++k)
-							asset.cardIndices.push_back(Make({ v[k], v[k], 0, across[place[k]] }, known ? sheet[place[0]] : kNone, span, false, static_cast<float>(span) * kAcrossSpan));
+							asset.cardIndices.push_back(Make({ v[k], v[k], 0, snapped[place[k]] }, known ? sheet[place[0]] : kNone, span, false, static_cast<float>(span) * kAcrossSpan));
 						continue;
 					}
 					polygon.clear();
@@ -510,7 +514,7 @@ namespace Strands
 					cutVertices.emplace_back(it->second, known->second);
 				}
 				asset.cardVertices.push_back(vertex);
-				asset.lockPlaces.push_back({ it->second, it->second });
+				asset.lockPlaces.push_back(laid ? LockPlace{ it->second, it->second } : LockPlace{ a_corner.lo, a_corner.hi, f });
 				if (const int cut = p == q ? cutOf[p] : a_corner.cut; cut != kNoCut) {
 					const auto [lo, hi] = std::minmax(p, q);
 					const auto [at, first] = crossingAt.try_emplace(std::tuple{ lo, hi, p == q ? 0 : cut }, static_cast<uint32_t>(crossings.size()));
@@ -522,6 +526,20 @@ namespace Strands
 					crossingOf.push_back(kNone);
 				}
 				return it->second;
+			}
+
+			/**
+			 * Over strands grown beneath them the locks go as the cards they were cut from (LockPlace), so that nothing opens
+			 * between them. Hair often comes to rest away from its styled place, and locks parted there would show the body
+			 * through slits. In motion the strands part instead.
+			 */
+			void FollowCards()
+			{
+				for (const auto& [vertex, point] : cutVertices) {
+					Follow follow = points[point].follow;
+					Settle(follow, 1.0f, CardsToStrands::CardVertex::kGuides);
+					Pack(follow, asset.cardVertices[vertex]);
+				}
 			}
 
 			/** Every lock goes as one: across it alike, and along it by its own mix of the strands about it. */
@@ -766,10 +784,9 @@ namespace Strands
 				for (size_t v = 0; v < now.size(); ++v)
 					if (now[v] != kNone) {
 						const auto& place = asset.lockPlaces[v];
-						if (now[place.vertex - firstVertex] == kNone)
-							now[place.vertex - firstVertex] = 1;
-						if (now[place.next - firstVertex] == kNone)
-							now[place.next - firstVertex] = 1;
+						for (const uint32_t mover : { place.vertex, place.next })
+							if (mover >= firstVertex && now[mover - firstVertex] == kNone)
+								now[mover - firstVertex] = 1;
 					}
 				for (const auto& point : asset.cardStrandPoints)
 					for (const auto& place : point.movers)
@@ -786,8 +803,9 @@ namespace Strands
 				cards.resize(firstVertex + kept);
 				asset.lockPlaces.resize(kept);
 				const auto renumber = [&](LockPlace& io_place) {
-					io_place.vertex = now[io_place.vertex - firstVertex];
-					io_place.next = now[io_place.next - firstVertex];
+					for (uint32_t* mover : { &io_place.vertex, &io_place.next })
+						if (*mover >= firstVertex)
+							*mover = now[*mover - firstVertex];
 				};
 				std::ranges::for_each(asset.lockPlaces, renumber);
 				for (auto& point : asset.cardStrandPoints)

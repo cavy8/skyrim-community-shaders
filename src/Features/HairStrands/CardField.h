@@ -20,7 +20,7 @@ namespace Strands
 		float trust;         // units: how far from the cards the field reaches
 		float cellSize;      // units
 		uint32_t moves;      // the cards' own moves are known: the field is of this frame
-		float4 rootMove[3];  // a camera-relative point's move with the head over the frame
+		float4 rootMove[3];  // the move over the frame, with the head, of what ends it at a camera-relative point
 	};
 	STATIC_ASSERT_ALIGNAS_16(CardFieldCB);
 	static_assert(sizeof(CardFieldCB) == 128);

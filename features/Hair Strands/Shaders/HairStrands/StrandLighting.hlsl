@@ -82,7 +82,9 @@ cbuffer StrandDraw : register(b7)
 	float PreviousWidthScale;
 	float PreviousMinWidthPerDistance;
 	uint CurlAsPainted;  // 1: waves and curls only where the cards are painted with them (StrandInfo::Curl)
-	float Tucked;        // units: how far behind the hair's cards strands that lie as styled are drawn
+	float Tucked;        // units: how far behind the hair's cards strands are drawn as they come loose
+
+	uint Forward;  // 1: the hair's cards are blended, and so lit forward
 };
 
 StructuredBuffer<HairStrands::RestPoint> RestPoints : register(t0);
@@ -92,6 +94,7 @@ StructuredBuffer<HairStrands::SkinnedPoint> SkinnedPoints : register(t2);
 namespace HairStrandsVS
 {
 	static const float TwoPi = 6.28318530718;
+	static const float AllLoose = 0.3;     // how loose hair is when the strands under its cards have their width
 	static const float DepthNudge = 0.02;  // units, about 0.3 mm
 	static const float StrandShade = 0.7;
 	static const float2 LockShade = float2(0.12, 0.5);  // of straight hair and of curls, whose locks are what is seen
@@ -264,14 +267,19 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const float3 viewDir = position / max(distance, 1e-4);
 	float3 sideDir = cross(tangent, viewDir);
 	sideDir = dot(sideDir, sideDir) > 1e-8 ? normalize(sideDir) : cross(tangent, normal);
-	const float width = max(lerp(RootWidth, TipWidth, t) * info.Width * WidthScale, MinWidthPerDistance * distance);
+	const float begun = info.Width < 0.0 ? saturate((s - min(HairStrands::OpenStart, HairStrands::OpenShare * info.Length) * frac(info.Random * 31.7)) / HairStrands::OpenTaper) : 1.0;
+	// Strands grown under cards are not seen till the hair moves: what its artist painted is, thin wisps and gaps included.
+	// They thicken before the cards begin to go (CardGone in CardLighting.hlsl).
+	const float loose = saturate(lerp(length(s1.Normal), length(s2.Normal), f) - 1.0);
+	const float shown = begun * (Tucked > 0.0 ? smoothstep(0.0, HairStrandsVS::AllLoose, loose) : 1.0);
+	const float width = shown * max(lerp(RootWidth, TipWidth, t) * abs(info.Width) * WidthScale, MinWidthPerDistance * distance);
 	position += sideDir * (0.5 * width * side);
 	// Reconstruct the previous ribbon edge for motion vectors. Reusing today's
 	// side and projected width treats head rotation as a rigid translation.
 	const float prevDistance = length(previousPosition);
 	float3 prevSide = cross(prevT, previousPosition / max(prevDistance, 1e-4));
 	prevSide = dot(prevSide, prevSide) > 1e-8 ? normalize(prevSide) : cross(prevT, HairStrandsVS::Perpendicular(prevT, prevN));
-	const float prevWidth = max(lerp(RootWidth, TipWidth, t) * info.Width * PreviousWidthScale, PreviousMinWidthPerDistance * prevDistance);
+	const float prevWidth = shown * max(lerp(RootWidth, TipWidth, t) * abs(info.Width) * PreviousWidthScale, PreviousMinWidthPerDistance * prevDistance);
 	previousPosition += prevSide * (0.5 * prevWidth * side);
 
 	const float4 worldPosition = float4(position, 1.0);
@@ -280,8 +288,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	// hairline cap wins the depth test instead of z-fighting it. A fixed distance, not the
 	// ribbon width: the width grows with distance and LOD, and would lift strands on cards
 	// tucked under the scalp through the skin.
-	// Strands grown under cards lie behind those until the hair moves: what its artist painted is seen as long as it can be.
-	const float loose = saturate(lerp(length(s1.Normal), length(s2.Normal), f) - 1.0);
+	// Strands grown under cards come out from behind those as the hair moves.
 	vsout.Position = mul(ViewProj, float4(position + viewDir * (Tucked * (1.0 - loose) - HairStrandsVS::DepthNudge), 1.0));
 
 	const float2 uv = lerp(float2(r1.U, r1.V), float2(r2.U, r2.V), f);
@@ -300,6 +307,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	vsout.Color = 1.0.xxxx;
 	// A strand stands for some hairs side by side: they are drawn on it as on the cards (Locks.hlsli).
 	vsout.HairFibre = float3(HairStrandsVS::Shade(info, s), 0.5 * width * side + 16.0 * info.Random, s);
+
+	vsout.HairForward = Forward;
 
 	const bool reverseProjection = FrameBuffer::IsReverseProjection(Proj);
 	float fogColorParam = min(FogParam.w,

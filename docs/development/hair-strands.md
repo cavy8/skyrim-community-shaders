@@ -451,7 +451,8 @@ Shaders are in `features/Hair Strands/Shaders/HairStrands/`.
     them with `CardDepth.hlsl`, which alpha-tests the texture the Utility pass bound at `t0`
     exactly as `Utility.hlsl` does: sampled with `SharedData::MipBias`, against both that
     pass's threshold (`AlphaTestRef.x` in its `b2`) and the render state's (`AlphaTestRefRS`,
-    `b11`, the one `Lighting.hlsl` tests). Depth written through transparent card parts would
+    `b11`, the one `Lighting.hlsl` tests), and multiplied by the vertex alpha (`CardAlpha`), by which
+    hairlines fade out. Depth written through transparent card parts would
     cut holes in whatever lies behind, and depth the lighting pass's alpha test then discards
     shows the sky: without the mip bias (about -1.6 under DLSS) the prepass read a blurrier mip
     whose strand gaps passed. If the lighting pass's card permutation is still compiling, it
@@ -489,6 +490,15 @@ Shaders are in `features/Hair Strands/Shaders/HairStrands/`.
     the layer's strand permutation has compiled, the blended pass draws the strands as before,
     over the prepass depth. Blended hair without an alpha-tested layer is still drawn forward
     with no prepass depth.
+    The blended pass is forward: its cards keep all of the game's ambient, while the deferred composite
+    takes most of it away indoors when Radiance Cascades replaces it with traced light. So that
+    strands and cards of one hair match, what the layer's deferred pass draws of blended hair
+    (`Instance::blended`, `HairForward`) writes no albedo and no ambient for the composite to work on.
+-   **Strands take no screen-space contact shadow.** Strands grown under cards are drawn a little behind them
+    (`StrandDrawCB::tucked`) and beside one another, so a ray through the depth they draw meets hair at once and
+    whole locks would go dark in the sun. `Lighting.hlsl` leaves `HAIR_STRANDS` out of both contact shadow
+    blocks; the shadow maps shade strands as they do the cards. Cards, cut or not, still take it, as the
+    game's do, and strands still cast it on skin and clothes.
 -   **What a shape is can change.** The same hairstyle put on again is there beside the one it replaces for a
     moment and is taken for its layer. So a shape that is not hair, or that goes with hair which is not being
     drawn (`HasMainHair`), is classified again after 10 frames, then ever more rarely.
@@ -724,7 +734,8 @@ stop all its samples (the profiler retires their history after 60 collected fram
 What makes it cheap, in order of what each saved (GPU, a crowd of ten with six in converted hair, 1080p, RTX 5060):
 
 -   Guides are simulated with 6 to 16 points, one every 2.4 units (`GuideSampling`), and carry hair of any number:
-    what swings is a strand's sweep, and the hair keeps its own waves.
+    what swings is a strand's sweep, and the hair keeps its own waves. Curls too tight for that many points are guided
+    down their middle, so that a guide never turns sharply from one long segment to the next: it would fold up there.
 -   All hair is simulated together at the start of the next frame (`RunSimulations`): dispatches that do not wait for
     one another, where one hair after another between the game's draws had the GPU idle in turns. The cost
     barely depends on how many characters there are.
@@ -768,6 +779,9 @@ points a strand has or on the frame rate:
     acceleration it feels levels off smoothly towards 2,000 units/s²; and what of a frame's turn is
     faster than 12 radians a second carries the hair along whole, with everything it touches
     (`HeadTurn::excess`). A camera snap turns the hair with the head instead of cracking it like a whip.
+    What it touches must be moved by the rest of its way only (`MoveAfterExcess`, given how far what *ends* the frame at a
+    point has come: `CardFieldCB::rootMove`, `BodyMoveTo`), or hair would be looked up, and pushed, where nothing is.
+    What carries over between frames outside the solver, as the cards' trail does, turns by it too.
 -   **Air.** Drag pulls each point towards the air's speed, 0.3 as strongly along the strand as across
     it, so running makes long hair stream and falling lifts it. The wind (`Wind::Get()`, outdoors)
     swells, sways and lifts in gusts that travel through the hair (`WindAt`).
@@ -776,7 +790,10 @@ points a strand has or on the frame rate:
 
 Steps are 1/60 s on one clock shared by all hair (`SimClock`): frames are clamped at 0.05 s, with at
 most 4 steps each and none while paused. Targets move from last frame's pose to this frame's across the
-frame. Strands are drawn at this frame's targets plus their offset from them, interpolated between
+frame. Of a longer frame, the head's move and turn in the time left out carry the hair along whole
+(`SimFrame::skipped`): squeezed into 0.05 s, a stutter's worth of motion would fling it. A chain's parent bone turns
+evenly from pose to pose (`Blend`): matrices blended part by part shrink halfway through a turn, and the braid
+would crumple towards the head. Strands are drawn at this frame's targets plus their offset from them, interpolated between
 the last two steps: the motion shows one step late, the roots never.
 
 A step can begin before the frame does, up to a step earlier. Where the head was then is not kept, so it is taken
@@ -801,7 +818,7 @@ Each step runs 2 substeps (4 for chains):
 3.  *Tighten.* The tensions that put every segment back to its length are solved together, a
     tridiagonal system, two Newton iterations. Points held anywhere along the strand need nothing special.
 4.  *Contacts* with the head, the body and the kept cards. A contact takes a point's motion into the
-    surface from it, and friction from its slide along, as much as that motion loads it. Being put
+    surface from it, and friction from its slide along, as much as that motion loads it, unless it slides back towards where it is styled. Being put
     back on the surface gives it no speed, so a contact stops hair and never throws it. Segments
     a contact draws out by more than 5% (`ContactSlack`) go back to that: a strand hooked on a collar
     slips instead of stretching and snapping back. Smaller stretch is the next substep's to put right;
@@ -813,10 +830,14 @@ or 4,000 units/s x frame time. (The head as well: a jump that comes with a fast 
 seems to have gone far.) Hair with `simulate` off, area-seeded (short) hair and hair past the
 physics distance is plain skinning; the motion fades out over the last quarter of the distance.
 
-**Targets, and how SMP guides.** A target is the point skinned by the head bone alone (the styled
-shape, rigid on the head), blended towards its full skinning by the global **SMP Guidance**
-(default 0.35). Non-SMP hair is skinned to the head, so both are the same; hair without a head bone
-always uses its full skinning.
+**Targets.** A target is the point as the artist's skinning puts it. Long hair is usually weighted to
+the head at the crown and more and more to the upper spine (`NPC Spine2`) down its length, so that it
+stays on the back when the head turns; the simulation makes it loose around that, not the target. The
+bones of a physics mod's hair go with the head (`StrandRenderer::Skin`), so its targets do too.
+What goes by the way a point was styled goes by that point's own bones, not the head's: the up along
+which its shape is held against gravity (`Up` in `StrandSim.cs.hlsl`, `Pose::ups` in `Motion.h`), how
+far it may lean, and the axes in which cards hang on its joint. By the head's, hair on the back of a
+tilted head would have the tilt taken out twice and stand off the body.
 
 ### What hair collides with
 
@@ -826,9 +847,9 @@ always uses its full skinning.
     skeleton: neck (neck to head, radius 3), chest (spine 2 to neck, 5.5), back (spine 1 to spine 2,
     6.5), shoulders (clavicle to upper arm, 3.5) and upper arms (upper arm to forearm, 3), following the
     live pose, their radii scaled by the head bone's. With no head field, the head is a sphere.
-    Per point, each capsule shrinks to the depth the point's target already lies at (never below half
-    its radius), so the styled shape itself never collides.
--   **The body's distance field** (`BodySdf.cpp`, `BodySdf.cs.hlsl`, `HairStrandsSkin::CollideBody`).
+    Per point, each capsule shrinks to the depth the point's target already lies at, so the styled
+    shape itself never collides. For a braid's joints it shrinks to half its radius at most.
+-   **The body's distance field** (`BodySdf.cpp`, `BodySdf.cs.hlsl`, `HairStrandsSkin::BodyDistance`).
     TressFX 4.1 collides hair with a signed distance field of its collision mesh, built
     on the GPU: the mesh skinned, then per triangle the distance to every grid cell near
     it, the nearest kept with an atomic minimum. This is the same, from what the actor wears.
@@ -890,13 +911,21 @@ always uses its full skinning.
         gain by going round in a loop. In the simulation a point that came nearer this substep is put
         back by as much, and one that was too near already climbs out at 10 units/s (`ClimbSpeed`):
         the field jumps where the nearest surface changes, and a point put out of such a depth at
-        once would load the strand like a spring. The clearance is how far its target lies, between 0.14 and 0.35 units, so a styled
-        shape (up to 0.9 for strands that carry cards, about half a lock's thickness)
-        resting on the body rests as styled, and one styled into armour lies on the armour,
-        however deep its target lies. Deep inside, the field is more often wrong (past a thin part,
+        once would load the strand like a spring. The clearance is how far its target lies, at most 0.35 units
+        (0.9 for strands that carry cards, about half a lock's thickness), so a styled shape resting on the
+        body rests as styled. Deep inside, the field is more often wrong (past a thin part,
         beyond its near side's reach, over an open neck) than the point is that deep, and pushing it
         out would throw it through the part: the push fades from 1 unit deep to none at 2.5
         (`BodyBelief`). At a sharp limit points would be pushed out and let go by turns.
+    -   *Hair styled inside the body.* Hair is styled for a bare body, and parts of it lie inside a shoulder or what is
+        worn. It keeps that place, and clips there as with the feature off: the clearance is the target's own distance,
+        negative inside (`BodyClearance`). Lifted out point by point it would hook over every strap and seam, and the ends an
+        artist sank into a shoulder would stand off it in rags. So bulky armour cuts through long hair where it does in the
+        plain game. Hair styled off the body is kept off it.
+        Hair made for a physics mod is another matter: it is modelled without regard to the body, tails right through a
+        shoulder, for the mod's collision to lay them on it. If its skin has bones of its own to swing on (`IsHairPhysicsBone`;
+        `kKeptOut`), all of it is kept off the body, and a strand is laid out over the body from its styled
+        shape when it starts and when it is found sunk (`LayOut`): from deep inside no push would bring it out.
     -   *Steps between frames.* The field is the body at the frame's end. A substep part-way through
         the frame takes the point ahead by the surface's move over the rest of the frame,
         collides it there, and takes it back. The actor's root carries the point first (its move
@@ -910,13 +939,15 @@ always uses its full skinning.
         normal there faces the other way, the point goes back there, on that side. Only inside: in
         a crease (an arm against the side) the nearest surface changes sides with nothing gone
         through.
-    -   *Sunk strands.* Hair styled for a bare neck can lead through a collar, and an arm can close on a
-        lock. A strand that starts, or has lain for a second, deeper in the body than 1.75 units or through one of
-        its surfaces (`ThroughBody`) is laid out anew over the body from its styled shape (`LayOut`) and drawn
-        there over a quarter of a second, once until something moves it again.
+    -   *Sunk strands.* An arm can close on a lock, or a fling take it through a thin part. A strand that has lain for a
+        second 1.75 units deeper in the body than it is styled, or through a surface its style does not lead through
+        (`ThroughBody`), goes back to its styled place (hair kept out of the body: to where that is laid out) over a quarter of a second, once until something moves it again. One
+        within 0.4 units of that place is not taken for sunk (`LiftedPlace`).
     -   *Followers.* Every drawn point but a strand's first two is kept off the field once more
-        in `StrandSkin.cs.hlsl`, as far as its own target lies; its previous position against
-        last frame's surface (this frame's, taken back by its move).
+        in `StrandSkin.cs.hlsl`, as far as its own target lies (`OffBody`). What each point would be put
+        back by starts gently (`Ease`: half of 0.3 units of overlap is left, nothing from 0.6 units on) and is shared along the strand in the same
+        way before any is moved, so a strand bends round what it meets as one. Movers of cards do the
+        same (below), so both kinds of hair stay together.
     -   *Rebuilds.* Every frame the actor's 3D is walked for what it wears: each mesh's geometry,
         skin, counts and a hash of eight vertex positions (body morphs move them). A change held
         for 10 frames builds the collision mesh again (the first at once); meanwhile the old one
@@ -930,7 +961,9 @@ always uses its full skinning.
     bone (the neck) are left out and the neck capsule covers them. Points 0.2 units apart over
     every head triangle are splatted into it, each texel keeping the outermost; texels with
     four or more filled neighbours are filled from them three times (eye sockets, the mouth),
-    and the neck opening stays empty (no collision). Radii are capped at 1.5× the median, so
+    and the neck opening stays empty (no collision). Hair is styled across the opening's rim, though, and
+    its depth there is measured from the surface as it would go on from the rim (`StyledSurface`), or
+    hair lying in the neck would be put out as far as the jaw. Radii are capped at 1.5× the median, so
     ears, muzzles and horns cannot throw passing hair out to their tips. A point is pushed out
     along its direction from the centre, never deeper than its target lies below the surface
     at the target's own direction. Guides collide with it in every substep, on the head's pose
@@ -977,11 +1010,13 @@ through. So a push never flattens them:
 -   On the head a card keeps part of its styled height however hard it is pressed: three quarters of the first
     1.5 units, 0.3 of the rest. Cards lying on the scalp take 0.35 of their guides' motion, and all
     of it from 3.5 units up.
--   On the body it keeps 0.4 of its clearance, and is never nearer than 0.4 units (`BodyFloor`):
-    between two vertices a card is flat and a shoulder is round. The push goes in up to three steps, as
+-   On the body it keeps 0.4 of its clearance (`PressedClearance`), but no less than `BodyMinClearance` unless it is
+    styled nearer. The push goes in up to three steps, as
     over a fold the way out turns, along a slope taken over a whole cell. It is believed deeper than a
-    strand's (fading from 4.5 units to none at 7.5), since a card is placed, not thrown.
--   A card styled inside the jaw or neck stays there until its guides move it.
+    guide's (fading from 4.5 units to none at 7.5), since what follows is placed, not thrown.
+-   A mover does not know the others of its lock. It works out the push for itself and for four places above and four below
+    it, along the guide it follows most (`SpreadTaps`), and takes their weighted mean: the lock moves off
+    a strap or a braid in one bend, not at the one mover that touches it.
 
 `CardLighting.hlsl` draws the moved cards in every pass that draws the hair (depth prepass, G-buffer,
 blended layers) with the material's own technique, so the hair is lit as the game's cards are. Vertex
@@ -1006,21 +1041,43 @@ them together: `CutLocks`, then `GrowStrands`.
     The strands of the latter are not to be seen: all their points are at their roots.
 -   Strands growing from a hanging braid go by the carried conversion's chain nearest to their own
     (`HangOnChains`), or by the bone it hangs from.
--   `CardVertex::Covered` says how near strands grow to a vertex (`MarkCovered`, seven bits): 1 with one
-    within 0.6 units, 0 with none within 1.5. Braids, buns, ties and hair flat on the scalp grow none, so
-    they stay cards.
+-   Strands that would show as dashes or spikes are left out (`Unfit`): scraps shorter than 3 units (or 0.3 of
+    what most of the hair is long), and those with a corner past 60 degrees in an otherwise smooth run, where the
+    conversion went over to another card. A guide among them is still simulated, and is not seen: its strand is all at the root,
+    on the root's bones and bound to the guide's root, or it would show as a spike as long as the guide's points part.
+-   So are strands with too little painted hair about them (`Sparse`): less than 0.8 of a card deep within 0.6 units, over more than 0.4 of
+    their length. All strands are equally thick, and would make a solid ribbon of a wisp painted as a few hairs. Only hair painted
+    to run as the strand does counts (within 30 degrees), so a strand crossing from one lock to the next goes too. The card stays there.
+-   Layers that start away from the scalp fade in on the cards. Strands would start there in a blunt row, so
+    those rooted beyond 1.35 of the head's radius (`StrandInfo::width` below 0) each start at a distance of
+    their own, up to 6 units down, and taper in over 1.5.
+-   The converter spreads strands evenly over the cards on the whole, but leaves lines with hardly any: along the seam of
+    two cards, or where strands were left out. They would show as slits once the cards give way. `FillGaps` looks at eight places in every
+    square unit of card that hangs loose and shows hair, and where strands lie less than 1.8 deep within 0.3 units, sets
+    one of the nearest strands that run the same way over to it (0.9 units at most, coming away from it over its first 3 units), as one more
+    of the same guide. It tries the twelve nearest, each first by as much to its own side and off the scalp all along, then by one
+    step in space, which on a curved head can lift it off. Strands on the other side of a parting run the other way and are not taken.
+    Four fifths of it must lie where cards show hair, and none of it more than 0.3 units over the outermost card (unless the
+    strand beside lies as far), so that none sticks out of the hairstyle or stands up off the crown. There are at most 35% more of them.
+-   `CardVertex::Covered` says how deep strands lie over and under a vertex, within 0.6 units (`MarkCovered`, seven bits): 0
+    below 0.8, 1 from 2.5 on. Only those that run as the hair on the card does count (within 30 degrees): hair that hangs
+    beneath a strap goes elsewhere when the strap swings, and leaves a hole. Braids, buns, ties and hair flat on the scalp
+    grow none, and sparse hair too few to hide what is under it, so there the cards stay.
 
-**What is seen.** The strands, whenever the hair moves: walking, turning round, a swung weapon, not only a fall. Strands that lie
-as styled go unseen behind the cards, and hair that sways gently is as much hair as hair that flies, so what counts is
+**What is seen.** The strands, whenever the hair moves: walking, turning round, a swung weapon, not only a fall. Hair that sways gently is as much hair as hair that flies, so what counts is
 not how far the hair is thrown but whether its owner moves: `SkinCB::stirred` goes to 1 in about a tenth of a second
 once the head, or a point 8 units off its middle (a turn moves the hair, not the centre), goes 10 to 35 units/s, and
 back in about a second. Breathing and idle glances stay below that. `MovedCard::Parted` (0 to 1) is that or, where it
 is more, how far the hair about a place on a card is behind its mover: hair in the wind, or still swinging after a stop.
-The card thins out by it times `Covered`. The strands are always drawn, but lie
-a little further from the camera than they are while they rest (`StrandDrawCB::tucked`, in the vertex shader `Tucked`): by half a unit and
-the size of the hair's waves, 1.5 at most. So the painted hair, tight curls above all, is what is seen of hair at rest, and strands
-fill in between and behind it. `StrandSkin.cs.hlsl` keeps how loose each point of a strand is in the length of its normal
-(1 to 2), by the same two causes; it comes loose sooner than the cards thin out and settles later, so that neither leaves a gap.
+The card gives way by it times `Covered`, wisp by wisp along its hair (`HairStrandsLocks::Kept`): thinning its texture instead
+would leave only the fullest texels, as blocks. Strands at rest have no width: hair at rest is the painted hair and nothing else, its
+gaps and thin wisps included. They reach their full width at a looseness of 0.3 (`AllLoose`), before the cards begin to go, and come
+out from behind those: until they are all loose they lie a little further from the camera than they are (`StrandDrawCB::tucked`, in the vertex shader `Tucked`), by half a unit and
+the size of the hair's waves, 1.5 at most. `StrandSkin.cs.hlsl` keeps how loose each point of a strand is in the length of its normal
+(1 to 2), by the same two causes (its two held points by the first alone): the second is there how fast it moves against its styled
+place (0.3 to 3 units/s). It comes loose sooner than the cards thin out and settles later, so that neither leaves a gap. Hair lying
+still on clothes or a shoulder is therefore covered by its cards again, however far from its styled place it lies: only motion
+makes the cards give way.
 
 **Colour.** Strands stand among the cards, so they must match them. Hairs painted on the cards seldom run just as a
 strand does, which would turn light and dark along its length: it takes the colour of the hair about it
@@ -1045,15 +1102,19 @@ appends to its cards, which stay as they are:
     that widens does not. Both sides of a card, and cards modelled twice, count as one sheet, or the copies
     would part along different lines.
 2.  *Cutting.* Every triangle is split where the first value crosses uneven steps of about 0.9 units (13 mm).
-    A vertex close to a cut is moved onto it (in that value, not in space), so there are no slivers. At
+    A vertex close to a cut is moved onto it (in that value, not in space), so there are no slivers; in the triangles that
+    are not cut, too, or the single hairs drawn by that value would jump at their border. At
     rest the locks lie edge to edge and are the cards, to the last pixel. Triangles of braids, buns, ties
     and hair on the scalp (nothing in them both carried and loose) are not cut. Too many vertices on a
     dense mesh widens the steps (`kMostVertices`). Then `Simplify` takes out the vertices along a cut that lie within
     0.06 units of the line between their neighbours: all locks and sides at a place lose it together, and no
     triangle may turn over.
-3.  *What moves a lock.* All of a lock at one distance along it gets the same mix of guides, so it bends
-    as one and does not shear. Two locks side by side take after the same guides, each in
-    somewhat other proportions (`kOwnWay`): that is what parts them when the hair swings. Where a lock meets
+3.  *What moves a lock.* Over grown strands, just what moves the card it was cut from: a corner made by a cut lies between two
+    of the card's vertices and goes with both (`FollowCards`), so nothing opens between the locks. Hair often comes to rest a few units
+    from its styled place, on a shoulder or with the head turned, and locks parted there would show the body through slits,
+    as the strands are not seen at rest. In motion the strands part instead. With strands laid on them (below), all of a
+    lock at one distance along it gets the same mix of guides, so it bends as one and does not shear. Two such locks side by side
+    take after the same guides, each in somewhat other proportions (`kOwnWay`), which parts them when the hair swings. Where a lock meets
     hair that is not cut it goes as that does, or a crack would open beside every braid.
 
 **Without strands of its own.** Hair named as braids or locs, and hair no strands can be generated for, has strands laid on its locks
@@ -1121,8 +1182,8 @@ into them), including braids swinging on chains. The guide grid above handles in
     off, near a card facing the other way) goes back to where it began, on its side. Across the
     inside of a braid's tube the far wall faces the other way too, but the point stays in front of
     the near wall's plane, so that is not taken for a crossing. Followers, which have no history,
-    are kept off the cards the same way and put back on their target's side of a card when they
-    are found behind it near their target.
+    are kept off the cards no further than their target lies, put back on its side of a card when they
+    are found behind it near it, and share both along the hair as they do what puts them off the body.
 -   *Off.* The setting "Collide with Braids and Ties" (`CardCollision`, under Collision) turns it
     off. Statistics show the fields built a frame.
 
@@ -1360,28 +1421,47 @@ permutation bit.
         gives the same hair at 30 to 144 fps, with uneven frames and at 10 or 32 points; hair held
         at both ends moves only between them; running, stopping, stairs, sprints, snap turns and
         head shakes stay within reach, out of the head and unstretched; hair on a shoulder stays
-        on it without shaking; 96 waves and coils shaken hard all come to rest, on their own and on a
+        on it without shaking; hair skinned to the spine stays where it was styled when the head turns, and swings
+        as freely as hair on the head when the whole body moves; 96 waves and coils shaken hard all come to rest, on their own and on a
         shoulder; cohesion keeps neighbours together; hair round a head on a body, put 30 units aside in one frame at
-        50 to 144 fps, only swings. In game compare Strands with Generated in an ordinary walk, a run and a weapon
+        50 to 144 fps, only swings; turns at 7 to 53 fps, and frames of 200 ms in a turn or a run, swing it no further
+        than a steady 60. In game compare Strands with Generated in an ordinary walk, a run and a weapon
         swing, with Hold and Cohesion low as well: they should move alike.
-    -   `chain_check.cpp` does the same for hanging braids.
+    -   `chain_check.cpp` does the same for hanging braids, which must not fold at any of those frame rates.
     -   `carry_check.cpp mesh.ctsm...` converts hairs for the cards look, shakes the head hard for 2.5 s and
         measures how far the cards' edges stretch and how often a card comes through the one over
         it. It fails a hair whose cards are not the mesh's own, of which 4% of the edges reach 1.5 times
         their length, or whose cards come through a quarter of the time. Run it over many hairs: one hairstyle
         breaking says more than the average.
+    -   `fold_check.cpp mesh.ctsm...` finds hair that folds up on itself or flies up in a quarter turn on the spot: guides,
+        the cards and strands that follow them, and braids. It fails a hair of which 1% turns more than a right angle
+        further over 6 units than it does as styled, and counts the guides that stray over 5 units from those styled beside them. `--fps N`, `--hitch` and `--snap` turn it at other frame rates, with a
+        frame of 200 ms, and out of a sudden turn. Run it over many hairs, before and after a change to the
+        simulation; `--guides` lists what folds or strays.
+    -   `stuck_check.cpp mesh.ctsm...` finds hair that hangs but does not move, because it was taken for a bun, a tie
+        or held hair. It fails a hair with more than 25 square units of one piece still below the neck. Hair drawn
+        round the nape into a low tie fails too, rightly still: look at what it finds (`--render DIR`, stuck hair
+        red), and compare the numbers before and after a change.
     -   `lock_check.cpp mesh.ctsm...` cuts converted hairs into locks: at rest they must be the cards again (area
         in space and in the texture), without open seams or triangles turned over, and both sides of a card and the pieces of
         a lock must go alike. Strands must be unbroken, lie on their cards and read the texture there. Swung about, vertices that go by movers must land where
         their own guides would take them (within 0.02 units for half of them, 0.2 for 99%).
+        The hairs drawn on a sheet must run on from what is cut to what is not, and cards must not give way where hardly any strands run as their
+        hair does (on 0.5% of what hangs loose at most). Locks over grown strands must meet where they were cut however the hair is moved.
+        Strands grown under the cards must not stand up over them on the head (by 0.6 units) where the conversion's own do not.
     -   `ornament_check.cpp hair.ctsm shape.ctsm...` puts shapes on a converted hair and prints how much of
         each goes with it, and what tears.
-    -   `gpu_check.cpp` runs `GuideGrid`, `StrandSim`, `StrandSkin` and `StrandLighting`'s vertex shader
+    -   `gpu_check.cpp` runs `GuideGrid`, `StrandSim`, `StrandSkin`, `CardSkin` and `StrandLighting`'s vertex shader
         on D3D11 WARP through the same frames as the C++ solver, with and without cohesion,
-        contacts and wind, and compares guides, followers and motion vectors. A strand a second C++
+        contacts and wind, and compares guides, followers and motion vectors. The hair is skinned from the head at its
+        roots to the spine at its tips, and the two bones move apart. A strand a second C++
         solver, started 0.0001 units off, parts from too is balanced on an edge and not compared.
         Only the shader collides with the body's field: there, 512 guides shaken over a made-up
-        body in plate armour must stay out of it and come to rest on it.
+        body in plate armour must stay out of it and come to rest on it. Hair styled a little inside a strap, under
+        clothes or through a shoulder must lie exactly as styled, shaken or not (guides, strands and, through `CardSkin`, the
+        middles of locks), and not count as loose once it lies still; made for a physics mod, it must lie over the shoulder instead,
+        at rest and in one bend. Hair beside a kept card must go through a quarter turn in one frame
+        just as through the 11 degrees of it that hair can lag behind.
 -   Cache, built the same way: `cache_check.cpp` (stored and fitted hair against converting it),
     `nif_check.cpp` (`HairNif` against meshes exported from the game's files, and how many NPC heads
     a cache made from hair parts serves) and `prepare_check.cpp` (a whole preparation run on files on disk).
@@ -1560,13 +1640,11 @@ Check these first in game:
 -   Contacts between single strands, and strands pushing braids or kept cards. Hair moves with the
     hair styled beside it ([Cohesion](#cohesion-guidegridcshlsl)), but locks thrown over each
     other pass through. Braids feeling the strands would need the grid read back to the CPU.
--   The body field reaches 2.5 units in front of a surface and up to 7.5 behind it. Hair whose
-    styled place lies deeper inside armour than that, or that gets deeper than 2.5 units below
-    its target in one step, is not pushed out. Just inside that reach a target is pushed all
-    the way out; just past it, not at all.
+-   The body field reaches 2.5 units in front of a surface and up to 7.5 behind it. Hair that gets
+    deeper than 2.5 units into it in one step is not pushed out; it goes back to its styled place after a second.
+-   Hair styled inside what is worn stays inside it, as in the plain game: bulky armour hides parts of long hair.
 -   A surface with nothing solid behind it (an open shell, a sheet, a two-sided material) has
-    no inside: hair that crosses it in one step stays on the far side. Hair styled through such
-    a surface is not lifted onto it. A one-sided cuirass is solid only where one of the five
+    no inside: hair that crosses it in one step stays on the far side. A one-sided cuirass is solid only where one of the five
     rays meets its far side; near its neck, arm and waist openings all five can escape, and it
     has no inside there.
 -   Layers worn over each other: the field takes the nearest surface's side. Between a cloak

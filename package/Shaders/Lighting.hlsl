@@ -96,14 +96,21 @@ struct RasterOutput
 #endif  // (defined (PROJECTED_UV) && !defined(SKINNED)) || defined(LANDSCAPE)
 		TexCoord0: TEXCOORD0;
 
+#if defined(HAIR_CARDS)
+	float CardAlpha: TEXCOORD18;  // Hair Strands: the card's vertex alpha, right after TexCoord0, where CardDepth.hlsl reads it
+#endif
 #if defined(HAIR_LOCKS)
 	// Hair Strands: how far across and along the hair (xy), and which way it runs (zw: along TBN's first two
-	// columns). Right after TexCoord0, where CardDepth.hlsl reads them.
+	// columns). Next, for CardDepth.hlsl as well.
 	float4 HairPlace: TEXCOORD15;
 	float3 HairSeed: TEXCOORD16;
+	float HairLeft: SV_CullDistance0;  // below 0 at all of a triangle's corners: nothing of it is left to draw
 #endif
 #if defined(HAIR_STRANDS)
 	float3 HairFibre: TEXCOORD15;  // Hair Strands: how much lighter or darker than the hair about it a strand is, then units across and along the hairs drawn on it
+#endif
+#if defined(HAIR_STRANDS) || defined(HAIR_LOCKS)
+	nointerpolation uint HairForward: TEXCOORD17;  // Hair Strands: 1: of hair the game blends, whose cards are lit forward
 #endif
 
 #if defined(WORLD_MAP)
@@ -3167,7 +3174,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirSoftShadow = min(dirSoftShadow, dirDetailedShadow);
 #	endif
 
-#	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
+	// Hair Strands: single strands take no contact shadow. A ray through their depth meets the next strand or the card they
+	// lie behind at once, and whole locks would go dark; the shadow maps shade them, as they do the cards.
+#	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED) && !defined(HAIR_STRANDS)
 	if (!SharedData::InInterior) {
 #		if defined(TRUE_PBR)
 		if (thinSurfaceNormals) {
@@ -3203,7 +3212,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-#	if defined(SCREEN_SPACE_SHADOWS) && !defined(DEFERRED) && defined(HAIR)
+#	if defined(SCREEN_SPACE_SHADOWS) && !defined(DEFERRED) && defined(HAIR) && !defined(HAIR_STRANDS)
 	if (!SharedData::InInterior && dirLightAngle > 0.0) {
 		const float sceneDepth = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(input.Position.xy, 0)).x);
 		const float fragmentDepth = SharedData::GetScreenDepth(input.Position.z);
@@ -4252,6 +4261,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Profile 4 marks eyes for the composite, which then lights them without IBL; no SSS profile reads it.
 	if (IsEyeMaterial())
 		psout.Masks.xy = float2(0.0, 4.0);
+
+#		if defined(HAIR_STRANDS) || defined(HAIR_LOCKS)
+	// Hair Strands: blended hair is drawn forward, and keeps the game's ambient whole. What the pass of its alpha-tested
+	// layer draws of it lies beside that, so the composite neither takes ambient from it nor adds traced light to it.
+	if (input.HairForward) {
+		psout.Albedo.xyz = 0.0;
+		psout.Masks.z = 0.0;
+	}
+#		endif
 
 	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
 	// for pixels that do not write to this RT (sky, water, grass, effects).

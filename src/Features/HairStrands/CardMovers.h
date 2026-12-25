@@ -77,7 +77,7 @@ namespace Strands
 	 * @brief Works out the fewest places whose motion moves every vertex of an asset's cards.
 	 *
 	 * Vertices at one place that go alike (both sides of a card, a seam in the texture) share a mover, and all of
-	 * a lock goes with the few along its middle StrandAssetData::lockPlaces names. After BindGuides.
+	 * a lock goes with those StrandAssetData::lockPlaces names. After BindGuides.
 	 */
 	CardMesh BuildCardMesh(const StrandAssetData& a_asset);
 

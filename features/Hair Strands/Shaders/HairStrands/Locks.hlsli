@@ -19,6 +19,10 @@ namespace HairStrandsLocks
 	static const float SlopeRange = 0.4;      // how far one leans across the hair
 	static const float LiftRange = 0.14;      // and out of line along it
 	static const float EdgeRange = 0.45;      // how far the texture's soft edges are parted into hairs
+	static const float WispWidth = 0.12;      // units: of the wisps a card goes in as it gives way, wider where that is finer than WispPixels
+	static const float WispLength = 14.0;     // units over which one changes
+	static const float WispPixels = 2.0;
+	static const float WispEdge = 4.0;
 
 	struct Hairs
 	{
@@ -26,7 +30,8 @@ namespace HairStrandsLocks
 		float Slope;  // of the surface, across
 		float Lift;   // of the fibre, off the surface
 		float Edge;   // -1 to 1: hair or gap, where the texture is neither
-		float Cover;  // scales the texture's alpha
+		float Cover;  // scales the texture's alpha, from 1 up
+		float Kept;   // what is left here of a card giving way to its strands
 	};
 
 	float Random(int2 a_cell)
@@ -56,14 +61,33 @@ namespace HairStrandsLocks
 		return float2(lerp(a, b, f * f * (3.0 - 2.0 * f)), (b - a) * 6.0 * f * (1.0 - f) * 0.67);
 	}
 
+	// What is left at a place of a card of which a_share is left. It goes wisp by wisp, each along the hair, so that what is
+	// still there looks like hair whatever the share: scaling the alpha instead would leave the texture's fullest texels,
+	// a scatter of blocks. The wisps are wide enough to be seen, so the share stays what it is from near to far.
+	float Kept(float2 a_place, float a_pixel, float a_share)
+	{
+		float kept = 1.0;
+		[branch] if (a_share < 1.0)
+		{
+			const float octave = max(log2(max(a_pixel, 1e-6) * WispPixels / WispWidth), 0.0);
+			const int k = (int)octave;
+			const float2 place = a_place / float2(WispWidth * exp2(k), WispLength);
+			const float wisp = lerp(OfWidth(place.x, place.y, 11 + k).x, OfWidth(place.x * 0.5, place.y, 12 + k).x, octave - k);
+			const float gone = 1.0 - 2.0 * a_share;
+			kept = saturate((wisp - 1.15 * gone * lerp(0.55, 1.0, gone * gone)) * WispEdge + 0.5);
+		}
+		return kept;
+	}
+
 	// a_place: units across and along the hair. a_look: the lock's seed, 0 where no hairs are drawn; what its alpha
-	// and its colour are scaled by.
+	// is scaled by, or below 1 how much of the card is left; and what its colour is scaled by.
 	Hairs Draw(float2 a_place, float3 a_look)
 	{
 		const float seed = a_look.x;
-		Hairs hairs = { a_look.z, 0.0, 0.0, 0.0, a_look.y };
+		Hairs hairs = { a_look.z, 0.0, 0.0, 0.0, max(a_look.y, 1.0), 1.0 };
 		// How many of each width go in a pixel.
 		const float pixel = length(float2(ddx(a_place.x), ddy(a_place.x)));
+		hairs.Kept = Kept(a_place, pixel, a_look.y);
 		[branch] if (seed > 0.0)
 		{
 			float2 sum = 0.0;
@@ -85,7 +109,7 @@ namespace HairStrandsLocks
 	float Coverage(float a_alpha, Hairs a_hairs)
 	{
 		a_alpha = saturate(a_alpha * a_hairs.Cover);
-		return saturate(a_alpha + EdgeRange * a_hairs.Edge * 4.0 * a_alpha * (1.0 - a_alpha));
+		return saturate(a_alpha + EdgeRange * a_hairs.Edge * 4.0 * a_alpha * (1.0 - a_alpha)) * a_hairs.Kept;
 	}
 }
 

@@ -8,10 +8,17 @@ namespace CardsToStrands
 	{
 		// Shared with StrandSim.cs.hlsl and StrandSkin.cs.hlsl (HairStrandsSim, HairStrandsSkin).
 		constexpr float kMaxStretch = 1.015f;        // a follower's segment, relative to rest
-		constexpr float kMinColliderDepth = 0.5f;    // a point is kept this share of a collider's radius off its middle
+		constexpr float kMinChainDepth = 0.5f;       // a chain's joint is kept this share of a capsule's radius off its axis, wherever it is styled
+		constexpr int kRimSteps = 5;                 // the rim of the head's opening is looked for in this many steps
+		constexpr float kRimStep = 0.3f;             // up from a direction
+		constexpr float kRimOpen = 0.25f;            // of the crown's distance: a surface nearer than this is the opening's,
+		constexpr float kRimClosed = 0.75f;          // further than this the head's
 		constexpr float kTeleportDistance = 40.0f;   // a root moving further in a frame restarts its strand,
 		constexpr float kTeleportSpeed = 4000.0f;    // or, in a long frame, faster than this (units/s)
 		constexpr float kPinnedHold = 0.99f;         // hair held at least this firmly does not leave its place
+		constexpr float kSharpestTurn = 0.7071f;     // cosine: a guide turns no more than this (45 degrees) from one segment to the next...
+		constexpr float kEasedLength = 0.25f;        // of the mean segment: the shortest easing leaves one
+		constexpr int kEasingRounds = 60;            // ...as nearly as this many rounds of easing it make it
 		constexpr float kHoldRate = 9.0f;            // 1/s: the pull's frequency at a hold of a half, a lock's own swing
 		constexpr float kHoldDamping = 1.4f;         // of the pull: twice the damping ratio
 		constexpr float kStretchCompliance = 1e-4f;  // of the tensions' system, relative: keeps a taut strand held at both ends solvable
@@ -207,17 +214,18 @@ namespace CardsToStrands
 
 		/**
 		 * @brief What of a_turn (a rotation vector: the head's turn over a_seconds, which takes the point
-		 * a_from to a_to) is faster than hair can lag behind, as the head makes it: along its arc, not
-		 * across it. o_left is the rest of the turn.
+		 * a_from to a_to) is faster than hair can lag behind, and a_skipped of all of its move (SimFrame::skipped), as
+		 * the head makes it: along its arc, not across it. o_left is the rest of the turn.
 		 */
-		RigidMove ExcessTurn(const Vec3& a_turn, const Vec3& a_from, const Vec3& a_to, float a_seconds, Vec3& o_left)
+		RigidMove ExcessTurn(const Vec3& a_turn, const Vec3& a_from, const Vec3& a_to, float a_seconds, float a_skipped, Vec3& o_left)
 		{
 			const float angle = a_turn.Length(), most = kMaxTurn * a_seconds;
-			o_left = a_turn;
-			if (angle <= most || angle < 1e-4f)
-				return { {}, a_from, a_from };
-			const float share = 1.0f - most / angle;
+			const float share = std::max(a_skipped, angle > 1e-4f ? 1.0f - most / angle : 0.0f);
 			o_left = a_turn * (1.0f - share);
+			if (share <= 0.0f)
+				return { {}, a_from, a_from };
+			if (angle < 1e-3f)
+				return { {}, a_from, Vec3::Lerp(a_from, a_to, share) };
 			const Quat turn = FromVector(a_turn * share);
 			// The screw motion: the turn about the axis both points lie on an arc round, and a slide along it.
 			const Vec3 axis = a_turn / angle, move = a_to - a_from;
@@ -260,23 +268,37 @@ namespace CardsToStrands
 			}
 		};
 
-		/** HairStrandsSkin::HeadDepth: how far a point lies inside the head (0 outside). */
-		float HeadDepth(const HeadShape& a_shape, const HeadFrame& a_head, const Vec3& a_p)
+		/** @brief HairStrandsSkin::StyledSurface: the head's surface, going on under its opening as it is at the rim. */
+		float StyledSurface(const HeadShape& a_shape, const Vec3& a_direction)
 		{
-			const Vec3 q = a_head.ToSkin(a_p) - a_shape.centre;
-			const float distance = q.Length();
-			return distance > 1e-6f ? std::max(a_shape.surface(q / distance) - distance, 0.0f) : 0.0f;
+			const Vec3 up(0.0f, 0.0f, 1.0f);
+			const float crown = a_shape.surface(up);
+			float surface = 0.0f, open = 1.0f;
+			for (int k = 0; k < kRimSteps && open > 0.0f; ++k) {
+				const float here = a_shape.surface(SafeNormalize(a_direction + up * (kRimStep * static_cast<float>(k)), up));
+				const float share = std::clamp((here / std::max(crown, 1e-4f) - kRimOpen) / (kRimClosed - kRimOpen), 0.0f, 1.0f);
+				const float closed = share * share * (3.0f - 2.0f * share);
+				surface += open * closed * here;
+				open *= 1.0f - closed;
+			}
+			return surface + open * crown;
 		}
 
-		/** HairStrandsSkin::CollideHead: out of the head along the direction from its centre, to no less depth than a_targetDepth. */
-		Vec3 CollideHead(const HeadShape& a_shape, const HeadFrame& a_head, const Vec3& a_p, float a_targetDepth)
+		/**
+		 * @brief HairStrandsSkin::CollideHead: out of the head along the direction from its centre, to no less depth
+		 * than its styled place a_target has.
+		 */
+		Vec3 CollideHead(const HeadShape& a_shape, const HeadFrame& a_head, const Vec3& a_p, const Vec3& a_target)
 		{
 			const Vec3 q = a_head.ToSkin(a_p) - a_shape.centre;
 			const float distance = q.Length();
 			const Vec3 direction = SafeNormalize(q, Vec3(0.0f, 0.0f, 1.0f));
 			const float surface = a_shape.surface(direction);
-			const float allowed = std::max(surface - a_targetDepth, surface * kMinColliderDepth);
-			if (!(surface > 0.0f) || distance >= allowed)
+			if (distance >= surface)
+				return a_p;
+			const Vec3 styled = a_head.ToSkin(a_target) - a_shape.centre;
+			const float allowed = surface - std::max(StyledSurface(a_shape, SafeNormalize(styled, Vec3(0.0f, 0.0f, 1.0f))) - styled.Length(), 0.0f);
+			if (distance >= allowed)
 				return a_p;
 			return a_head.fromSkin.Apply(a_shape.centre + direction * allowed);
 		}
@@ -353,7 +375,7 @@ namespace CardsToStrands
 			Points<Vec3> x, v;
 			Points<Vec3> from, to;  // the targets at the start and the end of the step
 			Points<Vec3> place;     // the styled place on the head, for the gusts
-			Vec3 up;                // the way that was up when the hair was styled, as the head is turned (unit)
+			Points<Vec3> up;        // the way that was up when the point was styled, as its bones turn it (unit)
 			Points<Vec3> jump;      // how far the carried turn of the head put each point at the start of the step, and late
 			Vec3 late;              // how far off the way its surfaces take over the frame the step began
 			Points<float> hold;     // 0 free to 1 fixed
@@ -419,7 +441,7 @@ namespace CardsToStrands
 				tension.fill(0.0f);
 				set.fill({});
 				const auto hang = [&](uint32_t a_i, uint32_t a_segment, const Vec3& a_away, float a_most) {
-					Vec3 load = below + up * (-a_forces.gravity * mass[a_i]);
+					Vec3 load = below + up[a_i] * (-a_forces.gravity * mass[a_i]);
 					if (a_most > 0.0f) {
 						load -= set[a_i] * BendRow(a_i, a_i) + (a_i + 1 < n ? set[a_i + 1] * BendRow(a_i + 1, a_i) : Vec3{});
 						load += SetReaction(a_i) - SetReaction(a_i + 1);
@@ -444,7 +466,7 @@ namespace CardsToStrands
 					if (i + 1 == last && last < n) {
 						lowest = i;
 						for (uint32_t k = i; k-- > 0 && !Pinned(k);)
-							if ((to[k] - to[lowest]).Dot(up) < 0.0f)
+							if ((to[k] - to[lowest]).Dot(up[k]) < 0.0f)
 								lowest = k;
 						below = {};
 						for (uint32_t k = lowest + 1; k < last; ++k)
@@ -664,18 +686,22 @@ namespace CardsToStrands
 					for (uint32_t i = 0; i < n; ++i) {
 						// A contact takes the point's motion into the surface from it, and friction, as much
 						// as that loads it, from its slide along. Being put back on the surface is no motion:
-						// it gives the strand no speed.
+						// it gives the strand no speed. Friction takes hold of hair sliding off, not of hair on its way
+						// back to where it is styled: a lock would lie by itself wherever a turn of the head left it.
 						Vec3 moved = x[i] - old[i];
 						Contact contact;
 						Vec3 put = x[i] + origin;
+						const Vec3 styled = Vec3::Lerp(from[i], to[i], end) + origin;
 						if (!Pinned(i))
-							contact = a_collide(i, put, Vec3::Lerp(from[i], to[i], end) + origin, s);
+							contact = a_collide(i, put, styled, s);
 						if (contact.depth > 0.0f) {
 							touching = true;
 							const Vec3 relative = moved - contact.surfaceMove;
 							const float inward = std::max(-relative.Dot(contact.normal), 0.0f);
 							const Vec3 slide = relative - contact.normal * relative.Dot(contact.normal);
-							const Vec3 rubbed = slide * std::min(a_forces.friction * inward / std::max(slide.Length(), 1e-7f), 1.0f);
+							const Vec3 home = styled - put, back = SafeNormalize(home - contact.normal * home.Dot(contact.normal), Vec3());
+							const Vec3 off = slide - back * std::max(slide.Dot(back), 0.0f);
+							const Vec3 rubbed = off * std::min(a_forces.friction * inward / std::max(off.Length(), 1e-7f), 1.0f);
 							moved += contact.normal * inward - rubbed;
 							x[i] = put - origin - rubbed;
 						}
@@ -698,12 +724,12 @@ namespace CardsToStrands
 
 		/**
 		 * @brief Puts a point back out of capsules: a_clearance off each, but no further out than its
-		 * styled place lies, and never nearer its axis than half of that. a_from to a_to is the substep
+		 * styled place lies, and never nearer its axis than a_least of that. a_from to a_to is the substep
 		 * on the way from a_previous to a_capsules. a_jump is how far the carried turn
 		 * of the head moved the point at the start of the step, a_left the share of the step still to go:
 		 * the point sees the surface where it was, coming back to where it is. a_share: of the step, one substep's.
 		 */
-		Contact CollideCapsules(Vec3& io_p, const Vec3& a_target, const Capsule* a_capsules, const Capsule* a_previous, size_t a_count, float a_clearance, float a_from, float a_to,
+		Contact CollideCapsules(Vec3& io_p, const Vec3& a_target, const Capsule* a_capsules, const Capsule* a_previous, size_t a_count, float a_clearance, float a_least, float a_from, float a_to,
 			const Vec3& a_jump, float a_left, float a_share)
 		{
 			Contact contact;
@@ -712,7 +738,7 @@ namespace CardsToStrands
 				const Capsule& before = a_previous[c];
 				const Vec3 a = Vec3::Lerp(before.a, now.a, a_to) + a_jump * a_left, b = Vec3::Lerp(before.b, now.b, a_to) + a_jump * a_left;
 				const float full = now.radius + a_clearance;
-				const float allowed = std::max(std::min(full, (a_target - ClosestOnSegment(a_target, a, b)).Length()), full * kMinColliderDepth);
+				const float allowed = std::max(std::min(full, (a_target - ClosestOnSegment(a_target, a, b)).Length()), full * a_least);
 				const Vec3 nearest = ClosestOnSegment(io_p, a, b);
 				const Vec3 away = io_p - nearest;
 				const float distance = away.Length();
@@ -728,10 +754,26 @@ namespace CardsToStrands
 		}
 	}
 
+	Affine Blend(const Affine& a_from, const Affine& a_to, const Vec3& a_pivot, float a_f)
+	{
+		const Quat turn = FromVector(TurnBetween(a_from, a_to) * a_f);
+		Affine out;
+		for (int c = 0; c < 3; ++c) {
+			const Vec3 from(a_from.rows[0][c], a_from.rows[1][c], a_from.rows[2][c]), to(a_to.rows[0][c], a_to.rows[1][c], a_to.rows[2][c]);
+			const Vec3 axis = turn.Rotate(from) * (std::lerp(from.Length(), to.Length(), a_f) / std::max(from.Length(), 1e-6f));
+			for (int r = 0; r < 3; ++r)
+				out.rows[r][c] = axis[r];
+		}
+		const Vec3 origin = Vec3::Lerp(a_from.Apply(a_pivot), a_to.Apply(a_pivot), a_f) - out.ApplyLinear(a_pivot);
+		for (int r = 0; r < 3; ++r)
+			out.rows[r][3] = origin[r];
+		return out;
+	}
+
 	HeadTurn MeasureTurn(const Affine& a_previousHead, const Affine& a_head, const Vec3& a_skull, const SimFrame& a_frame, float a_inertia)
 	{
 		RodForces forces;
-		const RigidMove excess = ExcessTurn(TurnBetween(a_previousHead, a_head), a_previousHead.Apply(a_skull), a_head.Apply(a_skull), a_frame.deltaTime, forces.turn);
+		const RigidMove excess = ExcessTurn(TurnBetween(a_previousHead, a_head), a_previousHead.Apply(a_skull), a_head.Apply(a_skull), a_frame.deltaTime, a_frame.skipped, forces.turn);
 		forces.turn = forces.turn * a_frame.stepFraction;
 		forces.inertia = a_inertia;
 		const Quat carried = Rod::CarriedTurn(forces);
@@ -742,6 +784,7 @@ namespace CardsToStrands
 	{
 		SimFrame frame;
 		frame.deltaTime = std::clamp(a_deltaTime, 0.0f, kMaxFrameTime);
+		frame.skipped = a_deltaTime > kMaxFrameTime ? 1.0f - kMaxFrameTime / a_deltaTime : 0.0f;
 		const float elapsed = accumulator + frame.deltaTime;
 		frame.steps = std::min(static_cast<uint32_t>(elapsed / kStepTime + 1e-4f), kMaxSteps);
 		frame.firstStep = frame.deltaTime > 0.0f ? (kStepTime - accumulator) / frame.deltaTime : 0.0f;
@@ -827,6 +870,31 @@ namespace CardsToStrands
 			}
 			o_points[k] = sum / total;
 		}
+		// Hair curled tighter than that is guided down the middle of its curls. Turning sharply from one long segment to
+		// the next, a guide would be a row of hinges: it folds up there as it swings, whatever its stiffness. A curl
+		// that closes on itself has no such middle but a point: it is eased only as far as its segments keep a length.
+		float shortest = 0.0f;
+		for (uint32_t k = 1; k < a_points; ++k)
+			shortest += (o_points[k] - o_points[k - 1]).Length();
+		shortest *= kEasedLength / static_cast<float>(a_points - 1);
+		std::array<Vec3, kMaxPoints> eased;
+		for (int round = 0; round < kEasingRounds; ++round) {
+			bool sharp = false;
+			std::copy_n(o_points, a_points, eased.begin());
+			for (uint32_t k = 2; k + 1 < a_points; ++k) {
+				const Vec3 before = (o_points[k] - o_points[k - 1]).Normalized(), after = (o_points[k + 1] - o_points[k]).Normalized();
+				if (o_hold[k] >= kPinnedHold || before.Dot(after) >= kSharpestTurn)
+					continue;
+				const Vec3 to = Vec3::Lerp(o_points[k], (o_points[k - 1] + o_points[k + 1]) * 0.5f, 0.5f);
+				if (std::min((to - eased[k - 1]).Length(), (to - o_points[k + 1]).Length()) < shortest)
+					continue;
+				eased[k] = to;
+				sharp = true;
+			}
+			if (!sharp)
+				break;
+			std::copy_n(eased.begin(), a_points, o_points);
+		}
 	}
 
 	void BindStrand(const Vec3* a_points, uint32_t a_count, uint32_t* o_binding)
@@ -873,21 +941,21 @@ namespace CardsToStrands
 
 	// Rod is private to this file.
 	template <class Rod>
-	float StrandSimulator::Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, float a_tilt, uint32_t a_step)
+	float StrandSimulator::Return(uint32_t a_guide, const Rod& a_rod, const Pose& a_pose, size_t a_base, const Vec3& a_wind, uint32_t a_step)
 	{
 		auto& steps = stillSteps[a_guide];
 		const Vec3 rootVelocity = (a_rod.to[0] - a_rod.from[0]) / SimClock::kStepTime;
 		bool stirred = (rootVelocity - a_rod.v[0]).LengthSquared() > kStirred * kStirred;
 		bool still = true, open = (a_wind - rootVelocity).LengthSquared() < kStillWind * kStillWind;
-		float out = 0.0f, along = 0.0f;
+		float out = 0.0f, leans = 0.0f;  // how far the tilt of what carries it lets it hang from its place
 		for (uint32_t i = 2; i < a_rod.n; ++i) {
 			const Vec3 away = stepOffset[a_base + i];
 			stirred = stirred || ((a_rod.to[i] - a_rod.to[0]) - (a_rod.from[i] - a_rod.from[0])).LengthSquared() > kSwung * kSwung;
 			still = still && (away - previousStepOffset[a_base + i]).Length() < kStillSpeed * SimClock::kStepTime;
-			along += (a_rod.to[i] - a_rod.to[i - 1]).Length();
-			out = std::max(out, away.Length() - along * a_tilt);
+			leans += (a_rod.to[i] - a_rod.to[i - 1]).Length() * (a_rod.up[i] - Vec3(0.0f, 0.0f, 1.0f)).Length();
+			out = std::max(out, away.Length() - leans);
 		}
-		const bool leaning = along * a_tilt > kLeaning, returning = steps >= kStillSteps && steps != kSpent;
+		const bool leaning = leans > kLeaning, returning = steps >= kStillSteps && steps != kSpent;
 		const bool stuck = still && !leaning && out > kOutOfPlace, looks = (a_step + a_guide / 32) % kCheckEvery == 0;
 		// Whether its place is free is only worth knowing of a strand that would go there.
 		for (uint32_t i = 2; i < a_rod.n && open && !stirred && (returning || (looks && stuck)); ++i) {
@@ -916,7 +984,7 @@ namespace CardsToStrands
 		// What of the head's turn is too fast for hair to lag behind takes all that is left from last
 		// frame with it, so the rest of the frame starts from there.
 		RodForces forces;
-		const RigidMove excess = ExcessTurn(TurnBetween(a_pose.previousHead, a_pose.head), a_pose.previousHead.Apply(skull), a_pose.head.Apply(skull), a_frame.deltaTime, forces.turn);
+		const RigidMove excess = ExcessTurn(TurnBetween(a_pose.previousHead, a_pose.head), a_pose.previousHead.Apply(skull), a_pose.head.Apply(skull), a_frame.deltaTime, a_frame.skipped, forces.turn);
 		forces.turn = forces.turn * a_frame.stepFraction;
 		const Affine previousHead = excess.Apply(a_pose.previousHead);
 		std::vector<Vec3> previousTargets(rest.size());
@@ -990,7 +1058,6 @@ namespace CardsToStrands
 			// Where the head was when the last step ended: a step's length back along the frame.
 			const Affine headBack = Lerp(previousHead, a_pose.head, f - a_frame.stepFraction);
 			const Vec3 up = SafeNormalize(a_pose.head.ApplyLinear(Vec3(0.0f, 0.0f, 1.0f)), Vec3(0.0f, 0.0f, 1.0f));
-			const float tilt = (up - Vec3(0.0f, 0.0f, 1.0f)).Length();
 			if (a_motion.cohesion > 0.0f) {
 				grid.assign(static_cast<size_t>(kCohesionSize[0]) * kCohesionSize[1] * kCohesionSize[2], {});
 				for (size_t p = 0; p < rest.size(); ++p) {
@@ -1020,7 +1087,6 @@ namespace CardsToStrands
 					continue;
 				Rod rod;
 				rod.n = n;
-				rod.up = up;
 				rod.stiffness = stiffness[g];
 				const size_t base = static_cast<size_t>(g) * n;
 				for (uint32_t i = 0; i < n; ++i) {
@@ -1028,6 +1094,7 @@ namespace CardsToStrands
 					rod.v[i] = velocity[base + i];
 					rod.from[i] = position[base + i] - stepOffset[base + i];
 					rod.to[i] = Vec3::Lerp(previousTargets[base + i], a_pose.targets[base + i], f);
+					rod.up[i] = a_pose.ups ? a_pose.ups[base + i] : up;
 					rod.place[i] = rest[base + i];
 					rod.hold[i] = i < 2 ? 1.0f : hold[base + i];
 					rod.pull[i] = {};
@@ -1048,7 +1115,7 @@ namespace CardsToStrands
 					rod.pull[i] = (meanOffset / mass - stepOffset[base + i]) * (kCohesionPull * share) + (meanVelocity / mass - move) * (kCohesionDrag * share / SimClock::kStepTime);
 				}
 
-				if (const float share = Return(g, rod, a_pose, base, forces.wind, tilt, a_frame.index + step); share > 0.0f) {
+				if (const float share = Return(g, rod, a_pose, base, forces.wind, a_frame.index + step); share > 0.0f) {
 					const Vec3 move = (rod.to[0] - rod.from[0]) / SimClock::kStepTime;
 					for (uint32_t i = 0; i < n; ++i) {
 						nextOffset[base + i] = stepOffset[base + i] * (1.0f - share);
@@ -1076,11 +1143,11 @@ namespace CardsToStrands
 				rod.Step(own, SimClock::kStepTime, kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {
 					const float left = 1.0f - static_cast<float>(a_substep + 1) / static_cast<float>(kSubsteps);
 					const float to = f - left * a_frame.stepFraction;
-					Contact contact = CollideCapsules(io_p, a_styled, a_pose.capsules, previousCapsules.data(), a_pose.capsuleCount, 0.0f, to - a_frame.stepFraction / static_cast<float>(kSubsteps), to,
+					Contact contact = CollideCapsules(io_p, a_styled, a_pose.capsules, previousCapsules.data(), a_pose.capsuleCount, 0.0f, a_pose.leastDepth, to - a_frame.stepFraction / static_cast<float>(kSubsteps), to,
 						rod.jump[a_i], left, 1.0f / static_cast<float>(kSubsteps));
 					if (collideHead) {
 						const HeadFrame& head = heads[a_substep + 1];
-						const Vec3 pushed = CollideHead(*a_pose.headShape, head, io_p, HeadDepth(*a_pose.headShape, head, a_styled));
+						const Vec3 pushed = CollideHead(*a_pose.headShape, head, io_p, a_styled);
 						if (const float depth = (pushed - io_p).Length(); depth > 0.0f) {
 							const Vec3 before = heads[a_substep].fromSkin.Apply(head.ToSkin(pushed));
 							contact = { depth, (pushed - io_p) / depth, pushed - before };
@@ -1164,7 +1231,7 @@ namespace CardsToStrands
 			const float reach = kMaxStretch * (own - a_strand.targets[i - 1]).Length();
 			followed = FollowEdge(followed, o_points[i - 1], own, a_strand.targets[i - 1], reach);
 			if (collideHead) {
-				const Vec3 pushed = CollideHead(*a_pose.headShape, head, followed, HeadDepth(*a_pose.headShape, head, own));
+				const Vec3 pushed = CollideHead(*a_pose.headShape, head, followed, own);
 				followed = LimitEdge(pushed, o_points[i - 1], reach, pushed - followed);
 			}
 			o_points[i] = followed;
@@ -1192,7 +1259,7 @@ namespace CardsToStrands
 	}
 
 	void ChainSimulator::Step(const ChainCurve& a_chain, const Affine& a_parent, float a_dt, const ChainSettings& a_settings, const Capsule* a_colliders, size_t a_colliderCount,
-		const Capsule* a_previousColliders, const Vec3& a_wind, float a_windTime)
+		const Capsule* a_previousColliders, const Vec3& a_wind, float a_windTime, float a_skipped)
 	{
 		const auto n = static_cast<uint32_t>(a_chain.joints.size());
 		if (n < 2 || n > Limits::kMaxChainJoints || !(a_dt > 0.0f))
@@ -1205,7 +1272,7 @@ namespace CardsToStrands
 
 		// What of the head's turn is too fast for a braid to lag behind takes it along (StrandSimulator::Frame).
 		RodForces forces;
-		const RigidMove excess = ExcessTurn(TurnBetween(parent, a_parent), target[0], a_parent.Apply(a_chain.joints[0]), a_dt, forces.turn);
+		const RigidMove excess = ExcessTurn(TurnBetween(parent, a_parent), target[0], a_parent.Apply(a_chain.joints[0]), a_dt, a_skipped, forces.turn);
 		for (uint32_t j = 0; j < n; ++j) {
 			position[j] = excess.Apply(position[j]);
 			target[j] = excess.Apply(target[j]);
@@ -1219,7 +1286,7 @@ namespace CardsToStrands
 		// A point before the root, carried by the head, keeps the way the braid leaves it.
 		Rod rod;
 		rod.n = n + 1;
-		rod.up = SafeNormalize(a_parent.ApplyLinear(Vec3(0.0f, 0.0f, 1.0f)), Vec3(0.0f, 0.0f, 1.0f));
+		rod.up.fill(SafeNormalize(a_parent.ApplyLinear(Vec3(0.0f, 0.0f, 1.0f)), Vec3(0.0f, 0.0f, 1.0f)));
 		for (uint32_t i = 0; i <= n; ++i) {
 			const uint32_t j = i > 0 ? i - 1 : 0;
 			rod.x[i] = position[j];
@@ -1249,7 +1316,7 @@ namespace CardsToStrands
 		rod.Step(forces, a_dt, kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {
 			constexpr float share = 1.0f / static_cast<float>(kSubsteps);
 			const float from = static_cast<float>(a_substep) * share, to = from + share;
-			return CollideCapsules(io_p, a_styled, a_colliders, previousColliders.data(), a_colliderCount, a_chain.radius, from, to, rod.jump[a_i], 1.0f - to, share);
+			return CollideCapsules(io_p, a_styled, a_colliders, previousColliders.data(), a_colliderCount, a_chain.radius, kMinChainDepth, from, to, rod.jump[a_i], 1.0f - to, share);
 		});
 
 		previousOffset = offset;

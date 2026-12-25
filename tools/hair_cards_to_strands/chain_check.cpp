@@ -1,6 +1,6 @@
 // Checks CardsToStrands::ChainSimulator, the chain a hanging braid swings on, against a head
 // that stays still, runs, starts and stops, shakes, bobs, and turns (smoothly, fast, and in one
-// frame, as the game's snap turns do). Builds on any platform with a C++20 compiler:
+// frame, as the game's snap turns do), at uneven frames too. Builds on any platform with a C++20 compiler:
 //
 //   g++ -std=c++20 -O2 -I src/Features/HairStrands/CardsToStrands
 //       tools/hair_cards_to_strands/chain_check.cpp
@@ -13,7 +13,8 @@
 // back rocking against it on a run does not kick it off; segments keep their length; joints
 // stay out of the head, neck and back; two seconds after the head stops it all but hangs still; the state stays
 // finite; the cards where the braid leaves the head (on its last pinned joint) stay where the
-// head puts them, not torn off by the swing. Exit code 1 on failure.
+// head puts them, not torn off by the swing; it bends in an arc and never folds, whatever the frames a second,
+// a step of the simulation falling inside a turning frame or a frame lasting 200 ms. Exit code 1 on failure.
 
 #include "Motion.h"
 
@@ -150,6 +151,44 @@ namespace
 		}
 		return outcome;
 	}
+
+	// The sharpest a braid folds, degrees over 12 units, in a quarter turn on the spot out of a sudden turn
+	// the other way from one frame to the next, and how far it swings. Stepped as StrandRenderer::SimulateChains does.
+	std::pair<float, float> Turned(float a_fps, float a_hitchAt)
+	{
+		ChainCurve chain;
+		for (int j = 0; j < kJoints; ++j)
+			chain.joints.push_back({ 3.0f + 0.5f * j, 5.0f + 0.3f * j, 112.0f - kSegment * j });  // from the neck over the shoulder
+		chain.pinnedJoints = 2;
+		chain.radius = 1.0f;
+		const auto poseAt = [](float t) { return HeadTransform({ {}, t < 0.5f ? 2.7f : std::min((t - 0.5f) * 4.36f, 1.5708f) }); };
+		ChainSimulator sim;
+		SimClock clock;
+		const ChainSettings settings;
+		Affine last = poseAt(0.0f);
+		sim.Reset(chain, last);
+		float fold = 0.0f, swing = 0.0f;
+		for (float time = 0.0f; time < 2.5f;) {
+			const float dt = time <= a_hitchAt && time + 1.0f / a_fps > a_hitchAt ? 0.2f : 1.0f / a_fps;
+			time += dt;
+			const Affine parent = poseAt(time);
+			const SimFrame frame = clock.Advance(dt);
+			for (uint32_t s = 0; s < frame.steps; ++s)
+				sim.Step(chain, Blend(last, parent, chain.joints[0], std::clamp(frame.firstStep + s * frame.stepFraction, 0.0f, 1.0f)), SimClock::kStepTime, settings, nullptr, 0, nullptr, {}, 0.0f, frame.skipped);
+			last = parent;
+			std::vector<Affine> bones;
+			sim.Bones(chain, parent, frame.displayAlpha, bones);
+			std::vector<Vec3> now;
+			for (int j = 0; j < kJoints; ++j) {
+				now.push_back(bones[j].Apply(chain.joints[j]));
+				swing = std::max(swing, (now[j] - parent.Apply(chain.joints[j])).Length());
+			}
+			for (int j = 0; j + 1 < kJoints; ++j)
+				for (int k = j + 1; k + 1 < kJoints && k <= j + 3; ++k)
+					fold = std::max(fold, std::acos(std::clamp((now[j + 1] - now[j]).Normalized().Dot((now[k + 1] - now[k]).Normalized()), -1.0f, 1.0f)) * 57.29578f);
+		}
+		return { fold, swing };
+	}
 }
 
 int main()
@@ -174,5 +213,14 @@ int main()
 			o.swing, o.stretch, o.penetration, o.finalSpeed, o.tear);
 		ok = ok && pass;
 	}
-	return ok ? 0 : 1;
+	const auto steady = Turned(60.0f, 9.0f);
+	std::pair<float, float> worst{};
+	for (const float fps : { 7.0f, 11.0f, 14.0f, 19.0f, 23.0f, 28.0f, 30.0f, 36.0f, 41.0f, 53.0f })
+		for (const float hitch : { 9.0f, 0.45f, 0.55f, 0.65f }) {
+			const auto one = Turned(fps, hitch);
+			worst = { std::max(worst.first, one.first), std::max(worst.second, one.second) };
+		}
+	const bool pass = worst.first <= std::max(1.5f * steady.first, 30.0f) && worst.second <= 1.3f * steady.second;
+	std::printf("%-15s %s  fold %5.1f, at 60 fps %5.1f  swing %5.2f, at 60 fps %5.2f\n", "uneven frames", pass ? "ok  " : "FAIL", worst.first, steady.first, worst.second, steady.second);
+	return ok && pass ? 0 : 1;
 }

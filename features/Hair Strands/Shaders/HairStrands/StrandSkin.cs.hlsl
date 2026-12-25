@@ -18,9 +18,10 @@
 // carried into the head by the guide's offset, so each strand point is also kept out of the
 // head field (never deeper than its own target lies), and off the body's distance field as far as
 // its own target lies (but for the two points at the root, pinned in the simulation too), and off
-// the cards the hair keeps in the same way. A strand point found on the other side of a card from
-// its target, near it, is put back on its target's side: it has no history to tell how it got
-// there, and a strand styled over a bun belongs over it.
+// the cards the hair keeps in the same way. What puts its points off either is shared along it
+// (HairStrandsSkin::ContactSpread), so that it bends round what it meets as one. A strand point found
+// on the other side of a card from its target, near it, is put back on its target's side: it has no
+// history to tell how it got there, and a strand styled over a bun belongs over it.
 //
 // CardsToStrands::StrandSimulator::Follow is a CPU port of the follow and the head field: keep it in step.
 
@@ -31,10 +32,18 @@ StructuredBuffer<HairStrands::GuidePoint> Guides : register(t3);
 
 RWStructuredBuffer<HairStrands::SkinnedPoint> Skinned : register(u0);
 
-// A strand has come loose while the actor moves (Stirred), where it is so far from its styled place (units: from the first of these on, all the way at the
-// second), and for a while after it is back. Both sooner and longer than the cards over it (CardSkin.cs.hlsl).
-static const float2 LooseFrom = float2(0.1, 0.6);
+// A strand has come loose while the actor moves (Stirred), where it swings, by how fast it moves off its styled place or
+// back to it (from the first of these on, all the way at the second), and for a while after. Both sooner and longer than the
+// cards over it (CardSkin.cs.hlsl). Hair that lies still is not loose, however far from its styled place, as its cards are
+// whole there and cover it.
+static const float2 LooseSpeed = float2(0.3, 3.0);  // units/s
 static const float2 LooseRate = float2(20.0, 1.0);  // 1/s, coming loose and settling
+
+#define MAX_POINTS 32  // CardsToStrands::Limits::kMaxPointsPerStrand
+
+// Of each point, to share its contacts along the strand:
+static float4 Push[MAX_POINTS];  // what puts it off the body and the kept cards, and how much of the last point's it takes over
+static float Swung[MAX_POINTS];  // how far it moved against its target since last frame
 
 // A radial clamp can amplify the guide offset at a bend. In that case blend from
 // the parent's displacement to the guide's, solving |rest + f * change| = reach.
@@ -54,8 +63,8 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 
 [numthreads(64, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	const bool simulate = (Flags & HAIR_STRANDS_FLAG_FOLLOW) != 0;
-	const uint count = simulate ? PointsPerStrand : 1;
-	const uint base = dispatchID.x * count;
+	const uint count = simulate ? min(PointsPerStrand, MAX_POINTS) : 1;
+	const uint base = dispatchID.x * (simulate ? PointsPerStrand : 1);
 	if (base >= PointCount)
 		return;
 
@@ -66,7 +75,8 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 	const float guideLengths[3] = { max(Strands[guides[0]].Length, 1e-4), max(Strands[guides[1]].Length, 1e-4), max(Strands[guides[2]].Length, 1e-4) };
 
 	float3 parent = 0, parentPrevious = 0, parentTarget = 0, parentPreviousTarget = 0;
-	[loop] for (uint i = 0; i < count; ++i)
+	uint i;
+	[loop] for (i = 0; i < count; ++i)
 	{
 		const uint id = base + i;
 		const bool history = id < HistoryPoints;
@@ -81,18 +91,13 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		result.Normal = HairStrandsSkin::SafeNormalize(mul((float3x3)current, rest.Normal), float3(0, 0, 1));
 		float3 previousNormal = HairStrandsSkin::SafeNormalize(mul((float3x3)previous, rest.Normal), result.Normal);
 
-		float3 target = result.Position;
-		float3 previousTarget = result.PreviousPosition;
+		const float3 target = result.Position;
+		const float3 previousTarget = result.PreviousPosition;
 		float3 nextParent = target;
 		float3 nextParentPrevious = previousTarget;
-		float loose = 0.0;
+		float3 push = 0;
+		float swung = 0.0;
 		if (i >= 2 && SimWeight > 0.0) {
-			float3x4 targetCurrent, targetPrevious;
-			HairStrandsSkin::TargetSkin(rest, current, previous, targetCurrent, targetPrevious);
-			target = lerp(result.Position, mul(targetCurrent, position), SimWeight);
-			previousTarget = lerp(result.PreviousPosition, mul(targetPrevious, position), SimWeight);
-			const float3 normal = HairStrandsSkin::SafeNormalize(mul((float3x3)targetCurrent, rest.Normal), result.Normal);
-
 			const float own = float(rest.Binding & 0xffff) / 65535.0 * strand.Length;
 			float3 moved = 0, movedPrevious = 0;
 			float free = 0;
@@ -113,6 +118,7 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				rotation += (dot(turn, rotation) < 0.0 ? -turn : turn) * weights[k];
 			}
 			rotation = dot(rotation, rotation) > 1e-6 ? normalize(rotation) : float4(0, 0, 0, 1);
+			swung = distance(moved, movedPrevious);
 			moved = HairStrandsSkin::Rotate(ExcessTurn, moved);
 			rotation.xyz = HairStrandsSkin::Rotate(ExcessTurn, rotation.xyz);
 
@@ -134,50 +140,23 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			if (Flags & HAIR_STRANDS_FLAG_HEAD_FIELD) {
 				const HairStrandsSkin::HeadFrame head = HairStrandsSkin::LoadHeadFrame(0);
 				const HairStrandsSkin::HeadFrame previousHead = HairStrandsSkin::LoadHeadFrame(BoneCount * 3);
-				followed = HairStrandsSkin::CollideHead(followed, HairStrandsSkin::HeadDepth(target, head), head);
+				followed = HairStrandsSkin::CollideHead(followed, target, head);
 				if (!history)
-					followedPrevious = HairStrandsSkin::CollideHead(followedPrevious, HairStrandsSkin::HeadDepth(previousTarget, previousHead), previousHead);
+					followedPrevious = HairStrandsSkin::CollideHead(followedPrevious, previousTarget, previousHead);
 			}
-			if (Flags & HAIR_STRANDS_FLAG_BODY_FIELD) {
-				// Last frame's position goes against last frame's surface: this frame's, taken back by its
-				// move over the frame.
-				const float bodyClearance = HairStrandsSkin::BodyClearance(target);
-				HairStrandsSkin::CollideBody(followed, (float3)0, bodyClearance);
-				if (!history) {
-					float3 previousHere = followedPrevious + PreviousToCurrent;
-					HairStrandsSkin::CollideBody(previousHere, HairStrandsSkin::BodyMove(previousHere, 0.0), bodyClearance);
-					followedPrevious = previousHere - PreviousToCurrent;
-				}
-			}
-			if (Flags & HAIR_STRANDS_FLAG_CARD_FIELD) {
-				float targetDistance;
-				float3 targetNormal, targetMove;
-				const bool nearTarget = HairStrandsCards::SampleCards(target, targetDistance, targetNormal, targetMove);
-				const float clearance = nearTarget ? clamp(targetDistance, CardMinClearance, CardMaxClearance) : CardMaxClearance;
-				float cardDistance;
-				float3 cardNormal, cardMove;
-				if (HairStrandsCards::SampleCards(followed, cardDistance, cardNormal, cardMove)) {
-					// A target lying on the card itself has no side to keep to.
-					if (nearTarget && targetDistance >= CardMinClearance && HairStrandsCards::CrossedCard(target, targetDistance, targetNormal, followed, cardNormal))
-						followed += targetNormal * (cardDistance + clearance);
-					else if (cardDistance < clearance)
-						followed += cardNormal * (clearance - cardDistance);
-				}
-				// Last frame's position against last frame's cards: this frame's, taken back by their move.
-				if (!history) {
-					float3 previousHere = followedPrevious + PreviousToCurrent;
-					HairStrandsCards::CollideCards(previousHere, HairStrandsCards::CardsMove(previousHere, 0), clearance, cardDistance, cardNormal, cardMove);
-					followedPrevious = previousHere - PreviousToCurrent;
-				}
-			}
+			if (Flags & HAIR_STRANDS_FLAG_BODY_FIELD)
+				push = HairStrandsSkin::OffBody(followed, HairStrandsSkin::BodyClearance(target));
+			if (Flags & HAIR_STRANDS_FLAG_CARD_FIELD)
+				push += HairStrandsCards::OffCards(followed + push, target);
 
 			result.Position = field ? followed : HairStrandsSkin::LimitEdge(followed, parent, reach, followed - predicted);
 			result.PreviousPosition = field ? followedPrevious : HairStrandsSkin::LimitEdge(followedPrevious, parentPrevious, previousReach, followedPrevious - predictedPrevious);
 			nextParent = field ? predicted : result.Position;
 			nextParentPrevious = field ? predictedPrevious : result.PreviousPosition;
-			result.Normal = HairStrandsSkin::SafeNormalize(lerp(result.Normal, HairStrandsSkin::Rotate(rotation, normal), SimWeight), result.Normal);
-			loose = max(Stirred, smoothstep(LooseFrom.x, LooseFrom.y, distance(result.Position, target)));
+			result.Normal = HairStrandsSkin::SafeNormalize(lerp(result.Normal, HairStrandsSkin::Rotate(rotation, result.Normal), SimWeight), result.Normal);
 		}
+		Push[i] = float4(push, exp(-distance(target, i > 0 ? parentTarget : target) / HairStrandsSkin::ContactSpread));
+		Swung[i] = swung;
 		parent = nextParent;
 		parentPrevious = nextParentPrevious;
 		parentTarget = target;
@@ -186,13 +165,38 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		if (history) {
 			result.PreviousPosition = Skinned[id].Position;
 			previousNormal = Skinned[id].Normal;
-			const float was = saturate(length(previousNormal) - 1.0);
-			loose = lerp(was, loose, 1.0 - exp(-FrameTime * (loose > was ? LooseRate.x : LooseRate.y)));
 		}
-		result.Normal *= 1.0 + loose;
 		result.PreviousNormalX = previousNormal.x;
 		result.PreviousNormalY = previousNormal.y;
 		result.PreviousNormalZ = previousNormal.z;
+		Skinned[id] = result;
+	}
+
+	const bool touching = simulate && SimWeight > 0.0;
+	[loop] for (i = 1; i < count && touching; ++i)
+		Push[i] = float4(lerp(Push[i].xyz, Push[i - 1].xyz, Push[i].w), Push[i].w);
+	[loop] for (i = count - 1; i > 0 && touching; --i)
+		Push[i - 1] = float4(lerp(Push[i - 1].xyz, Push[i].xyz, Push[i].w), Push[i - 1].w);
+
+	[loop] for (i = 0; i < count; ++i)
+	{
+		const uint id = base + i;
+		const bool history = id < HistoryPoints;
+		HairStrands::SkinnedPoint result = Skinned[id];
+		float loose = SimWeight > 0.0 ? Stirred : 0.0;  // its held roots, too, or the scalp would show where the cards give way
+		if (i >= 2 && touching) {
+			result.Position += Push[i].xyz;
+			// Both ends of its motion vector: what it touches hardly moves against it in a frame.
+			if (!history)
+				result.PreviousPosition += Push[i].xyz;
+			const float swinging = smoothstep(LooseSpeed.x, LooseSpeed.y, Swung[i] / max(FrameTime, 1e-4));
+			loose = max(Stirred, swinging);
+		}
+		if (history) {
+			const float was = saturate(length(float3(result.PreviousNormalX, result.PreviousNormalY, result.PreviousNormalZ)) - 1.0);
+			loose = lerp(was, loose, 1.0 - exp(-FrameTime * (loose > was ? LooseRate.x : LooseRate.y)));
+		}
+		result.Normal *= 1.0 + loose;
 		Skinned[id] = result;
 	}
 }
