@@ -1,0 +1,22 @@
+name: "Hair Strands: Manual Build"
+
+on:
+    workflow_dispatch:
+        inputs:
+            validate-shaders:
+                description: "Run the upstream HLSL shader validation suite"
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+
+jobs:
+    select-hair-branch:
+        name: Select the Hair Strands Revamp branch
+        runs-on: ubuntu-latest
+        steps:
+            - name: Explain branch selection
+              run: |
+                  echo "::error::Select hair-strands-revamp in the Run workflow branch menu."
+                  exit 1
