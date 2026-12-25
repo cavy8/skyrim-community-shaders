@@ -102,6 +102,9 @@ namespace Strands
 		uint64_t GpuBytes(uint32_t a_texel) const { return static_cast<uint64_t>(capacity[0]) * capacity[1] * capacity[2] * a_texel; }
 	};
 
+	// C4324: the 16-byte-aligned BodySdfCB member intentionally pads this CPU-side work descriptor.
+#pragma warning(push)
+#pragma warning(disable: 4324)
 	/** @brief A distance field to build: a collision mesh, its pose, and the field it goes into (its grid set). */
 	struct FieldBuild
 	{
@@ -112,6 +115,7 @@ namespace Strands
 		bool sheet = false;
 		DistanceField* field = nullptr;
 	};
+#pragma warning(pop)
 
 	/**
 	 * Builds distance fields on the GPU (BodySdf.cs.hlsl), all of a frame's together: each of the passes
