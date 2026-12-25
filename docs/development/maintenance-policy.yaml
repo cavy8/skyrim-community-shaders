@@ -140,3 +140,7 @@ repository:
     source: generated
     reason: "en.json is regenerated from source by tools/extract-i18n.py; it differs by Hair Strands' strings"
     paths: [package/SKSE/Plugins/CommunityShaders/Translations/en.json]
+  manual_build:
+    source: personal
+    reason: "Manual Hair Strands branch build using the upstream shared build workflow"
+    paths: [.github/workflows/hair-strands-build.yaml]

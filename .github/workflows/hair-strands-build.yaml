@@ -1,0 +1,28 @@
+name: "Hair Strands: Manual Build"
+
+on:
+    workflow_dispatch:
+        inputs:
+            validate-shaders:
+                description: "Run the upstream HLSL shader validation suite"
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+
+concurrency:
+    group: hair-strands-manual-build
+    cancel-in-progress: false
+
+jobs:
+    build:
+        name: Build Hair Strands
+        if: github.ref == 'refs/heads/hair-strands-revamp'
+        uses: ./.github/workflows/_shared-build.yaml
+        with:
+            ref: ${{ github.sha }}
+            repository: ${{ github.repository }}
+            run-cpp: true
+            run-shader-validation: ${{ inputs.validate-shaders }}
+            sign: false
