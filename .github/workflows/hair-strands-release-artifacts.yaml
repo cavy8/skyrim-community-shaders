@@ -1,0 +1,77 @@
+# Publish the completed December 25 Hair Strands build without rebuilding it.
+name: "Hair Strands: Publish Build Artifacts"
+
+on:
+    push:
+        branches: [hair-strands-revamp]
+        paths:
+            - ".github/workflows/hair-strands-release-artifacts.yaml"
+    workflow_dispatch:
+
+permissions:
+    contents: write
+    actions: read
+
+concurrency:
+    group: hair-strands-release-ff14c5965695
+    cancel-in-progress: false
+
+jobs:
+    publish:
+        if: github.repository == 'cavy8/skyrim-community-shaders' && github.ref == 'refs/heads/hair-strands-revamp'
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            BUILD_RUN: "51851891782"
+            BUILD_SHA: ff14c5965695408a4a0cf709601b0f6b9c04e381
+            TAG: hair-v2.1.0-ff14c5965695
+        steps:
+            - name: Verify source run and successful C++ build
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" > run.json
+                  jq -e --arg sha "$BUILD_SHA" '.head_sha == $sha and .head_branch == "hair-strands-revamp" and .status == "completed"' run.json
+                  gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN/jobs" | jq -e '.jobs | any(.name == "Build Hair Strands / Build plugin and addons (vs2026)" and .conclusion == "success")'
+                  gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN/artifacts" | jq -e '.artifacts | any(.id == 17875532986 and .name == "dist-artifacts" and .expired == false)'
+
+            - name: Download distribution archives from the completed run
+              uses: actions/download-artifact@v7
+              with:
+                  name: dist-artifacts
+                  run-id: ${{ env.BUILD_RUN }}
+                  github-token: ${{ github.token }}
+                  path: dist
+
+            - name: Create and publish experimental prerelease
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  mapfile -d '' assets < <(find dist -type f \( -name '*.zip' -o -name '*.7z' \) -print0 | sort -z)
+                  test "${#assets[@]}" -gt 0
+                  find dist -type f -name 'BottledShaders_AIO-*.7z' -print -quit | grep -q .
+                  find dist -type f -name 'Hair Strands-*.zip' -print -quit | grep -q .
+                  cat > release-notes.md <<'NOTES'
+                  Experimental Hair Strands Revamp build, based on Bottle-Compendium as of December 25, 2026.
+
+                  - Source: [ff14c5965695](https://github.com/cavy8/skyrim-community-shaders/commit/ff14c5965695408a4a0cf709601b0f6b9c04e381)
+                  - Upstream baseline: [782f4bfb90d8](https://github.com/InTheBottle/Bottled-Shaders/commit/782f4bfb90d898b5184ec8b0456d320a9b527146)
+                  - C++ plugin and distribution packaging succeeded. The all-in-one archive and individual packages are attached.
+                  - Includes the fix for expected FieldBuild alignment padding under MSVC.
+                  - Shader validation did **not** pass: four X4000 potential-uninitialized-variable warnings (ViewMedium.hlsli and ParticlePS.hlsl), zero compilation errors in the reported validation pass. See the [source build run](https://github.com/cavy8/skyrim-community-shaders/actions/runs/51851891782).
+                  - Unsigned test build; in-game compatibility and stability have not been verified.
+                  NOTES
+
+                  # Draft first: do not expose an incomplete set of packages.
+                  if gh release view "$TAG" --json isDraft > existing.json 2>/dev/null; then
+                      if ! jq -e '.isDraft' existing.json >/dev/null; then
+                          echo "Prerelease already published; leaving it unchanged."
+                          exit 0
+                      fi
+                      gh release upload "$TAG" "${assets[@]}" --clobber
+                  else
+                      gh release create "$TAG" "${assets[@]}" --target "$BUILD_SHA" --title "Hair Strands Revamp v2.1.0 (ff14c5965695)" --notes-file release-notes.md --draft --prerelease --latest=false
+                  fi
+                  gh release edit "$TAG" --draft=false --prerelease --latest=false
+                  gh release view "$TAG" --json url,tagName,isDraft,isPrerelease,assets

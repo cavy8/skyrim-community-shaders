@@ -143,4 +143,4 @@ repository:
   manual_build:
     source: personal
     reason: "Manual Hair Strands branch build using the upstream shared build workflow"
-    paths: [.github/workflows/hair-strands-build.yaml]
+    paths: [.github/workflows/hair-strands-build.yaml, .github/workflows/hair-strands-release-artifacts.yaml]
