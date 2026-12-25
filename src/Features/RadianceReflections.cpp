@@ -24,18 +24,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SpatialPasses,
 	WorldProbes)
 
-namespace
-{
-	/// Times one stage as its own row in the CS profiler (passes there do not nest).
-	struct ProfilePass
-	{
-		explicit ProfilePass(std::string_view name) { globals::profiler->BeginPass(name); }
-		~ProfilePass() { globals::profiler->EndPass(); }
-		ProfilePass(const ProfilePass&) = delete;
-		ProfilePass& operator=(const ProfilePass&) = delete;
-	};
-}
-
 #define I18N_KEY_PREFIX "feature.radiance_reflections."
 
 void RadianceReflections::RestoreDefaultSettings()
@@ -128,6 +116,7 @@ void RadianceReflections::DrawDebugSection()
 
 void RadianceReflections::SetupResources()
 {
+	ReleaseTextures();  // the render targets may have changed size
 	auto device = globals::d3d::device;
 	passCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PassCB>(), "RadianceReflections::PassCB");
 
@@ -145,10 +134,6 @@ void RadianceReflections::SetupResources()
 	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
 	Util::SetResourceName(linearSampler.get(), "RadianceReflections::LinearSampler");
-	// The world probe clipmap is toroidal.
-	samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, wrapSampler.put()));
-	Util::SetResourceName(wrapSampler.get(), "RadianceReflections::LinearWrapSampler");
 
 	CompileShaders();
 }
@@ -212,8 +197,8 @@ void RadianceReflections::SetupTextures()
 
 	texRadiance = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::Radiance");
 
-	texHiZ = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32_FLOAT, kHiZMips, "RadianceReflections::HiZ");
-	for (uint mip = 0; mip < kHiZMips; ++mip) {
+	texHiZ = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32_FLOAT, Util::MipChainLength(outputSize[0], outputSize[1], kHiZMips), "RadianceReflections::HiZ");
+	for (uint mip = 0; mip < texHiZ->desc.MipLevels; ++mip) {
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
 			.Format = DXGI_FORMAT_R32_FLOAT,
 			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
@@ -292,7 +277,7 @@ void RadianceReflections::BuildHiZMips()
 	context->CSSetShader(hizCS.get(), nullptr, 0);
 	ID3D11ShaderResourceView* nullSRV = nullptr;
 	ID3D11UnorderedAccessView* nullUAV = nullptr;
-	for (uint mip = 1; mip < kHiZMips; ++mip) {
+	for (uint mip = 1; mip < texHiZ->desc.MipLevels; ++mip) {
 		const uint w = std::max(1u, (uint)texHiZ->desc.Width >> mip);
 		const uint h = std::max(1u, (uint)texHiZ->desc.Height >> mip);
 		ID3D11ShaderResourceView* source = srvHiZMips[mip - 1].get();
@@ -376,15 +361,13 @@ void RadianceReflections::Draw()
 	const auto& rc = globals::features::radianceCascades;
 	const RadianceCascades::ProbeSources noProbes{};
 	const auto& probes = settings.WorldProbes && rc.loaded ? rc.GetProbeSources() : noProbes;
-	// RC's resolved GI lights rough surfaces: stable, because RC's screen cascades and temporal resolve
-	// carry it, where the world probes alone drift as their surface cache ages out of view.
+	// Its resolved GI lights the surfaces too rough to trace.
 	ID3D11ShaderResourceView* rcLight = settings.WorldProbes && rc.loaded ? rc.GetCompositeSRV() : nullptr;
 	ID3D11ShaderResourceView* rcCascade = rcLight && rc.settings.Strength > 0.0f ? probes.cascade1 : nullptr;
 	cb.RcStrength = rc.settings.Strength;
-	cb.ProbeFlags = (probes.farLayer && probes.farSky > 0.0f ? 2u : 0u) | (rcLight ? 4u : 0u) | (rcCascade ? 8u : 0u);
+	cb.ProbeFlags = (probes.farLayer && probes.farSky > 0.0f ? 1u : 0u) | (rcLight ? 2u : 0u) | (rcCascade ? 4u : 0u);
 	std::copy(std::begin(probes.farDims), std::end(probes.farDims), cb.FarDims);
 	cb.FarSky = probes.farSky;
-	cb.InteriorStrength = 0.0f;
 	passCB->Update(&cb, sizeof(cb));
 
 	auto* depth = texDepth[current].get();
@@ -393,23 +376,23 @@ void RadianceReflections::Draw()
 	auto* prevNormalWS = texNormalWS[current ^ 1].get();
 
 	ID3D11Buffer* cbs[] = { passCB->CB() };
-	ID3D11SamplerState* samplers[] = { pointSampler.get(), linearSampler.get(), wrapSampler.get() };
+	ID3D11SamplerState* samplers[] = { pointSampler.get(), linearSampler.get() };
 	ID3D11Buffer* sharedBuffers[] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	context->CSSetConstantBuffers(1, 1, cbs);
 	context->CSSetConstantBuffers(5, 2, sharedBuffers);
-	context->CSSetSamplers(0, 3, samplers);
+	context->CSSetSamplers(0, 2, samplers);
 
-	ID3D11ShaderResourceView* nullSRVs[16] = {};
+	ID3D11ShaderResourceView* nullSRVs[10] = {};
 	ID3D11UnorderedAccessView* nullUAVs[5] = {};
 	auto unbind = [&]() {
-		context->CSSetShaderResources(0, 16, nullSRVs);
+		context->CSSetShaderResources(0, ARRAYSIZE(nullSRVs), nullSRVs);
 		context->CSSetUnorderedAccessViews(0, 5, nullUAVs, nullptr);
 	};
 
 	// Prep: half-resolution depth, normal, roughness and radiance, then the depth-pyramid mips.
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Prep");
-		ProfilePass profilePass("RadianceReflections::Prep");
+		const Profiler::ScopedPass timing(*globals::profiler, "RadianceReflections::Prep");
 		ID3D11ShaderResourceView* srvs[] = {
 			Util::GetCurrentSceneDepthSRV(),
 			REX::W32::AsReal(rts[NORMALROUGHNESS].SRV),
@@ -438,7 +421,7 @@ void RadianceReflections::Draw()
 	// Trace one lobe-sampled ray per work pixel.
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Trace");
-		ProfilePass profilePass("RadianceReflections::Trace");
+		const Profiler::ScopedPass timing(*globals::profiler, "RadianceReflections::Trace");
 		ID3D11ShaderResourceView* srvs[] = { depth->srv.get(), texNormalRough->srv.get(), texHiZ->srv.get() };
 		ID3D11UnorderedAccessView* uavs[] = { texRay->uav.get(), texRayInfo->uav.get() };
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
@@ -451,10 +434,10 @@ void RadianceReflections::Draw()
 	// Resolve: reuse neighbouring rays under each pixel's own lobe, then the world probes for what no ray covered.
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Resolve");
-		ProfilePass profilePass("RadianceReflections::Resolve");
+		const Profiler::ScopedPass timing(*globals::profiler, "RadianceReflections::Resolve");
 		ID3D11ShaderResourceView* srvs[] = {
-			depth->srv.get(), texNormalRough->srv.get(), texRadiance->srv.get(), texRay->srv.get(),
-			nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, probes.farLayer, rcLight, texRayInfo->srv.get(), rcCascade, rcCascade ? probes.cascade1Share : nullptr
+			depth->srv.get(), texNormalRough->srv.get(), texRadiance->srv.get(), texRay->srv.get(), texRayInfo->srv.get(),
+			probes.farLayer, rcLight, rcCascade, rcCascade ? probes.cascade1Open : nullptr, rcCascade ? probes.cascade1Moment : nullptr
 		};
 		ID3D11UnorderedAccessView* uavs[] = { texReflection->uav.get(), texHitDist->uav.get() };
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
@@ -469,7 +452,7 @@ void RadianceReflections::Draw()
 	auto* stats = texStats[current].get();
 	if (settings.Temporal > 0.0f) {
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Temporal");
-		ProfilePass profilePass("RadianceReflections::Temporal");
+		const Profiler::ScopedPass timing(*globals::profiler, "RadianceReflections::Temporal");
 		auto* history = texHistory[current].get();
 		ID3D11ShaderResourceView* srvs[] = {
 			texReflection->srv.get(), texHistory[current ^ 1]->srv.get(), REX::W32::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV), depth->srv.get(), prevDepth->srv.get(),
@@ -491,7 +474,7 @@ void RadianceReflections::Draw()
 
 	if (settings.SpatialPasses > 0) {
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Spatial");
-		ProfilePass profilePass("RadianceReflections::Spatial");
+		const Profiler::ScopedPass timing(*globals::profiler, "RadianceReflections::Spatial");
 		context->CSSetShader(spatialCS.get(), nullptr, 0);
 		for (int pass = 0; pass < settings.SpatialPasses; ++pass) {
 			cb.SpatialStep = 1u << pass;
@@ -510,7 +493,7 @@ void RadianceReflections::Draw()
 	// Upsample to full resolution for the deferred composite.
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Pack");
-		ProfilePass profilePass("RadianceReflections::Pack");
+		const Profiler::ScopedPass timing(*globals::profiler, "RadianceReflections::Pack");
 		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depth->srv.get(), result->srv.get(), texNormalRough->srv.get(), texHitDist->srv.get(),
 			REX::W32::AsReal(rts[NORMALROUGHNESS].SRV) };
 		ID3D11UnorderedAccessView* uavs[] = { texPacked->uav.get() };
@@ -526,9 +509,9 @@ void RadianceReflections::Draw()
 	drawnThisFrame = true;
 
 	ID3D11Buffer* nullCB[] = { nullptr };
-	ID3D11SamplerState* nullSamplers[3] = {};
+	ID3D11SamplerState* nullSamplers[2] = {};
 	context->CSSetConstantBuffers(1, 1, nullCB);
-	context->CSSetSamplers(0, 3, nullSamplers);
+	context->CSSetSamplers(0, 2, nullSamplers);
 	context->CSSetShader(nullptr, nullptr, 0);
 }
 
@@ -542,7 +525,7 @@ void RadianceReflections::CaptureScene(ID3D11ShaderResourceView* composited)
 		return;
 	}
 	TracyD3D11Zone(globals::state->tracyCtx, "RadianceReflections - Capture");
-	ProfilePass profilePass("RadianceReflections::Capture");
+	const Profiler::ScopedPass timing(*globals::profiler, "RadianceReflections::Capture");
 	auto context = globals::d3d::context;
 	ID3D11Buffer* cbs[] = { passCB->CB() };
 	ID3D11Buffer* sharedBuffers[] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };

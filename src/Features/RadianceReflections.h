@@ -82,9 +82,8 @@ private:
 		uint ProbeFlags;
 		uint FarDims[3];
 		float FarSky;
-		float InteriorStrength;
 		float RcStrength;
-		float _pad1[2];
+		float _pad1[3];
 	};
 	static_assert(sizeof(PassCB) % 16 == 0, "PassCB must be 16-byte aligned");
 
@@ -123,7 +122,6 @@ private:
 	bool packedReady = false;
 	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
-	winrt::com_ptr<ID3D11SamplerState> wrapSampler = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> prepCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> traceCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> resolveCS = nullptr;

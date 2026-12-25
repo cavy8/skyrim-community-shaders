@@ -13,10 +13,9 @@ upstreams:
     repository: InTheBottle/Bottled-Shaders
     remote: bottle
     branch: Bottle-Compendium
-    # Last Bottle commit Personal is synchronized to. Personal's own commits sit directly on top
-    # of it (rebased onto Bottle-Compendium 2be6637c17 on 2026-12-20).
+    # Last Bottle commit merged into this branch.
     # Newer Bottle commits are reported as upstream drift by bottle_sync.py until deliberately synced.
-    sha: 2be6637c17
+    sha: 782f4bfb90d898b5184ec8b0456d320a9b527146
     role: primary-maintenance-baseline
   mainline:
     repository: community-shaders/skyrim-community-shaders

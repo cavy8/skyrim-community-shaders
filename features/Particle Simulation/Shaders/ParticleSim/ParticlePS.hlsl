@@ -5,6 +5,9 @@
 #include "Common/SharedData.hlsli"
 #include "ParticleSim/Common.hlsli"
 
+#define BLUE_NOISE_REGISTER t5
+#include "Common/BlueNoise/BlueNoise.hlsli"
+
 SamplerState LinearSampler : register(s0);
 
 #if defined(TERRAIN_BLENDING)
@@ -31,6 +34,10 @@ Texture2D<float> FrontDepth : register(t4);
 
 #if defined(PHYSICAL_SKY)
 #	include "PhysicalSky/Common.hlsli"
+#endif
+
+#if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+#	include "Common/ViewMedium.hlsli"
 #endif
 
 #include "Common/ShadowSampling.hlsli"
@@ -133,10 +140,38 @@ float3 GetPointLighting(float3 positionWS, float2 screenPosition)
 static float3 Additive = 0.0;
 static float OITDepth = 0.0;
 
+float4 Compose(PS_INPUT input, float3 color, float3 highlight, float alpha, float coverage)
+{
+	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
+		Additive = PreExposure::Encode(max(highlight * coverage * saturate(input.Color.a * 2.0), 0.0));
+		return float4(PreExposure::Encode(max(color * alpha, 0.0)), alpha);
+	}
+	return float4(PreExposure::Encode(max(color * alpha + highlight * coverage * saturate(input.Color.a * 2.0), 0.0)), alpha);
+}
+
 float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float coverage)
 {
 	float3 positionWS = input.WorldPosition;
 	OITDepth = input.ViewDepth;
+
+#if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+	// Mirrors Effect.hlsl: sprites drawn after the post-water composite take the shared view medium in place of fog.
+	[branch] if (SharedData::PostWaterComposite)
+	{
+		const float2 screenUV = input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy * SharedData::BufferDim.zw;
+		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(positionWS, screenUV, LinearSampler);
+		if (input.Type & (ParticleSim::FlagBird | ParticleSim::FlagBat)) {
+			const float visibility = saturate(Color::RGBToLuminance(medium.transmittance));
+			alpha *= visibility;
+			coverage *= visibility;
+		} else {
+			color = ColorManagement::SceneColor::ScaleAndAddLinear(color, medium.transmittance, medium.luminance);
+			highlight = ColorManagement::SceneColor::ScaleByLinear(highlight, medium.transmittance);
+		}
+		return Compose(input, color, highlight, alpha, coverage);
+	}
+#endif
+
 	float fogFactor = 0.0;
 	float3 fogColor = 0.0;
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFog) {
@@ -172,12 +207,7 @@ float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float
 	highlight *= (1.0 - fogFactor) * (1.0 - heightFogFactor);
 	alpha *= 1.0 - heightFogFactor;
 	coverage *= 1.0 - heightFogFactor;
-
-	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
-		Additive = PreExposure::Encode(max(highlight * coverage * saturate(input.Color.a * 2.0), 0.0));
-		return float4(PreExposure::Encode(max(color * alpha, 0.0)), alpha);
-	}
-	return float4(PreExposure::Encode(max(color * alpha + highlight * coverage * saturate(input.Color.a * 2.0), 0.0)), alpha);
+	return Compose(input, color, highlight, alpha, coverage);
 }
 
 float SeedPuff(float2 uv, float seedValue, float axisView, float spin, float aaWidth, out float body, out float fibre)
@@ -666,7 +696,7 @@ float4 ShadeRiverMist(PS_INPUT input)
 
 	const uint steps = 8;
 	float stepLength = (rayFar - rayNear) / steps;
-	float jitter = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
+	float jitter = BlueNoise::Sample(uint2(input.Position.xy), SharedData::FrameCount);
 	float opticalDepth = 0.0;
 	[loop] for (uint i = 0; i < steps; i++)
 	{
@@ -698,10 +728,14 @@ float4 ShadePixel(PS_INPUT input)
 
 	float4 sheet = CloudSheet.Sample(CloudSampler, input.TexCoord);
 	float2 edge = abs(input.SphereCoord);
-	float window = (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
+	// Smoke puffs are rolled at random, so they fade in a circle, as SmokeTransmittance does; mountain clouds are upright strips.
+	float window = input.Type == ParticleSim::TypeFireSmoke ?
+	                   1.0 - smoothstep(0.4, 1.0, length(edge)) :
+	                   (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
 	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
 	float softness = saturate((sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));
-	float proximity = smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
+	// Smoke already fades near the camera in the vertex shader (SmokeNearFade).
+	float proximity = input.Type == ParticleSim::TypeFireSmoke ? 1.0 : smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
 	float coverage = saturate(sheet.a * window * softness * proximity);
 	float alpha = saturate(coverage * input.Color.a);
 	if (alpha <= 0.002)
@@ -711,15 +745,17 @@ float4 ShadePixel(PS_INPUT input)
 
 	float3 positionWS = input.WorldPosition;
 	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(sheet.rgb)) * input.Color.rgb;
-	return Finish(input, albedo * CloudLighting(positionWS, normalize(positionWS), sheet.a * window), 0.0, alpha, coverage);
+	float3 lighting = CloudLighting(positionWS, normalize(positionWS), sheet.a * window);
+#	if defined(PHYSICAL_SKY)
+	// Mountain clouds stand in for sky statics, so they keep Physical Sky's brightness for them.
+	if (input.Type == ParticleSim::TypeCloud && SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics)
+		lighting *= SharedData::physSkyData.skyStaticsBrightness;
+#	endif
+	return Finish(input, albedo * lighting, 0.0, alpha, coverage);
 }
 #else
-float4 ShadePixel(PS_INPUT input)
+float4 ShadeFlake(PS_INPUT input)
 {
-	float2 uvWidth = fwidth(input.TexCoord);
-	if ((input.Type & 0xFFu) == ParticleSim::TypeLeaf)
-		return ShadeLeaf(input, max(max(uvWidth.x, uvWidth.y), 1e-3));
-
 	uint type = input.Type & 0xFFu;
 	bool snowy = (input.Type & 0x100u) != 0;
 	float2 uv = input.TexCoord;
@@ -818,6 +854,17 @@ float4 ShadePixel(PS_INPUT input)
 
 	return Finish(input, color, highlight, alpha, coverage);
 }
+
+float4 ShadePixel(PS_INPUT input)
+{
+	float2 uvWidth = fwidth(input.TexCoord);
+	float4 color;
+	if ((input.Type & 0xFFu) == ParticleSim::TypeLeaf)
+		color = ShadeLeaf(input, max(max(uvWidth.x, uvWidth.y), 1e-3));
+	else
+		color = ShadeFlake(input);
+	return color;
+}
 #endif
 
 // Weighted blended OIT (McGuire and Bavoil 2013): z^-1.2, times (front / z)^4 behind the pixel's front cloud depth so a dense cloud covers what lies behind it; the clamp keeps the RGBA16F sums finite.
@@ -842,6 +889,11 @@ PS_OUTPUT main(PS_INPUT input)
 	// Front depth for the min blend: a faint fragment reports itself further back, so the front moves continuously as fog thickens.
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass) {
 		float dense = smoothstep(0.05, 0.35, color.a);
+#if defined(MOUNTAIN_CLOUD)
+		// A smoke puff is thin: as the front it would take over the colour of the dense cloud behind it.
+		if (input.Type == ParticleSim::TypeFireSmoke)
+			discard;
+#endif
 		if (dense <= 0.0)
 			discard;
 		output.Color = OITDepth / dense;
@@ -849,7 +901,13 @@ PS_OUTPUT main(PS_INPUT input)
 		return output;
 	}
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagWBOIT) {
-		output.Color = color * WBOITWeight(OITDepth, FrontDepth.Load(int3(input.Position.xy, 0)));
+		float weight = WBOITWeight(OITDepth, FrontDepth.Load(int3(input.Position.xy, 0)));
+#if defined(MOUNTAIN_CLOUD)
+		// Weighted by its nearness, the faintest wisp would repaint the clouds behind it and end in a hard outline, so smoke counts by its opacity alone.
+		if (input.Type == ParticleSim::TypeFireSmoke)
+			weight = 1.0;
+#endif
+		output.Color = color * weight;
 	} else {
 		output.Color = color;
 	}

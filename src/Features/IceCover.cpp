@@ -343,7 +343,6 @@ void IceCover::PostPostLoad()
 void IceCover::DataLoaded()
 {
 	texturesLoaded = LoadTextures();
-	texturesFailed = !texturesLoaded;
 }
 
 void IceCover::SetupResources()
@@ -842,6 +841,7 @@ void IceCover::UpdateFrame()
 		if (active && worldSpace != lastWorldSpace) {
 			lastWorldSpace = worldSpace;
 			clearBreakMap = true;
+			brokenCells.clear();
 		}
 		const auto anchor = player->GetPosition();
 		// placed water is gathered even when nothing freezes, snow fades under it
@@ -1440,7 +1440,7 @@ RE::NiPoint3 IceCover::GetFireHit(const Fire& a_fire) const
 	auto hit = a_fire.position;
 	const Lake* crossed = nullptr;
 	for (const auto& lake : lakes) {
-		if (a_fire.velocity.z == 0.0f || a_fire.position.z >= lake.height) {
+		if (a_fire.velocity.z >= 0.0f || a_fire.position.z >= lake.height) {
 			continue;
 		}
 		if (crossed && lake.height >= crossed->height) {

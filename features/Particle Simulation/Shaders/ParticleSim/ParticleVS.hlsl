@@ -318,7 +318,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	output.SphereCoord = corner;
 	output.Color = float4(cloud.Shade.xxx, cloud.Opacity * nearFade * weight);
 	output.WorldPosition = positionWS;
-	output.Type = ParticleSim::TypeCloud;
+	output.Type = billboard ? ParticleSim::TypeFireSmoke : ParticleSim::TypeCloud;
 	output.Seed = cloud.Seed;
 	output.Softness = cloud.Softness;
 	output.Normal = -normalize(center);

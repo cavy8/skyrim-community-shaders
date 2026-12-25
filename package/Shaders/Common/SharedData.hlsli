@@ -241,9 +241,8 @@ namespace SharedData
 	/** @brief Terrain Variation feature settings. */
 	struct TerrainVariationSettings
 	{
-		uint enableLODTerrainTilingFix;  ///< 1 = apply variation to LOD terrain.
-		uint enableMeshSupport;          ///< 1 = apply variation to landscape-textured meshes.
-		uint2 pad;
+		uint enableMeshSupport;  ///< 1 = apply variation to landscape-textured meshes.
+		uint3 pad;
 	};
 
 	struct IBLSettings
@@ -544,14 +543,13 @@ namespace SharedData
 		uint Enable;
 		uint EnableGGX;
 		uint EnableDynamicCubemapsConversion;
-		uint EnableEyeSpecialHandling;
 		float RoughnessMultiplier;
 		float SpecularRoughnessBlend;
 		float BaseF0Multiplier;
 		float MinF0;
 		float CubemapToF0Multiplier;
 		float ComplexMaterialF0Multiplier;
-		float2 pad;
+		float3 pad;
 	};
 
 	struct SnowCoverSettings
@@ -721,21 +719,41 @@ namespace SharedData
 		float4 dirLightDisc;
 		float4 diskBillboardScale;
 		float4 moonDiscRadiance[2];  // Masser, Secunda; w = 0: rgb is radiance per texture colour, 1: rgb is mean * solid angle / light Y for the glare tint, -1: vanilla
+		float4 dirLightDiskSinCos;   // xy = sin/cos(diskAngularRadius.w)
 	};
 
-	struct RainRefractionSettings
+	struct RealRainSettings
 	{
 		uint Enable;
 		float MotionStretch;
 		float MotionTransparency;
-		uint ScreenRefraction;
-		float RefractionFactor;
-		float MotionBluriness;
-		float Brightness;
-		float Visibility;
+		float FallPhase;
 		float4 TextureBounds;
 		float2 TextureRadiusScale;
-		float2 pad0;
+		float RainVisibility;
+		float ShellVisibility;
+		float4 DropVelocity;
+		float RainRate;
+		float ShellDensity;
+		float Storminess;
+		float CurtainChance;      // Share of gust squares whose sheet is a curtain
+		float4 Gust;              // xy: air drift with the wind, m; z: gust time, s; w: gust strength
+		float4 Wind;              // xy: direction the wind blows towards; z: speed, m/s; w: gust at the camera
+		float4 GustPush;          // xy: drop push so far, game units; zw: its velocity, game units/s
+		float4 WindSwing;         // xy: mean wind direction; z: storm swing amplitude, radians; w: unused
+		float4 CameraVelocity;    // xy: eased horizontal camera velocity, game units per real second; zw: unused
+		float4 MotionHistory;     // x: real s since the newest history sample; y: samples per real s; z: samples filled; w: unused
+		float4 SkyUpper;          // rgb: weather's upper sky colour, scene space; w: 1 when set (exteriors)
+		float4 SkyHorizon;        // rgb: weather's horizon colour, scene space; w: unused
+		float4 CloudColor;        // rgb: vanilla cloud layers' mean colour, scene space; w: their cover, 0-1
+		uint LightCount;          // Lights in LightPosition and LightColor
+		float CurtainStrength;    // Times the weather's rain a curtain's core holds
+		float ShellOverlap;       // Streaks a near shell pixel tests per drop size; the far shell tests one fewer
+		float RainContrast;       // Contrast between the ground and sky a near drop shows; 1 is physical
+		float4 ShellClasses[3];   // Rain shells' drop size classes: x: fall speed scale; y: cross-section, m^2/m^3; z: drops per m^3; w: diameter span
+		float4 ShellRain;         // x: drop size distribution slope, 1/mm; y: all shell classes' cross-section, m^2/m^3; zw: unused
+		float4 LightPosition[8];  // xyz: world position, game units; w: falloff softening, game units^2
+		float4 LightColor[8];     // rgb: colour, scene space; w: fade
 	};
 
 	struct ProceduralNightSkySettings
@@ -844,7 +862,8 @@ namespace SharedData
 	{
 		uint ReplaceAmbient;
 		float AmbientKept;
-		float2 pad;
+		float Cover;  // the ambient is replaced over saturate(Cover - distance * Fade) of a pixel
+		float Fade;
 	};
 
 	struct ProceduralSunSettings
@@ -869,6 +888,21 @@ namespace SharedData
 		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
 		uint DebugView;        // 0 off, 1 pressure, 2 stretch, 3 curve weight
 		float2 pad;
+	};
+
+	struct SnowBlanketSettings
+	{
+		float4 Fade;  // Blanket centre in world units, then the player fade's scale and offset; zero while off
+	};
+
+	struct AtmosphericOpticsSettings
+	{
+		float4 Crystals;  // x: ring, y: plates, z: columns, w: parhelic band, each 0..1
+		float4 Look;      // x: washout, y: plate wobble, z: strength (0 = off), w: sun halo brightness
+		float Time;
+		uint Enabled;
+		float2 MoonLight;  // x: Masser, y: Secunda, phase and fade
+		float4 Moons;      // x: droplet size in micrometres, y: corona strength, z: pillar brightness, w: moon halo brightness
 	};
 
 	cbuffer FeatureData : register(b6)
@@ -897,7 +931,7 @@ namespace SharedData
 		VolumetricLightingSettings volumetricLightingSettings;
 		ExtendedHorizonSettings extendedHorizonSettings;
 		HairBacklightingSettings hairBacklightingSettings;
-		RainRefractionSettings rainRefractionSettings;
+		RealRainSettings realRainSettings;
 		NightEyeSettings nightEyeSettings;
 		ProceduralNightSkySettings proceduralNightSkySettings;
 		FireColorSettings fireColorSettings;
@@ -910,6 +944,8 @@ namespace SharedData
 		RadianceCascadesSettings radianceCascadesSettings;
 		SoftBodySettings softBodySettings;
 		ProceduralSunSettings proceduralSunSettings;
+		AtmosphericOpticsSettings atmosphericOpticsSettings;
+		SnowBlanketSettings snowBlanketSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);
@@ -957,6 +993,12 @@ namespace SharedData
 	{
 		float depth = GetDepth(uv);
 		return GetScreenDepth(depth);
+	}
+
+	// Share of the game's ambient Radiance Cascades leaves at a camera-relative position; whole again past the reach of an interior's voxel layer.
+	float GetAmbientKept(float3 positionMS)
+	{
+		return lerp(1.0, radianceCascadesSettings.AmbientKept, saturate(radianceCascadesSettings.Cover - length(positionMS) * radianceCascadesSettings.Fade));
 	}
 
 	static const float WaterBlendWidth = 0.25;

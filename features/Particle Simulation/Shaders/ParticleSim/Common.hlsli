@@ -121,6 +121,7 @@ namespace ParticleSim
 
 	static const uint TypeCloud = 8;
 	static const uint TypeRiverMist = 9;
+	static const uint TypeFireSmoke = 10;
 	static const uint CloudKindMist = 1;
 	static const uint CloudKindBillboard = 2;
 	static const float CloudDrift = 0.004;

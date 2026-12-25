@@ -32,13 +32,13 @@ cbuffer RRPerPass : register(b1)
 	float HistoryWeight;  // caps accumulated frames at 1 / (1 - HistoryWeight); 0 = temporal step off
 	uint FrameIndex;      // drives the lobe strata and reuse rotation, period 4
 	uint SpatialStep;     // pixel step of this a-trous pass
-	uint ProbeFlags;      // Radiance Cascades world probes bound: 1 interior layer, 2 far layer (Probes.hlsli)
+	uint ProbeFlags;      // what Radiance Cascades supplies this frame, kProbe* in Probes.hlsli
 
-	uint3 FarDims;           // far layer cells per axis
-	float FarSky;            // sky weight in the far layer
-	float InteriorStrength;  // multiplier on interior-layer light, as Radiance Cascades applies it
-	float RcStrength;        // Radiance Cascades' Indirect Lighting multiplier, already in RcLight
-	float2 _pad1;
+	uint3 FarDims;  // far layer cells per axis
+	float FarSky;   // sky weight in the far layer
+
+	float RcStrength;  // Radiance Cascades' Indirect Lighting multiplier, already in RcLight
+	float3 _pad1;
 };
 
 SamplerState samplerPointClamp : register(s0);
@@ -48,14 +48,6 @@ SamplerState samplerLinearClamp : register(s1);
 float2 WorkToTexUV(float2 uv)
 {
 	return uv * (float2)WorkSize * RcpTextureSize;
-}
-
-// Work uv of camera-relative view position p on last frame's screen.
-float2 ViewToPrevUV(float3 p)
-{
-	const float3 prevWS = FrameBuffer::ViewToWorld(p) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
-	const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1));
-	return clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
 }
 
 // How far a glossy reflection has spread at this pixel, 0 (at contact: keep it sharp) to 1 (as

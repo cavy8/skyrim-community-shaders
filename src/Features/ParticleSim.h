@@ -541,7 +541,7 @@ private:
 	float emberScanTimer = 0.5f;
 	bool emberFireModelsLoaded = false;
 	std::unordered_map<std::string, float> emberFireModels;
-	std::unordered_map<RE::FormID, bool> emberFireBases;
+	std::unordered_map<RE::FormID, float> emberFireBases;
 	std::unordered_set<RE::FormID> fireBaseIds;
 	std::atomic<bool> fireBasesReady = false;
 	/** @brief Records every base object whose model is on the Snow Cover fire list, read-only afterwards so the render hook can look it up. */
@@ -555,7 +555,7 @@ private:
 		float lifetime = 1.0f;
 		float radius = 20.0f;
 		float startRadius = 20.0f;
-		float growth = 20.0f;
+		float entrainment = 0.2f;
 		float opacity = 1.0f;
 		float ceilingZ = std::numeric_limits<float>::max();
 		float ceilingTimer = 0.0f;
@@ -572,13 +572,14 @@ private:
 	std::vector<RE::NiPoint4> smokeSources;
 	std::unordered_set<RE::FormID> smokeHiddenRefs;
 	float smokeAcceptDistance = std::numeric_limits<float>::max();
-	/** @brief True when a_base is a placed fire whose model is on the Snow Cover fire list. */
-	bool IsEmberFireBase(RE::TESBoundObject* a_base);
+	/** @brief Listed model radius of a placed fire on the Snow Cover fire list, 0 when a_base is not one. */
+	float GetEmberFireRadius(RE::TESBoundObject* a_base);
 	float smokeBudget = 0.0f;
+	size_t smokeNextSource = 0;
 	bool smokeActive = false;
 	/** @brief Rises, spreads and drifts smoke puffs from the fires ScanEmberFires found outdoors. */
 	void UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
-	/** @brief Shows or hides a fire's own smoke particle systems, which the smoke puffs replace. */
+	/** @brief Shows or hides a fire's own smoke (its alpha-blended BSEffect particle systems), which the smoke puffs replace. */
 	static void SetFireSmokeHidden(RE::NiAVObject* a_object, bool a_hidden);
 	void UnhideAllFireSmoke();
 	/** @brief Finds enabled placed refs near the player whose model is on the Snow Cover fire list; each source sits at the bottom of its additive flame shapes, not below the ref origin, w = flame spread. */

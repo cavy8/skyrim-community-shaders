@@ -11,10 +11,10 @@ that is recorded. Read this before changing a feature that also exists upstream.
 -   **Bottle plus one feature.** Personal differs from the pin only by the Hair Strands feature
     (added 2026-09-28 at the owner's request) and Personal's own docs, tooling and
     `BuildPersonal.bat`.
-    Owner-approved changes to Bottle features sit on top: Upscaling fix F1 (Streamline is told
-    DLSS motion vectors are pre-dilated, which Bottle's `EncodeTexturesCS` already does) and
-    Post Processing P1 (every pipeline effect is off by default) and P2 (Target Focus blurs only
-    while something is actively targeted).
+    Owner-approved changes to Bottle features sit on top: Post Processing P1 (every pipeline
+    effect is off by default) and P2 (Target Focus blurs only while something is actively
+    targeted). Bottle now implements Upscaling fix F1 (pre-dilated DLSS motion vectors),
+    so Upscaling matches Bottle exactly.
     Hair Backlighting and the "Show Background Compile Overlay" toggle started here and were merged
     into Bottle-Compendium (PRs #3 and #4); Bottle owns them now, so they have no policy entry and
     their files must match Bottle exactly. Bottle's Screenshot feature carries the same SDR fix
@@ -27,7 +27,7 @@ that is recorded. Read this before changing a feature that also exists upstream.
     nothing about who wrote the code.
 -   **Personal-original work is small and recorded.** Hair Strands is Personal's implementation
     with a body distance field after TressFX's, so `feature-provenance.yaml` records both sources and marks
-    it `personal_original: false`; the Post Processing and Upscaling fixes are marked
+    it `personal_original: false`; the Post Processing fixes are marked
     `personal_original: true`. Work that Bottle has merged is recorded there as
     `personal_original: false` with `source: bottle`, keeping the original commits as evidence.
 -   **Source comparison is authoritative.** When a record here disagrees with the code, the code
@@ -51,7 +51,7 @@ The two feature files never carry each other's fields: provenance is "where from
 Each feature has one or more `provenance` entries (`source`, `role`, `confidence`, optional
 `evidence`, and a `note` when unresolved). A composite simply has several entries; `components`
 is used only when parts genuinely have different sources. Non-feature code (the background compile overlay
-setting, now Bottle's; Upscaling fix F1) is listed under `core` with the same shape. Unclear origins are
+setting and Upscaling fix F1, now Bottle's) is listed under `core` with the same shape. Unclear origins are
 written as `confidence: unresolved` with a one-line note, never guessed.
 
 ### Policies
@@ -59,7 +59,7 @@ written as `confidence: unresolved` with a one-line note, never guessed.
 | Policy | Meaning |
 | --- | --- |
 | `bottle-plus-components` | Bottle base plus named retained components (none at present). |
-| `bottle-plus-seam` | Bottle base plus a minimal documented seam. Upscaling carries fix F1; Post Processing carries its Personal default states (P1) and the target-focus fix (P2). |
+| `bottle-plus-seam` | Bottle base plus a minimal documented seam. Post Processing carries its Personal default states (P1) and the target-focus fix (P2). |
 | `personal` | Personal-owned implementation (Hair Strands). |
 
 A feature with no entry must match Bottle exactly: `bottle_sync.py` reports any differing file that

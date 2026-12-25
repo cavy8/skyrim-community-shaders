@@ -3,11 +3,11 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraFX.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
-#include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
@@ -29,13 +29,13 @@
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
-#include "Features/LandscapeSeams.h"
 #include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/NeuralRendering.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
@@ -43,7 +43,7 @@
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/Rainbows.h"
 #include "Features/ReverseZ.h"
 #include "Features/ScreenSpaceShadows.h"
@@ -266,7 +266,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::screenshotFeature,
 		&globals::features::linearLighting,
 		&globals::features::effects11,
-		&globals::features::rainRefraction,
+		&globals::features::realRain,
 		&globals::features::unifiedWater,
 		&globals::features::extendedHorizon,
 		&globals::features::lightBleedFix,
@@ -286,13 +286,13 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::rainbows,
 		&globals::features::cameraFX,
 		&globals::features::capsuleShadows,
+		&globals::features::neuralRendering,
 		&globals::features::hairBacklighting,
 		&globals::features::nightEye,
 		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
 		&globals::features::furShells,
-		&globals::features::detailMaps,
-		&globals::features::landscapeSeams,
 		&globals::features::snowDeformation,
+		&globals::features::atmosphericOptics,
 		// Local (non-Bottle) features follow; Tree Instancing stays last.
 		&globals::features::hairStrands,
 		&globals::features::treeInstancing  // last, so its Utility and Lighting geometry hooks wrap the others
@@ -469,6 +469,20 @@ std::string Feature::GetFeatureRequiredVersion(const std::string& shortName)
 	}
 
 	return "unknown";
+}
+
+std::string Feature::CurrentShortName(const std::string& shortName)
+{
+	static const auto currentByLegacy = [] {
+		std::unordered_map<std::string, std::string> index;
+		for (auto* feature : GetFeatureList())
+			if (auto legacy = feature->GetLegacyNames(); !legacy.shortName.empty())
+				index.emplace(std::move(legacy.shortName), feature->GetShortName());
+		return index;
+	}();
+
+	const auto it = currentByLegacy.find(shortName);
+	return it != currentByLegacy.end() ? it->second : shortName;
 }
 
 bool Feature::IsFeatureKnown(const std::string& shortName, REL::Version* outVersion)

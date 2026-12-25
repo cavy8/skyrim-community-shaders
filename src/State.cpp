@@ -5,29 +5,31 @@
 #include <codecvt>
 #include <unordered_set>
 
+#include <DDSTextureLoader.h>
 #include <pystring/pystring.h>
 
 #include "BaselineManager.h"
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
-#include "EngineFixes/LODBlendRingFix.h"
+#include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "FeatureIssues.h"
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
-#include "Features/DetailMaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/EyeShading.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/HDRDisplay.h"
+#include "Features/HairSpecular.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PostProcessing.h"
 #include "Features/PostProcessing/HistogramAutoExposure.h"
 #include "Features/ProceduralNightSky.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Skin.h"
@@ -64,15 +66,44 @@ static thread_local std::vector<bool> s_perfEventEmitted;
 
 namespace
 {
-	bool ContainsEye(std::string_view a_name)
+	constexpr char FoldPathChar(char a_char)
 	{
-		constexpr std::string_view eye = "eye";
-		return std::search(
-				   a_name.begin(), a_name.end(),
-				   eye.begin(), eye.end(),
-				   [](char a_lhs, char a_rhs) {
-					   return static_cast<char>(std::tolower(static_cast<unsigned char>(a_lhs))) == a_rhs;
-				   }) != a_name.end();
+		if (a_char == '/')
+			return '\\';
+		return a_char >= 'A' && a_char <= 'Z' ? static_cast<char>(a_char + ('a' - 'A')) : a_char;
+	}
+
+	bool ContainsAny(std::string_view a_text, std::initializer_list<std::string_view> a_lowercaseWords)
+	{
+		return std::ranges::any_of(a_lowercaseWords, [&](std::string_view a_word) {
+			return !std::ranges::search(a_text, a_word, std::ranges::equal_to{}, FoldPathChar).empty();
+		});
+	}
+
+	// Lashes and brows count too: like the eyes they must stay as dark as the light that falls on them.
+	bool IsEyeShape(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material)
+	{
+		using Feature = RE::BSShaderMaterial::Feature;
+		const auto skinned = [&] { return a_geometry.GetGeometryRuntimeData().skinInstance != nullptr; };
+		const auto named = [&](std::initializer_list<std::string_view> a_words) { return ContainsAny(a_geometry.name.c_str(), a_words); };
+		const auto textured = [&](std::initializer_list<std::string_view> a_words) {
+			return a_material.diffuseTexture && ContainsAny(a_material.diffuseTexture->name.c_str(), a_words);
+		};
+		switch (a_material.GetFeature()) {
+		case Feature::kEye:
+			return true;
+		case Feature::kEnvironmentMap:
+			// Overlays such as CVEO's EnvironmentScleraLayer only show by their texture folder that they are eyes.
+			return named({ "eye" }) || (skinned() && textured({ "\\eyes\\" }));
+		case Feature::kGlowMap:
+			return skinned() && (named({ "eye" }) || textured({ "\\eyes\\" }));
+		case Feature::kHairTint:
+			return named({ "lashes", "eyelash", "brows", "eyebrow" }) || textured({ "lashes", "eyelash", "brows", "eyebrow", "brow\\" });
+		case Feature::kDefault:
+			return skinned() && named({ "lashes", "eyelash" });
+		default:
+			return false;
+		}
 	}
 
 	bool IsEyePass(const RE::BSShader* a_shader, const RE::BSRenderPass* a_pass)
@@ -83,22 +114,14 @@ namespace
 				return true;
 		}
 
-		if (!a_pass || !a_pass->shaderProperty)
+		if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 			return false;
 
 		const auto* lightingProperty = a_pass->shaderProperty->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get() ?
 		                                   static_cast<const RE::BSLightingShaderProperty*>(a_pass->shaderProperty) :
 		                                   nullptr;
-		if (!lightingProperty || !lightingProperty->material)
-			return false;
-
-		const auto feature = lightingProperty->material->GetFeature();
-		if (feature == RE::BSShaderMaterial::Feature::kEye)
-			return true;
-
-		return feature == RE::BSShaderMaterial::Feature::kEnvironmentMap &&
-		       a_pass->geometry &&
-		       ContainsEye(a_pass->geometry->name.c_str());
+		return lightingProperty && lightingProperty->material &&
+		       IsEyeShape(*a_pass->geometry, *static_cast<const RE::BSLightingShaderMaterialBase*>(lightingProperty->material));
 	}
 
 	class LoadingMenuEvents final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
@@ -152,13 +175,17 @@ void State::UpdateLightingShaderPermutation(RE::BSShader* a_shader, RE::BSRender
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
 	constexpr auto isEye = static_cast<uint32_t>(ExtraShaderDescriptors::IsEye);
-	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | isEye);
+	constexpr auto hairNormalFlow = static_cast<uint32_t>(ExtraShaderDescriptors::HairNormalFlow);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | isEye | hairNormalFlow);
 
 	if (IsEyePass(a_shader, a_pass))
 		permutationData.ExtraShaderDescriptor |= isEye;
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	if (HairSpecular::HasNormalFlow(a_pass->shaderProperty))
+		permutationData.ExtraShaderDescriptor |= hairNormalFlow;
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
@@ -175,19 +202,15 @@ void State::BeginLightingVariants(RE::BSShader* a_shader, bool a_skipPixelShader
 		!shaderCache->IsEnabled() || !shaderCache->IsAsync() || !ShaderEnabled(RE::BSShader::Type::Lighting))
 		return;
 
-	auto& detailMaps = globals::features::detailMaps;
-	detailMaps.InvalidateBindings();
 	const auto liteDescriptor = SIE::ShaderCache::GetLiteLightingDescriptor(modifiedPixelDescriptor);
-	const bool detailEligible = detailMaps.IsEligible(modifiedPixelDescriptor);
 	const bool eyeEligible = globals::features::eyeShading.IsEligible(modifiedPixelDescriptor);
-	if (!liteDescriptor && !detailEligible && !eyeEligible)
+	if (!liteDescriptor && !eyeEligible)
 		return;
 
 	lightingVariant.shader = a_shader;
 	lightingVariant.descriptor = modifiedPixelDescriptor;
 	lightingVariant.vanillaDescriptor = currentPixelDescriptor;
 	lightingVariant.liteDescriptor = liteDescriptor;
-	lightingVariant.detailEligible = detailEligible;
 	lightingVariant.eyeEligible = eyeEligible;
 }
 
@@ -209,7 +232,7 @@ void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
 		return;
 
 	ID3D11PixelShader* target = variant.full;
-	if (variant.eyeEligible && EyeShading::IsEyePass(variant.descriptor)) {
+	if (variant.eyeEligible && EyeShading::IsEyePass(variant.descriptor, a_pass)) {
 		if (!variant.eyeResolved) {
 			variant.eyeResolved = true;
 			auto* eye = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::EyeShading));
@@ -217,15 +240,6 @@ void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
 		}
 		if (variant.eye)
 			target = variant.eye;
-	}
-	if (target == variant.full && variant.detailEligible && globals::features::detailMaps.BindPass(a_pass)) {
-		if (!variant.detailResolved) {
-			variant.detailResolved = true;
-			auto* detail = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::DetailMaps));
-			variant.detail = detail ? reinterpret_cast<ID3D11PixelShader*>(detail->shader) : nullptr;
-		}
-		if (variant.detail)
-			target = variant.detail;
 	}
 
 	if (target == variant.full && variant.lite) {
@@ -321,9 +335,9 @@ void State::Draw(bool a_isCompute)
 			cloudShadows.SkyShaderHacks();
 		}
 
-		if (globals::features::rainRefraction.loaded) {
-			ZoneScopedN("RainRefraction::ParticleShaderHacks");
-			globals::features::rainRefraction.ParticleShaderHacks();
+		if (globals::features::realRain.loaded) {
+			ZoneScopedN("RealRain::ParticleShaderHacks");
+			globals::features::realRain.ParticleShaderHacks();
 		}
 
 		if (terrainHelper.loaded) {
@@ -349,10 +363,20 @@ void State::Draw(bool a_isCompute)
 
 		if (globals::features::softBody.loaded)
 			globals::features::softBody.PreDraw();
+		if (globals::features::extendedMaterials.loaded) {
+			ZoneScopedN("ExtendedMaterials::PrepareHeightPyramids");
+			globals::features::extendedMaterials.PrepareHeightPyramids(context);
+		}
 
 		if (permutationData != permutationDataPrevious) {
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
+		}
+
+		// Last, so the bake's target, viewport and shaders replace whatever the hooks above bound.
+		if (globals::features::extendedMaterials.loaded) {
+			if (globals::features::extendedMaterials.terrainVTBake.IsBaking())
+				globals::features::extendedMaterials.terrainVTBake.ShaderHacks();
 		}
 
 		if (currentShader && updateShader) {
@@ -510,6 +534,7 @@ void State::SetPostProcessingFallback(bool fallback)
 
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
+	globals::features::effects11.ClearTonemappedImage();
 	if (GetTonemapOwner() != TonemapOwner::kEffects11)
 		return false;
 
@@ -601,7 +626,7 @@ void State::Reset()
 	}
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
-	LODBlendRingFix::GetInstance().Update();
+	LandscapeSeamsFix::GetInstance().Reset();
 	SunShadowMaskFix::Update();
 
 	worldRenderedThisFrame = false;
@@ -815,6 +840,9 @@ void State::Load(bool a_allowReload)
 		}
 	}
 	json settings = defaultSettings;
+	// The locale captured at startup is not a saved user preference.
+	if (auto general = settings.find("General"); general != settings.end() && general->is_object())
+		general->erase("Language");
 
 	// Step 2: Read the user's config
 	json userSettings = json::object();
@@ -825,6 +853,25 @@ void State::Load(bool a_allowReload)
 		logger::info("No usable user config at: {}", userConfigFilePath.string());
 	}
 	MigrateRenamedFeatures(userSettings);
+
+	// Renamed features keep the settings and boot toggle saved under their former names
+	for (auto* feature : Feature::GetFeatureList()) {
+		const auto legacy = feature->GetLegacyNames();
+		if (!legacy.name.empty() && !userSettings.contains(feature->GetName())) {
+			if (const auto found = userSettings.find(legacy.name); found != userSettings.end()) {
+				logger::info("Moving {} settings to {}", legacy.name, feature->GetName());
+				userSettings[feature->GetName()] = std::move(*found);
+				userSettings.erase(legacy.name);
+			}
+		}
+		if (const auto boot = userSettings.find("Disable at Boot"); !legacy.shortName.empty() && boot != userSettings.end() && boot->is_object() &&
+																	!boot->contains(feature->GetShortName())) {
+			if (const auto found = boot->find(legacy.shortName); found != boot->end()) {
+				(*boot)[feature->GetShortName()] = *found;
+				boot->erase(legacy.shortName);
+			}
+		}
+	}
 
 	// Before the layering below, so a newly applied default pack's Baseline and boot toggles take effect this launch.
 	auto packBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
@@ -883,7 +930,7 @@ void State::Load(bool a_allowReload)
 		ClearDisabledFeatures();
 		for (auto& [featureName, featureStatus] : disabledFeaturesJson.items()) {
 			if (featureStatus.is_boolean()) {
-				disabledFeatures[featureName] = featureStatus.get<bool>();
+				disabledFeatures[Feature::CurrentShortName(featureName)] = featureStatus.get<bool>();
 			} else {
 				logger::warn("Invalid entry for feature '{}' in 'Disable at Boot', expected boolean.", featureName);
 			}
@@ -1172,7 +1219,7 @@ void State::LoadFromJson(nlohmann::json& settings)
 			// No saved language preference — auto-detect from system locale on first launch
 			auto* i18n = I18n::GetSingleton();
 			auto detected = i18n->DetectSystemLocale();
-			if (detected != "en" && detected != i18n->GetCurrentLocale()) {
+			if (detected != i18n->GetCurrentLocale()) {
 				i18n->SetLocale(detected);
 				logger::info("[I18n] Auto-detected system locale: '{}'", detected);
 			}
@@ -1195,7 +1242,7 @@ void State::LoadFromJson(nlohmann::json& settings)
 		favoriteFeatures.clear();
 		for (auto& [featureName, isFavorite] : settings["Favorites"].items()) {
 			if (isFavorite.is_boolean() && isFavorite.get<bool>())
-				favoriteFeatures[featureName] = true;
+				favoriteFeatures[Feature::CurrentShortName(featureName)] = true;
 		}
 	}
 
@@ -1585,6 +1632,35 @@ void State::CheckTypedUAVLoadSupport()
 	}
 }
 
+void State::SetupBlueNoise()
+{
+	auto device = globals::d3d::device;
+	winrt::com_ptr<ID3D11Resource> texture;
+	if (FAILED(DirectX::CreateDDSTextureFromFile(device, L"Data\\Shaders\\Common\\BlueNoise\\STBN.dds", texture.put(), blueNoiseSRV.put()))) {
+		logger::warn("[State] The blue noise texture failed to load; interleaved gradient noise is used instead.");
+		constexpr uint32_t size = 64;
+		constexpr uint32_t slices = 32;
+		std::vector<uint8_t> noise(size * size * slices);
+		std::array<D3D11_SUBRESOURCE_DATA, slices> data{};
+		for (uint32_t slice = 0; slice < slices; ++slice) {
+			const double frame = (slice % 16) / 16.0;
+			for (uint32_t i = 0; i < size * size; ++i) {
+				const double phase = (i % size + frame * 4.7526) * 0.06711056 + (i / size + frame * 3.1914) * 0.00583715;
+				const double value = 52.9829189 * (phase - std::floor(phase));
+				noise[slice * size * size + i] = static_cast<uint8_t>((value - std::floor(value)) * 256.0);
+			}
+			data[slice] = { noise.data() + slice * size * size, size, 0 };
+		}
+		const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_R8_UNORM, size, size, slices, 1, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE);
+		winrt::com_ptr<ID3D11Texture2D> fallback;
+		DX::ThrowIfFailed(device->CreateTexture2D(&desc, data.data(), fallback.put()));
+		DX::ThrowIfFailed(device->CreateShaderResourceView(fallback.get(), nullptr, blueNoiseSRV.put()));
+		texture = fallback;
+	}
+	Util::SetResourceName(texture.get(), "State::BlueNoise");
+	Util::SetResourceName(blueNoiseSRV.get(), "State::BlueNoise SRV");
+}
+
 void State::SetupResources()
 {
 	for (auto& c : drawCalls)
@@ -1606,6 +1682,7 @@ void State::SetupResources()
 	auto [data, size] = GetFeatureBufferData(false);
 	(void)data;
 	featureDataCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc((uint32_t)size), "State::FeatureDataCB");
+	SetupBlueNoise();
 
 	// Grab main texture to get resolution
 	D3D11_TEXTURE2D_DESC texDesc{};
@@ -1667,7 +1744,7 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow);
 
 				{
-					// Seams is a runtime branch on landscape; eyes keep the bit as EYE_SHADING.
+					// LandscapeSeams is a runtime branch in Lighting.hlsl, stripped only on landscape; eyes keep the bit as EYE_SHADING.
 					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
 					if (technique == SIE::ShaderCache::LightingShaderTechniques::MTLand || technique == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
 						a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams;
@@ -1692,6 +1769,11 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 
 				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
+
+				// MTLandLODBlend draws as MTLand: LOD terrain carries the real landscape layers (Extended
+				// Materials LodTerrain), so loaded terrain no longer fades to the LOD diffuse.
+				if (SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor) == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
+					a_pixelDescriptor = (a_pixelDescriptor & ~(0x3Fu << 24)) | ((uint32_t)SIE::ShaderCache::LightingShaderTechniques::MTLand << 24);
 
 				if (deferred->deferredPass || a_forceDeferred)
 					a_pixelDescriptor |= (uint32_t)SIE::ShaderCache::LightingShaderFlags::Deferred;
@@ -1863,7 +1945,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 
 		// Menu frames reach this while a load has the sun light torn down; a zero direction would normalize to NaN in shaders.
 		data.DirLightDirection = { 0.0f, 0.0f, 1.0f, 0.0f };
-		const auto* sunLight = shaderManager->shadowSceneNode[0]->GetRuntimeData().sunLight;
+		const auto* sunLight = isLoadingMenuOpen ? nullptr : shaderManager->shadowSceneNode[0]->GetRuntimeData().sunLight;
 		if (auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr) {
 			auto& lightRuntimeData = dirLight->GetLightRuntimeData();
 			lighting.directionalLight = dirLight;

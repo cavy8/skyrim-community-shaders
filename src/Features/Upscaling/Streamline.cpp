@@ -359,13 +359,15 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport)
 	auto& upscaling = globals::features::upscaling;
 	auto jitter = upscaling.jitter;
 	slConstants.jitterOffset = { -jitter.x, -jitter.y };
-	slConstants.reset = globals::state->ShouldResetHistory() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	// Reset DLSS SR history on the same frame as the Neural Rendering model.
+	const bool resetForNeuralRendering = upscaling.pendingDLSSReset.exchange(false, std::memory_order_acq_rel);
+	slConstants.reset = (resetForNeuralRendering || globals::state->ShouldResetHistory()) ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
 	slConstants.mvecScale = { 1.0f, 1.0f };
 	slConstants.motionVectors3D = sl::Boolean::eFalse;
 	slConstants.motionVectorsInvalidValue = FLT_MIN;
 	slConstants.orthographicProjection = sl::Boolean::eFalse;
-	// Personal fix F1: EncodeTexturesCS already dilates these; eFalse makes DLSS dilate twice (edge shimmer).
+	// EncodeTexturesCS dilates the motion vectors (fading out close to the camera), so DLSS must not dilate them again.
 	slConstants.motionVectorsDilated = sl::Boolean::eTrue;
 	slConstants.motionVectorsJittered = sl::Boolean::eFalse;
 

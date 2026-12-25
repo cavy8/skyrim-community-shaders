@@ -10,9 +10,9 @@
 # 2026-09-28) and its own docs/tooling. Everything else that used to differ was removed; see
 # removed-features.md (Neural Rendering was removed on 2026-12-20). Any file not claimed below must
 # match Bottle exactly.
-# Owner-approved exceptions (2026-09-26), each documented in its feature's entry: Upscaling fix F1
-# (Streamline motionVectorsDilated), a DLSS correctness fix Bottle lacks; Post Processing P1
-# (every pipeline effect off by default) and P2 (target focus only while actively targeting).
+# Owner-approved exceptions (2026-09-26): Post Processing P1 (every pipeline effect off by
+# default) and P2 (target focus only while actively targeting). Bottle now implements F1
+# (Streamline motionVectorsDilated), so Upscaling matches Bottle.
 # Hair Backlighting and the "Show Background Compile Overlay" toggle were also Personal's until
 # Bottle merged them (978eb4d9f2, PRs #3 and #4). Bottle's Screenshot feature now carries the same
 # SDR fix Personal used to add. None of these has an entry here; their files match Bottle exactly.
@@ -29,27 +29,6 @@
 #   note:         anything else a maintainer must know.
 
 features:
-  Upscaling:
-    policy: bottle-plus-seam
-    paths:
-      - src/Features/Upscaling.cpp
-      - src/Features/Upscaling.h
-      - src/Features/Upscaling/
-      - features/Upscaling/
-    # Permitted divergence from Bottle: the owner-approved fix F1 only. bottle_sync.py accepts a
-    # hunk when every added line contains a `match` string and every removed line a `replaces` string.
-    budget: 5
-    seam:
-      - path: src/Features/Upscaling/Streamline.cpp
-        anchor: "F1 - Streamline constants: motionVectorsDilated = eTrue"
-        match: ["Personal fix F1", "motionVectorsDilated = sl::Boolean::eTrue;"]
-        replaces: ["motionVectorsDilated = sl::Boolean::eFalse;"]
-    note: >-
-      F1: Bottle's EncodeTexturesCS writes a depth-dilated field into motionVectorCopyTexture for
-      DLSS but tells Streamline it is undilated, so DLSS dilates it a second time and the
-      foreground-motion rim at silhouettes shimmers. Originally Personal 5947cf63af. Drop F1 if
-      Bottle adopts it.
-
   PostProcessing:
     policy: bottle-plus-seam
     paths:

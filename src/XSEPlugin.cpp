@@ -4,6 +4,7 @@
 #include "Globals.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
+#include "Integrity.h"
 #include "Menu.h"
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
@@ -128,7 +129,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				globals::OnDataLoaded();
 				State::RegisterSceneTransitions();
-				UnifiedPresetCatalog::GetSingleton().ShowBaselineConflicts();
+				UnifiedPresetCatalog::GetSingleton().ShowStartupConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 
@@ -197,6 +198,8 @@ bool Load()
 
 	auto log = spdlog::default_logger();
 	log->set_level(state->GetLogLevel());
+
+	Integrity::Start();
 
 	const std::array incompatibleDLLs = {
 		L"Data/SKSE/Plugins/ShaderTools.dll",

@@ -314,7 +314,7 @@ void EditorWindow::DrawBrowserSidebar(bool compact)
 			return std::to_string(widgets->size());
 		if (id == "Locations") {
 			if (auto* manager = SceneSettingsManager::GetSingleton())
-				return std::to_string(manager->GetAuthoredLocationTargets().size());
+				return std::to_string(manager->GetAuthoredLocationCount());
 		} else if (id == "Light Editor") {
 			if (const size_t lights = lightEditor.GetLightCount())
 				return std::to_string(lights);
@@ -423,7 +423,7 @@ void EditorWindow::DrawBrowserPage()
 		if (locations) {
 			if (auto* manager = SceneSettingsManager::GetSingleton())
 				subtitle = I18n::GetSingleton()->Format(TKEY("locations_count"),
-					{ { "count", std::to_string(manager->GetAuthoredLocationTargets().size()) } }, "{count} on your list");
+					{ { "count", std::to_string(manager->GetAuthoredLocationCount()) } }, "{count} on your list");
 		}
 		BrowserUI::PageHeader(category->icon, category->label, subtitle.c_str());
 		if (!locations) {
@@ -2792,8 +2792,13 @@ void EditorWindow::RefreshJsonAttachmentCache(const std::vector<Widget*>& widget
 		if (!widget) {
 			continue;
 		}
-		if (!jsonAttachmentCache.contains(widget)) {
-			jsonAttachmentCache.emplace(widget, widget->HasSavedFile());
+		if (jsonAttachmentCache.contains(widget)) {
+			continue;
+		}
+		// A failed check is left uncached so the next list rebuild asks again;
+		// until then the widget reads as having no saved file.
+		if (const auto saved = widget->CheckSavedFile()) {
+			jsonAttachmentCache.emplace(widget, *saved);
 		}
 	}
 }

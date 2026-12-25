@@ -85,6 +85,13 @@ float GetSpecularOcclusionFromAmbientOcclusion(float NdotV, float ao, float roug
 	return saturate(pow(abs(NdotV + ao), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 }
 
+// Raises or lowers the occlusion by how far the reflection leans toward the open side of the hemisphere; fades out as AO nears 1.
+float GetSpecularOcclusionFromBentNormal(float3 N, float3 V, float3 R, float3 bentNormal, float ao, float roughness)
+{
+	const float occlusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(N, V)), ao, roughness);
+	return saturate(occlusion + 2.0 * sqrt(saturate(1.0 - ao)) * dot(bentNormal - N, R));
+}
+
 #if defined(RADIANCE_REFLECTIONS)
 // Radiance Reflections at full resolution: rgb traced specular radiance already weighted by its
 // confidence (linear), w the weight left for the cubemap (lowered where rays hit the back of a
@@ -123,6 +130,16 @@ bool RcAmbientActive()
 {
 	uint w, h;
 	RcAmbientTexture.GetDimensions(w, h);
+	return w > 0;
+}
+
+// Traced AO with its world-space bent normal in zw; bound only while bent normals occlude the reflections.
+Texture2D<float4> RcBentNormalTexture : register(t10);
+
+bool RcBentNormalActive()
+{
+	uint w, h;
+	RcBentNormalTexture.GetDimensions(w, h);
 	return w > 0;
 }
 
@@ -226,11 +243,8 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #endif
 
 	const bool notSky = abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6;
-	// Eyes (mask profile 4) take the game's ambient and reflections, as in Lighting.hlsl.
+	// Eyes (mask profile 4) skip the interior reflection floor: it outshines the light on a face in the dark.
 	const bool eyePixel = MasksTexture[dispatchID.xy].y > 3.5;
-#if defined(IBL)
-	const bool iblLit = SharedData::iblSettings.EnableIBL && !eyePixel;
-#endif
 #if defined(RADIANCE_CASCADES)
 	const bool rcActive = notSky && RcActive();
 #endif
@@ -278,7 +292,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			ambientVisibility = min(1.0, (replaceAmbient ? tracedVisibility : MultiBounceAO(linAlbedo, tracedVisibility)) * (tracedAmbient / tracedLuminance));
 		}
 		if (replaceAmbient)
-			ambientVisibility *= SharedData::radianceCascadesSettings.AmbientKept;
+			ambientVisibility *= SharedData::GetAmbientKept(positionWS.xyz);
 
 		// The ambient's share of the diffuse target is its luminance (Masks.z) over the target's, split off with the target's own colour so no chroma is left behind as direct light.
 		const float diffuseLuma = Color::RGBToYCoCg(diffuseColor).x;
@@ -336,7 +350,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #	endif
 
 #	if defined(IBL)
-			if (iblLit) {
+			if (SharedData::iblSettings.EnableIBL) {
 				float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 				float3 fullSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
 				float3 envSpecular, skySpecular;
@@ -344,7 +358,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 				if (SharedData::iblSettings.DALCMode >= 2) {
 					float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
 					float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
-					if (SharedData::InInterior)
+					if (SharedData::InInterior && !eyePixel)
 						envRadiance = max(envRadiance, envSample);
 					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
@@ -411,15 +425,21 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		}
 
 #	if defined(RADIANCE_CASCADES)
-		if (rcActive)
-			finalIrradiance *= GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(normalWS, V)), ao, roughness);
+		if (rcActive) {
+			float specularOcclusion;
+			[branch] if (RcBentNormalActive())
+				specularOcclusion = GetSpecularOcclusionFromBentNormal(normalWS, V, R, GBuffer::DecodeNormal(RcBentNormalTexture[dispatchID.xy].zw), ao, roughness);
+			else
+				specularOcclusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(normalWS, V)), ao, roughness);
+			finalIrradiance *= specularOcclusion;
+		}
 #		if defined(CAPSULE_SHADOWS)
 		else
 			finalIrradiance *= capsuleVisibility.x;
 #		endif
 #		if defined(INTERIOR)
 		// metals have no diffuse albedo: the gathered light reaches them through their reflectance, in place of the same share of the ambient
-		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::radianceCascadesSettings.AmbientKept + rc.rgb);
+		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::GetAmbientKept(positionWS.xyz) + rc.rgb);
 #		endif
 #	elif defined(CAPSULE_SHADOWS)
 		finalIrradiance *= capsuleVisibility.x;
