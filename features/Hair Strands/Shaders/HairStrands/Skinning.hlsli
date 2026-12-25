@@ -168,6 +168,22 @@ namespace HairStrandsSkin
 		return t < GuideRoot ? t / GuideRoot : 1.0 + (t - GuideRoot) / (1.0 - GuideRoot) * (GuidePoints - 2);
 	}
 
+	// How loose hair is a_along its length: dense near its roots, it is one with the hair about it there, and parts
+	// from it towards its end.
+	float Parting(float a_along)
+	{
+		return smoothstep(0.3, 0.8, a_along);
+	}
+
+	// How much a strand still follows, a_along its length, a guide that has moved a_apart from the one it follows most.
+	static const float2 Bond = float2(5.0, 1.2);  // units: half as much, at its root and its end
+	float Together(float3 a_apart, float a_along)
+	{
+		const float bond = lerp(Bond.x, Bond.y, Parting(a_along));
+		const float off = dot(a_apart, a_apart) / (bond * bond);
+		return 1.0 / (1.0 + off * off);
+	}
+
 	float3 Rotate(float4 a_q, float3 a_v)
 	{
 		return a_v + 2.0 * cross(a_q.xyz, cross(a_q.xyz, a_v) + a_q.w * a_v);

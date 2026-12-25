@@ -785,6 +785,10 @@ points a strand has or on the frame rate:
 -   **Air.** Drag pulls each point towards the air's speed, 0.3 as strongly along the strand as across
     it, so running makes long hair stream and falling lifts it. The wind (`Wind::Get()`, outdoors)
     swells, sways and lifts in gusts that travel through the hair (`WindAt`).
+-   **No two locks alike.** Every lock ([Cohesion](#cohesion-guidegridcshlsl)) has its own air drag, inertia,
+    stiffness and damping, up to `OwnWays` powers of two more or less than the style's, and meets eddies of its own
+    (`Flutter`, a share of the air's speed past it, so still hair in still air stays still). The eddies run along
+    the head's axes: hair moves alike whichever way the head faces.
 
 ### A step
 
@@ -822,7 +826,9 @@ Each step runs 2 substeps (4 for chains):
     back on the surface gives it no speed, so a contact stops hair and never throws it. Segments
     a contact draws out by more than 5% (`ContactSlack`) go back to that: a strand hooked on a collar
     slips instead of stretching and snapping back. Smaller stretch is the next substep's to put right;
-    corrected here as well, the two would keep resting hair creeping.
+    corrected here as well, the two would keep resting hair creeping. Hair clips sooner than it warps: where a contact
+    bends a guide much more sharply than it is styled (`YieldBend`), the body gives way to it there (`FindYield`), but never
+    to hair made for a physics mod, which is styled inside the body.
 
 Hair restarts from its targets when first simulated, after more than 2 frames unsimulated, when its
 asset changes, and when the head, or on the GPU a strand's root, moves further in a frame than 40 units
@@ -978,11 +984,15 @@ tilted head would have the tilt taken out twice and stand off the body.
 
 ### Cohesion (`GuideGrid.cs.hlsl`)
 
-Hair styled side by side moves as a lock. `GuideGrid` scatters how far the last step's points are
-from their places, and how fast that changes, into a 32 x 32 x 48 grid of 1.5-unit cells; each
-point is then pulled towards what the hair styled round it does (`cohesion`). The grid lies over the
+Hair styled side by side moves as a lock. `LockOf` divides the guides among locks about 3.5 units wide, by where each is
+styled a little past its middle. `GuideGrid` scatters how far the last step's points are
+from their places, and how fast that changes, into a 16 x 16 x 24 grid of 3-unit cells; each
+point is then pulled towards what the hair styled round it does (`cohesion`). The grid has five layers: every lock goes
+into one of four, so that neighbouring locks seldom share one, and all hair into the fifth. A point is pulled whole by its own lock's
+layer, and by the fifth whole near its root, where hair is dense, but hardly at its end (`Parting`, `LooseBond`), so locks part towards
+their ends and the scalp and nape stay covered. The grid lies over the
 *styled* shape, not over where the hair is now: hair that swings past other hair does not stick to
-it, and the grid does not slide through the hair. A single 1.875 MiB buffer serves all actors, and
+it, and the grid does not slide through the hair. A single 840 KiB buffer serves all actors, and
 integer atomics on the four corners of the tetrahedron round each point keep the sum independent
 of order. It is rebuilt between the steps of slow frames. It needs collision on and physics at
 Advanced; assets with over 4,096 guides, and any hair while the shader compiles, go without.
@@ -1193,13 +1203,14 @@ The converter gives each strand up to three guides with weights, the nearest hai
 A thread walks each drawn strand from root to tip: each point is its own target moved by the
 guides' drawn offsets at the same distance from the root, less where it is held more firmly than
 they are. Following several, neighbouring strands part smoothly where one guide's hair meets the
-next's. The guides' turn changes only the normal: turning the offset from the guide with it
+next's. Where those guides go apart, a strand stays with the one it follows most (`Together`), the more so towards its end:
+following both, it would be drawn across the gap between two locks. The guides' turn changes only the normal: turning the offset from the guide with it
 would make the offset a lever. The worker packs each point's distance along its strand (unorm16) and
 its place on the first guide (5.11 fixed point) into the last word of the 48-byte control point
 (`BindStrand`).
 
 A segment is kept within 1.5% of its length, and each point off the head, the body and the kept
-cards once more, no deeper than its own target. Each thread reads its own final position and normal
+cards once more, no deeper than its own target, but not where that would fold the strand (`FoldTurn`): there it clips. Each thread reads its own final position and normal
 from the previous draw before overwriting them, for motion vectors; an asset change, a gap in
 skinning or another camera invalidates that history, and newly drawn strands use the previous
 palette and offsets. With simulation disabled, one thread runs per point.

@@ -86,6 +86,13 @@ namespace HairStrandsSim
 	static const float Swung = 0.08;              // and units: of a styled place about the root
 	static const float WindPeriod = 200.0;        // seconds (SimClock::kWindPeriod steps)
 
+	// What sets one lock apart from another (HairStrandsGrid::LockOf), and what hair does where it is pressed too hard.
+	static const float LooseBond = 0.08;                       // how much of both pulls it towards all hair about it, whichever lock that is of, at its end (Parting)
+	static const float4 OwnWays = float4(1.2, 0.5, 0.5, 0.8);  // how far a lock's air drag, inertia, stiffness and damping are its own, as powers of two either way
+	static const float Flutter = 0.6;                          // the eddies a lock meets, of the air's speed past it
+	static const float FlutterLag = 0.7;                       // radians a point: they run down it
+	static const float2 YieldBend = float2(0.6, 1.1);          // bent this much sharper than styled (cosine) hair starts to give up what it lies on, and has: it clips, not folds
+
 	// The rod: one guide's points, relative to where its root was at the start of the step.
 	static float3 X[MAX_POINTS];         // position
 	static float3 V[MAX_POINTS];         // velocity
@@ -99,6 +106,10 @@ namespace HairStrandsSim
 	static float4 Support[MAX_POINTS];   // what the head holds the styled shape up with (an acceleration), and the styled tension of the segment to the next point
 	static float3 Set[MAX_POINTS];       // the moment the strand's own set holds it up with
 	static float3 Pull[MAX_POINTS];      // the neighbours', an acceleration
+	static float4 Ways;                  // of its lock: what its air drag, inertia, stiffness and damping are multiplied by
+	static float4 Eddies;                // and how the air about it swirls: three phases, and turns in WindPeriod,
+	static float3x3 EddyFrame;           // along the head's axes, so that hair moves alike whichever way the head faces
+	static float Yield[MAX_POINTS];      // how much of its contact with the body each point keeps
 	static float3 Rhs[MAX_POINTS];
 	static float3x3 One[MAX_POINTS];      // SolveBends: what ties the point to the next, over its own inverse diagonal,
 	static float3x3 Two[MAX_POINTS];      // and to the one after
@@ -170,19 +181,16 @@ namespace HairStrandsSim
 		return along * (speed * (0.8 + 0.25 * swell + 0.12 * gust)) + across * (speed * 0.1 * sway) + float3(0, 0, speed * 0.05 * lift);
 	}
 
-	// What the guides styled round a point pull it with: to where they are off their places, and
+	// What the guides of one layer styled round a point pull it with: to where they are off their places, and
 	// to how fast.
-	float3 Neighbours(float3 a_rest, float3 a_offset, float3 a_previousOffset)
+	float3 LayerPull(float3 p, uint a_layer, float3 a_offset, float3 a_previousOffset)
 	{
-		const float3 p = HairStrandsGrid::Coordinates(a_rest);
-		if (!HairStrandsGrid::Inside(p))
-			return 0;
 		float mass = 0, own = 0;
 		float3 meanOffset = 0, meanVelocity = 0;
 		[loop] for (uint corner = 0; corner < HairStrandsGrid::Corners; ++corner)
 		{
 			float weight;
-			const uint address = HairStrandsGrid::Address(p, corner, weight);
+			const uint address = HairStrandsGrid::Address(p, corner, weight) + a_layer * HairStrandsGrid::LayerCells;
 			const HairStrandsGrid::Cell cell = Grid[address];
 			mass += cell.Mass * weight;
 			own += weight * weight;
@@ -195,6 +203,22 @@ namespace HairStrandsSim
 		const float share = Cohesion * saturate((mass - own) / own);
 		return (meanOffset / (HairStrandsGrid::OffsetScale * mass) - a_offset) * (CohesionPull * share) +
 		       (meanVelocity / (HairStrandsGrid::VelocityScale * mass) - (a_offset - a_previousOffset)) * (CohesionDrag * share / StepTime);
+	}
+
+	// Its own lock holds together; to the rest of the hair it is bound at its roots and only loosely at its end.
+	float3 Neighbours(float3 a_rest, float a_along, uint a_layer, float3 a_offset, float3 a_previousOffset)
+	{
+		const float3 p = HairStrandsGrid::Coordinates(a_rest);
+		if (!HairStrandsGrid::Inside(p))
+			return 0;
+		return LayerPull(p, a_layer, a_offset, a_previousOffset) + lerp(1.0, LooseBond, HairStrandsSkin::Parting(a_along)) * LayerPull(p, HairStrandsGrid::LockLayers, a_offset, a_previousOffset);
+	}
+
+	// How the air past point a_i of a lock swirls, of its speed.
+	float3 Eddy(uint a_i)
+	{
+		const float turn = 6.28318530718 / WindPeriod * WindTime * Eddies.w - FlutterLag * a_i;
+		return mul(EddyFrame, Flutter * sin(turn + Eddies.xyz));
 	}
 
 	// What the set at point a_j, turning with the segment before it, presses that segment's end with
@@ -241,7 +265,7 @@ namespace HairStrandsSim
 			const float3 edge = i + 1 < n ? To[min(i + 1, n - 1)] - To[i] : float3(0, 0, -1);
 			Edge[i] = float4(HairStrandsSkin::SafeNormalize(edge, i > 0 ? Edge[max(i - 1, 0)].xyz : float3(0, 0, -1)), i + 1 < n ? max(length(edge), 1e-3) : 0.0);
 		}
-		const float standsOut = Stiffness * a_stiffness;
+		const float standsOut = Stiffness * a_stiffness * Ways.z;
 		const float bending = EarthGravity * standsOut * standsOut * standsOut;
 		// A bend between short segments, and a crease above all, is stiffer than a substep can follow as
 		// the strand turns: it would shake, or drown in rounding. It is as stiff as one can. What that
@@ -268,7 +292,7 @@ namespace HairStrandsSim
 			const float hold = Mass[i].x;
 			const float held = min(hold, PinnedHold);
 			const float goal = HoldRate * HoldRate * HoldScale * held / (1.0 - held) + 8.0 * missing / (whole * whole * whole * whole);
-			const float drag = Damping + HoldDamping * sqrt(goal);
+			const float drag = Damping * Ways.w + HoldDamping * sqrt(goal);
 			Mass[i] = float4(mass, hold >= PinnedHold ? 0.0 : 1.0 / (mass * (1.0 + a_h * drag + a_h * a_h * goal)), goal, drag);
 			Support[i] = 0;
 			Set[i] = 0;
@@ -456,9 +480,10 @@ namespace HairStrandsSim
 				X[i] = target;
 			} else {
 				float3 air = Along[i].xyz - V[i];
+				air += length(air) * Eddy(i);
 				air -= along * (dot(air, along) * (1.0 - AlongDrag));
 				const float3 taut = next * Support[i].w - along * Support[i - 1].w;
-				const float3 acceleration = float3(0, 0, -Gravity) + Support[i].xyz + taut / Mass[i].x + air * AirDrag + Pull[i];
+				const float3 acceleration = float3(0, 0, -Gravity) + Support[i].xyz + taut / Mass[i].x + air * (AirDrag * Ways.x) + Pull[i];
 				const float3 move = V[i] * a_h + acceleration * (a_h * a_h);
 				X[i] = Old[i] + move;
 				Rhs[i] = (((To[i] - From[i]) / float(Substeps) - move) * (Mass[i].w / a_h) + (target - X[i]) * Mass[i].z) * Mass[i].x;
@@ -523,6 +548,25 @@ namespace HairStrandsSim
 		float3 Normal;
 		float3 SurfaceMove;
 	};
+
+	// Hair hooked over a shoulder or a collar would hang there folded double. Where a contact has bent it that far it gives
+	// way, and the hair goes through. What is kept out of the body (a_all) never does.
+	void FindYield(bool a_all)
+	{
+		const int n = RodPoints();
+		float bent[MAX_POINTS];
+		int i;
+		[loop] for (i = 0; i < n; ++i)
+		{
+			bent[i] = 0.0;
+			if (i > 0 && i + 1 < n && !a_all) {
+				const float3 before = HairStrandsSkin::SafeNormalize(X[i] - X[max(i - 1, 0)], Edge[max(i - 1, 0)].xyz), after = HairStrandsSkin::SafeNormalize(X[min(i + 1, n - 1)] - X[i], Edge[i].xyz);
+				bent[i] = smoothstep(YieldBend.x, YieldBend.y, dot(Edge[max(i - 1, 0)].xyz, Edge[i].xyz) - dot(before, after));
+			}
+		}
+		[loop] for (i = 0; i < n; ++i)
+			Yield[i] = 1.0 - max(bent[i], max(bent[max(i - 1, 0)], bent[min(i + 1, n - 1)]));
+	}
 
 	// Where the frame starts from: a point of last frame taken along by what of the head's turn is too
 	// fast for hair to lag behind, and by its move in what of a long frame is not simulated.
@@ -906,6 +950,10 @@ namespace HairStrandsSim
 				LayOut(stepTarget, hold, keptOut && sunkSteps >= SunkSteps && sunkSteps < Spent);
 			}
 
+			const HairStrandsGrid::Lock lock = HairStrandsGrid::LockOf(base);
+			Ways = exp2(OwnWays * lock.Own);
+			Eddies = float4(lock.Own.yzw * 3.14159265, floor(300.0 + 100.0 * lock.Own.x));
+			EddyFrame = (float3x3)headEnd;
 			[loop] for (i = 0; i < n; ++i)
 			{
 				const float3 from = X[i] - stepOffset[i];
@@ -913,7 +961,7 @@ namespace HairStrandsSim
 				From[i] = TurnAbout(centre, from);
 				To[i] = stepTarget[i];
 				Jump[i] = turned - X[i] + late;
-				Pull[i] = cohere && i >= 2 ? Neighbours(RestPoints[base + i].Position, stepOffset[i], previousStepOffset[i]) : (float3)0;
+				Pull[i] = cohere && i >= 2 ? Neighbours(RestPoints[base + i].Position, i / float(n - 1), lock.Layer, stepOffset[i], previousStepOffset[i]) : (float3)0;
 				BodyMoves[i] = 0;
 				CardMoves[i] = 0;
 				Card[i] = float4(0, 0, 0, -1);
@@ -931,10 +979,11 @@ namespace HairStrandsSim
 				}
 				X[i] = turned;
 			}
+			const float inertia = min(Inertia * Ways.y, 1.0);
 			const float3 before = V[0];
 			const float3 rootVelocity = (To[0] - From[0]) / StepTime;
 			const float3 change = rootVelocity - before;
-			const float3 carried = change - change * (Inertia / (1.0 + length(change) * Inertia / (MaxAcceleration * StepTime)));
+			const float3 carried = change - change * (inertia / (1.0 + length(change) * inertia / (MaxAcceleration * StepTime)));
 			// Everything from the root: far from the origin rounding stops slow swings.
 			const float3 origin = From[0];
 			[loop] for (i = 0; i < n; ++i)
@@ -962,9 +1011,11 @@ namespace HairStrandsSim
 				const HairStrandsSkin::HeadFrame headBefore = head;
 				head = HairStrandsSkin::MakeHeadFrame(lerp(headStart, headEnd, end));
 				bool touching = false;
+				FindYield((Flags & HAIR_STRANDS_FLAG_KEPT_OUT) != 0);
 				[loop] for (i = 0; i < n; ++i)
 				{
 					Contact contact = (Contact)0;
+					float kept = 1.0;
 					float3 put = X[i];
 					const float3 styled = lerp(From[i], To[i], end) + origin;
 					if (!Pinned(i)) {
@@ -972,8 +1023,13 @@ namespace HairStrandsSim
 						CollideCapsules(i, p, styled, at, Jump[i] * left, contact);
 						if (collideBody)
 							CollideBody(i, p, Old[i] + origin, Clearance[i], at, left, contact);
+						kept = Yield[i];
+						p = lerp(X[i] + origin, p, kept);
+						contact.Depth *= kept;
+						const float depthInBody = contact.Depth;
 						if (collideCards)
 							CollideCards(i, p, Old[i] + origin, target[i], at, left, contact);
+						kept = contact.Depth != depthInBody ? 1.0 : kept;
 						if (collideHead) {
 							const float3 pushed = HairStrandsSkin::CollideHead(p, styled, head);
 							const float depth = distance(pushed, p);
@@ -982,6 +1038,7 @@ namespace HairStrandsSim
 								contact.Normal = (pushed - p) / depth;
 								contact.SurfaceMove = pushed - (headBefore.origin + mul(headBefore.fromSkin, mul(head.toSkin, pushed - head.origin)));
 								p = pushed;
+								kept = 1.0;
 							}
 						}
 						put = p - origin;
@@ -1000,8 +1057,8 @@ namespace HairStrandsSim
 						const float3 back = HairStrandsSkin::SafeNormalize(home - contact.Normal * dot(home, contact.Normal), 0);
 						const float3 off = slide - back * max(dot(slide, back), 0.0);
 						const float3 rubbed = off * min(Friction * inward / max(length(off), 1e-7), 1.0);
-						moved += contact.Normal * inward - rubbed;
-						X[i] = put - rubbed;
+						moved += (contact.Normal * inward - rubbed) * kept;
+						X[i] = put - rubbed * kept;
 					}
 					V[i] = moved / h;
 				}

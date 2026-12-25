@@ -48,6 +48,15 @@ namespace CardsToStrands
 		constexpr float kCohesionScale = 4096.0f;    // the grid sums whole numbers: HairStrandsGrid::Scale
 		constexpr std::array<int32_t, 3> kCohesionSize{ 16, 16, 24 };
 		constexpr Vec3 kCohesionCentre(7.5f, 7.5f, 17.5f);  // the skull's centre in the grid, in cells
+		constexpr size_t kLayerCells = static_cast<size_t>(kCohesionSize[0]) * kCohesionSize[1] * kCohesionSize[2];
+		constexpr uint32_t kLockLayers = 4;                                 // the locks are shared out among so many layers of the grid; after them comes the one of all hair
+		constexpr Vec3 kLockSize(3.5f, 3.5f, 12.0f);                        // units: how far apart the middles of locks lie
+		constexpr float kLooseBond = 0.08f;                                 // how much of both pulls a guide towards all hair about it, whichever lock that is of, at its end (Parting)
+		constexpr std::array<float, 4> kOwnWays{ 1.2f, 0.5f, 0.5f, 0.8f };  // how far a lock's air drag, inertia, stiffness and damping are its own, as powers of two either way
+		constexpr float kFlutter = 0.6f;                                    // the eddies a lock meets, of the air's speed past it
+		constexpr float kFlutterLag = 0.7f;                                 // radians a point: they run down it
+		constexpr float kYieldFrom = 0.6f, kYieldTo = 1.1f;                 // bent this much sharper than styled (cosine) hair starts to give up what it lies on, and has
+		constexpr float kRootBond = 5.0f, kEndBond = 1.2f;                  // units: a guide this far from the one a strand follows most is followed half as much, at the strand's root and its end
 
 		constexpr uint32_t kMaxRod = Limits::kMaxPointsPerStrand + 1;  // a chain adds one point before its root
 
@@ -338,6 +347,59 @@ namespace CardsToStrands
 			return a_parent + rest + change * f;
 		}
 
+		/** @brief How loose hair is a_along its length: one with the hair about it near its roots, parting from it towards its end (HairStrandsSkin::Parting). */
+		float Parting(float a_along)
+		{
+			const float t = std::clamp((a_along - 0.3f) / 0.5f, 0.0f, 1.0f);
+			return t * t * (3.0f - 2.0f * t);
+		}
+
+		/** @brief How much a strand still follows, a_along its length, a guide that has moved a_apart from the one it follows most (HairStrandsSkin::Together). */
+		float Together(const Vec3& a_apart, float a_along)
+		{
+			const float bond = std::lerp(kRootBond, kEndBond, Parting(a_along));
+			const float off = a_apart.LengthSquared() / (bond * bond);
+			return 1.0f / (1.0f + off * off);
+		}
+
+		/** A lock of hair: which layer of the grid it is in, and what is its own about it, -1 to 1 each. */
+		struct Lock
+		{
+			uint32_t layer = 0;
+			std::array<float, 4> own{};
+		};
+
+		/** @brief The lock of a guide with a point at a_place, from the skull, styled (HairStrandsGrid::LockOf). */
+		Lock LockAt(const Vec3& a_place)
+		{
+			const auto mix = [](uint32_t a_x) {
+				a_x ^= a_x >> 16;
+				a_x *= 0x85EBCA6Bu;
+				a_x ^= a_x >> 13;
+				a_x *= 0xC2B2AE35u;
+				return a_x ^ (a_x >> 16);
+			};
+			const Vec3 p(a_place.x / kLockSize.x, a_place.y / kLockSize.y, a_place.z / kLockSize.z);
+			const auto x = static_cast<int32_t>(std::floor(p.x)), y = static_cast<int32_t>(std::floor(p.y)), z = static_cast<int32_t>(std::floor(p.z));
+			float nearest = 1e9f;
+			uint32_t lock = 0;
+			for (int32_t k = 0; k < 27; ++k) {
+				const int32_t bx = x + k % 3 - 1, by = y + (k / 3) % 3 - 1, bz = z + k / 9 - 1;
+				const uint32_t seed = mix(static_cast<uint32_t>(bx) * 73856093u ^ static_cast<uint32_t>(by) * 19349663u ^ static_cast<uint32_t>(bz) * 83492791u);
+				const auto part = [&](uint32_t a_shift) { return static_cast<float>((seed >> a_shift) & 0xFF) / 255.0f; };
+				const float off = (Vec3(static_cast<float>(bx) + part(0), static_cast<float>(by) + part(8), static_cast<float>(bz) + part(16)) - p).LengthSquared();
+				if (off < nearest) {
+					nearest = off;
+					lock = seed;
+				}
+			}
+			Lock result{ lock >> 30 };
+			const uint32_t own = mix(lock + 1);
+			for (uint32_t k = 0; k < 4; ++k)
+				result.own[k] = static_cast<float>((own >> (8 * k)) & 0xFF) / 127.5f - 1.0f;
+			return result;
+		}
+
 		/** What acts on a rod over a step. */
 		struct RodForces
 		{
@@ -347,11 +409,19 @@ namespace CardsToStrands
 			float damping = 0.0f;
 			float airDrag = 0.0f;
 			float friction = 0.0f;
-			float inertia = 1.0f;
+			float inertia = 1.0f;     // to the head's turns,
+			float ownInertia = 1.0f;  // and to its acceleration
 			Vec3 wind;
 			float windTime = 0.0f;
 			Vec3 turn;    // how far the head turned over the step, a rotation vector (ExcessTurn's rest),
 			Vec3 centre;  // about this
+			// Of a lock: how the air about it swirls, of its speed past it. Three phases, along the head's axes, so that
+			// hair moves alike whichever way the head faces, and turns in the gusts' period.
+			float flutter = 0.0f;
+			Vec3 eddies;
+			Affine eddyFrame;
+			float eddyTurns = 0.0f;
+			bool yields = false;  // a contact that folds it gives way (Rod::FindYield)
 		};
 
 		/** Where a point was put back on a surface: how far and which way, and the surface's own move over the substep. */
@@ -360,6 +430,7 @@ namespace CardsToStrands
 			float depth = 0.0f;
 			Vec3 normal;
 			Vec3 surfaceMove;
+			float kept = 1.0f;  // how much of it holds
 		};
 
 		/**
@@ -391,6 +462,7 @@ namespace CardsToStrands
 			Points<Vec3> set;          // and the moment at each bend that the strand's own set holds it up with
 			Points<float> tension;     // of segment i as styled: a force
 			Points<Vec3> pull;         // the neighbours', an acceleration
+			Points<float> yield;       // how much of its contact with the body each point keeps
 
 			bool Pinned(uint32_t a_i) const { return hold[a_i] >= kPinnedHold; }
 
@@ -622,6 +694,22 @@ namespace CardsToStrands
 			}
 
 			/**
+			 * @brief Hair hooked over a shoulder or a collar would hang there folded double. Where a contact has bent it
+			 * much sharper than it is styled it gives way (yield), and the hair goes through.
+			 */
+			void FindYield(bool a_yields)
+			{
+				Points<float> bent{};
+				for (uint32_t i = 1; i + 1 < n && a_yields; ++i) {
+					const float sharper = tangent[i - 1].Dot(tangent[i]) - SafeNormalize(x[i] - x[i - 1], tangent[i - 1]).Dot(SafeNormalize(x[i + 1] - x[i], tangent[i]));
+					const float t = std::clamp((sharper - kYieldFrom) / (kYieldTo - kYieldFrom), 0.0f, 1.0f);
+					bent[i] = t * t * (3.0f - 2.0f * t);
+				}
+				for (uint32_t i = 0; i < n; ++i)
+					yield[i] = 1.0f - std::max({ bent[i], bent[i > 0 ? i - 1 : 0], bent[std::min(i + 1, n - 1)] });
+			}
+
+			/**
 			 * @brief One step of a_dt seconds. a_collide(i, point, styled, s) puts point i back on
 			 * whatever it is in at the end of substep s. The points end up relative to the root at the
 			 * start of the step: read them against `to`.
@@ -644,7 +732,7 @@ namespace CardsToStrands
 				}
 				const Vec3 rootVelocity = (to[0] - from[0]) / a_dt;
 				const Vec3 change = rootVelocity - before;
-				const Vec3 carried = change - change * (a_forces.inertia / (1.0f + change.Length() * a_forces.inertia / (kMaxAcceleration * a_dt)));
+				const Vec3 carried = change - change * (a_forces.ownInertia / (1.0f + change.Length() * a_forces.ownInertia / (kMaxAcceleration * a_dt)));
 				// Everything from the root, or float rounding stops slow swings far from the origin.
 				const Vec3 origin = from[0];
 				for (uint32_t i = 0; i < n; ++i) {
@@ -669,6 +757,11 @@ namespace CardsToStrands
 							rhs[i] = {};
 						} else {
 							Vec3 air = WindAt(a_forces.wind, place[i], a_forces.windTime) - v[i];
+							if (a_forces.flutter > 0.0f) {
+								const float swirl = 2.0f * std::numbers::pi_v<float> / (SimClock::kWindPeriod * SimClock::kStepTime) * a_forces.windTime * a_forces.eddyTurns - kFlutterLag * static_cast<float>(i);
+								const Vec3 eddy(std::sin(swirl + a_forces.eddies.x), std::sin(swirl + a_forces.eddies.y), std::sin(swirl + a_forces.eddies.z));
+								air += a_forces.eddyFrame.ApplyLinear(eddy) * (a_forces.flutter * air.Length());
+							}
 							air -= along * (air.Dot(along) * (1.0f - kAlongDrag));
 							const Vec3 taut = next * tension[i] - along * tension[i - 1];
 							const Vec3 acceleration = Vec3(0.0f, 0.0f, -a_forces.gravity) + support[i] + taut / mass[i] + air * a_forces.airDrag + pull[i];
@@ -682,6 +775,7 @@ namespace CardsToStrands
 
 					Tighten(0.0f);
 
+					FindYield(a_forces.yields);
 					bool touching = false;
 					for (uint32_t i = 0; i < n; ++i) {
 						// A contact takes the point's motion into the surface from it, and friction, as much
@@ -702,8 +796,8 @@ namespace CardsToStrands
 							const Vec3 home = styled - put, back = SafeNormalize(home - contact.normal * home.Dot(contact.normal), Vec3());
 							const Vec3 off = slide - back * std::max(slide.Dot(back), 0.0f);
 							const Vec3 rubbed = off * std::min(a_forces.friction * inward / std::max(off.Length(), 1e-7f), 1.0f);
-							moved += contact.normal * inward - rubbed;
-							x[i] = put - origin - rubbed;
+							moved += (contact.normal * inward - rubbed) * contact.kept;
+							x[i] = put - origin - rubbed * contact.kept;
 						}
 						v[i] = moved / h;
 					}
@@ -1051,6 +1145,10 @@ namespace CardsToStrands
 			}
 		};
 
+		std::vector<Lock> locks;
+		for (uint32_t g = 0; g < guides; ++g)
+			locks.push_back(LockAt(rest[static_cast<size_t>(g) * n + n * 5 / 8] - skull));
+
 		std::vector<Vec3> nextOffset(rest.size());
 		for (uint32_t step = 0; step < a_frame.steps; ++step) {
 			const float f = std::clamp(a_frame.firstStep + static_cast<float>(step) * a_frame.stepFraction, 0.0f, 1.0f);
@@ -1059,7 +1157,7 @@ namespace CardsToStrands
 			const Affine headBack = Lerp(previousHead, a_pose.head, f - a_frame.stepFraction);
 			const Vec3 up = SafeNormalize(a_pose.head.ApplyLinear(Vec3(0.0f, 0.0f, 1.0f)), Vec3(0.0f, 0.0f, 1.0f));
 			if (a_motion.cohesion > 0.0f) {
-				grid.assign(static_cast<size_t>(kCohesionSize[0]) * kCohesionSize[1] * kCohesionSize[2], {});
+				grid.assign(kLayerCells * (kLockLayers + 1), {});
 				for (size_t p = 0; p < rest.size(); ++p) {
 					if (p % n < 2)
 						continue;
@@ -1072,9 +1170,12 @@ namespace CardsToStrands
 						const float mass = std::nearbyint(a_weight * kCohesionScale) / kCohesionScale;
 						if (mass <= 0.0f)
 							return;
-						grid[a_cell].mass += mass;
-						grid[a_cell].offset += whole(stepOffset[p], 128.0f, kCohesionScale / 32.0f);
-						grid[a_cell].velocity += whole(stepOffset[p] - previousStepOffset[p], 8.0f, kCohesionScale / 2.0f);
+						for (const uint32_t layer : { locks[p / n].layer, kLockLayers }) {
+							Cell& cell = grid[a_cell + layer * kLayerCells];
+							cell.mass += mass;
+							cell.offset += whole(stepOffset[p], 128.0f, kCohesionScale / 32.0f);
+							cell.velocity += whole(stepOffset[p] - previousStepOffset[p], 8.0f, kCohesionScale / 2.0f);
+						}
 					});
 				}
 			}
@@ -1100,19 +1201,24 @@ namespace CardsToStrands
 					rod.pull[i] = {};
 					if (i < 2 || a_motion.cohesion <= 0.0f)
 						continue;
-					float mass = 0.0f, own = 0.0f;
-					Vec3 meanOffset, meanVelocity;
-					corners(rest[base + i], [&](size_t a_cell, float a_weight) {
-						mass += grid[a_cell].mass * a_weight;
-						own += a_weight * a_weight;
-						meanOffset += grid[a_cell].offset * a_weight;
-						meanVelocity += grid[a_cell].velocity * a_weight;
-					});
-					if (mass <= own)
-						continue;
-					const float share = a_motion.cohesion * std::clamp((mass - own) / own, 0.0f, 1.0f);
-					const Vec3 move = stepOffset[base + i] - previousStepOffset[base + i];
-					rod.pull[i] = (meanOffset / mass - stepOffset[base + i]) * (kCohesionPull * share) + (meanVelocity / mass - move) * (kCohesionDrag * share / SimClock::kStepTime);
+					const float bond = std::lerp(1.0f, kLooseBond, Parting(static_cast<float>(i) / static_cast<float>(n - 1)));
+					// Its own lock holds together; to the rest of the hair it is bound at its roots and only loosely at its end.
+					for (const uint32_t layer : { locks[g].layer, kLockLayers }) {
+						float mass = 0.0f, own = 0.0f;
+						Vec3 meanOffset, meanVelocity;
+						corners(rest[base + i], [&](size_t a_cell, float a_weight) {
+							const Cell& cell = grid[a_cell + layer * kLayerCells];
+							mass += cell.mass * a_weight;
+							own += a_weight * a_weight;
+							meanOffset += cell.offset * a_weight;
+							meanVelocity += cell.velocity * a_weight;
+						});
+						if (mass <= own)
+							continue;
+						const float share = a_motion.cohesion * std::clamp((mass - own) / own, 0.0f, 1.0f) * (layer == kLockLayers ? bond : 1.0f);
+						const Vec3 move = stepOffset[base + i] - previousStepOffset[base + i];
+						rod.pull[i] += (meanOffset / mass - stepOffset[base + i]) * (kCohesionPull * share) + (meanVelocity / mass - move) * (kCohesionDrag * share / SimClock::kStepTime);
+					}
 				}
 
 				if (const float share = Return(g, rod, a_pose, base, forces.wind, a_frame.index + step); share > 0.0f) {
@@ -1134,6 +1240,16 @@ namespace CardsToStrands
 				headStart.rows[2][3] += rod.late.z;
 				RodForces own = forces;
 				own.centre = headStart.Apply(skull);
+				const auto& ways = locks[g].own;
+				own.airDrag *= std::exp2(kOwnWays[0] * ways[0]);
+				own.ownInertia = std::min(own.inertia * std::exp2(kOwnWays[1] * ways[1]), 1.0f);
+				own.stiffness *= std::exp2(kOwnWays[2] * ways[2]);
+				own.damping *= std::exp2(kOwnWays[3] * ways[3]);
+				own.flutter = kFlutter;
+				own.eddies = Vec3(ways[1], ways[2], ways[3]) * std::numbers::pi_v<float>;
+				own.eddyFrame = headEnd;
+				own.eddyTurns = std::floor(300.0f + 100.0f * ways[0]);
+				own.yields = a_pose.leastDepth <= 0.0f;
 				headStart = RigidMove{ Rod::CarriedTurn(own), own.centre, own.centre }.Apply(headStart);
 				// The head at each substep's end, the first being the step's start.
 				std::vector<HeadFrame> heads;
@@ -1143,14 +1259,18 @@ namespace CardsToStrands
 				rod.Step(own, SimClock::kStepTime, kSubsteps, [&](uint32_t a_i, Vec3& io_p, const Vec3& a_styled, uint32_t a_substep) {
 					const float left = 1.0f - static_cast<float>(a_substep + 1) / static_cast<float>(kSubsteps);
 					const float to = f - left * a_frame.stepFraction;
+					const Vec3 before = io_p;
 					Contact contact = CollideCapsules(io_p, a_styled, a_pose.capsules, previousCapsules.data(), a_pose.capsuleCount, 0.0f, a_pose.leastDepth, to - a_frame.stepFraction / static_cast<float>(kSubsteps), to,
 						rod.jump[a_i], left, 1.0f / static_cast<float>(kSubsteps));
+					contact.kept = rod.yield[a_i];
+					contact.depth *= contact.kept;
+					io_p = Vec3::Lerp(before, io_p, contact.kept);
 					if (collideHead) {
 						const HeadFrame& head = heads[a_substep + 1];
 						const Vec3 pushed = CollideHead(*a_pose.headShape, head, io_p, a_styled);
 						if (const float depth = (pushed - io_p).Length(); depth > 0.0f) {
-							const Vec3 before = heads[a_substep].fromSkin.Apply(head.ToSkin(pushed));
-							contact = { depth, (pushed - io_p) / depth, pushed - before };
+							const Vec3 carried = heads[a_substep].fromSkin.Apply(head.ToSkin(pushed));
+							contact = { depth, (pushed - io_p) / depth, pushed - carried };
 							io_p = pushed;
 						}
 					}
@@ -1213,8 +1333,8 @@ namespace CardsToStrands
 				o_points[i] = own;
 				continue;
 			}
-			Vec3 moved;
-			float loose = 0.0f;
+			Vec3 moved, most;
+			float loose = 0.0f, total = 0.0f;
 			for (size_t k = 0; k < 3; ++k) {
 				if (a_strand.weights[k] <= 0.0f)
 					continue;
@@ -1223,9 +1343,16 @@ namespace CardsToStrands
 				const float at = GuideSampling::Index(along / std::max(a_strand.guideLengths[k], 1e-4f), n);
 				const uint32_t j = std::min(static_cast<uint32_t>(at), n - 2);
 				const float w = at - static_cast<float>(j);
-				moved += Vec3::Lerp(offset[base + j], offset[base + j + 1], w) * a_strand.weights[k];
-				loose += (1.0f - std::lerp(hold[base + j], hold[base + j + 1], w)) * a_strand.weights[k];
+				const Vec3 away = Vec3::Lerp(offset[base + j], offset[base + j + 1], w);
+				if (k == 0)
+					most = away;
+				const float weight = a_strand.weights[k] * Together(away - most, along / std::max(a_strand.guideLengths[0], 1e-4f));
+				total += weight;
+				moved += away * weight;
+				loose += (1.0f - std::lerp(hold[base + j], hold[base + j + 1], w)) * weight;
 			}
+			moved = moved / std::max(total, 1e-6f);
+			loose /= std::max(total, 1e-6f);
 			// Held more firmly than its guides, it moves that much less.
 			Vec3 followed = own + moved * std::clamp((1.0f - a_strand.hold[i]) / std::max(loose, 0.02f), 0.0f, 1.0f);
 			const float reach = kMaxStretch * (own - a_strand.targets[i - 1]).Length();
@@ -1307,7 +1434,7 @@ namespace CardsToStrands
 		forces.damping = a_settings.damping;
 		forces.airDrag = a_settings.airDrag;
 		forces.friction = a_settings.friction;
-		forces.inertia = a_settings.inertia;
+		forces.inertia = forces.ownInertia = a_settings.inertia;
 		forces.wind = a_wind;
 		forces.windTime = a_windTime;
 		forces.centre = rod.from[1];

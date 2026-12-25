@@ -19,10 +19,12 @@ RWStructuredBuffer<HairStrandsGrid::Cell> Grid : register(u0);
 	const float4 turn = Step == 0 ? ExcessTurn : float4(0, 0, 0, 1);
 	const float3 velocity = clamp(HairStrandsSkin::Rotate(turn, g.StepOffset - g.PreviousStepOffset), -HairStrandsGrid::MaxVelocity, HairStrandsGrid::MaxVelocity);
 	const float3 offset = clamp(HairStrandsSkin::Rotate(turn, g.StepOffset), -HairStrandsGrid::MaxOffset, HairStrandsGrid::MaxOffset);
-	[loop] for (uint corner = 0; corner < HairStrandsGrid::Corners; ++corner)
+	const uint layer = HairStrandsGrid::LockOf(id - id % GuidePoints).Layer;
+	[loop] for (uint corner = 0; corner < HairStrandsGrid::Corners * 2; ++corner)
 	{
 		float weight;
-		const uint cell = HairStrandsGrid::Address(p, corner, weight);
+		const uint cell = HairStrandsGrid::Address(p, corner % HairStrandsGrid::Corners, weight) +
+		                  HairStrandsGrid::LayerCells * (corner < HairStrandsGrid::Corners ? layer : HairStrandsGrid::LockLayers);
 		const int mass = int(round(weight * HairStrandsGrid::Scale));
 		if (mass == 0)
 			continue;

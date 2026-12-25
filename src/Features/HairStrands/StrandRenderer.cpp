@@ -40,7 +40,7 @@ namespace Strands
 		constexpr float kHiddenViewportSize = 1024.0f;       // big enough to read the dynamic resolution scale back from
 
 		// Simulation.
-		constexpr uint32_t kGridCells = 16 * 16 * 24;  // HairStrandsGrid::Size
+		constexpr uint32_t kGridCells = 16 * 16 * 24 * 5;  // HairStrandsGrid::LayerCells, the locks' layers and the one of all hair
 		constexpr uint32_t kGridStride = 7 * sizeof(int32_t);
 		constexpr uint32_t kMaxSimGapFrames = 2;    // unsimulated longer than this: restart from the targets
 		constexpr float kSimFadeStart = 0.75f;      // of the physics distance

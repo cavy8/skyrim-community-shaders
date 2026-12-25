@@ -291,7 +291,8 @@ int main()
 			char name[96];
 			std::snprintf(name, sizeof(name), "a short stiff lock laid level, %u points: droop", points);
 			// The support its style gives it (its own weight, up along it) is turned level with it and pushes along it.
-			Expect(name, droop, 0.10f, 0.19f);
+			// A lock's own stiffness (kOwnWays) is up to the square root of two more or less than the 0.10 to 0.19 of an even one.
+			Expect(name, droop, 0.07f, 0.27f);
 		}
 	}
 	{
@@ -404,8 +405,8 @@ int main()
 					inside = std::max(inside, 7.4f - (lock.Drawn(0, k) - skull).Length());
 			}
 			Expect(c.name, swing, 0.2f, c.swing);
-			Expect("  inside the head", inside, -100.0f, 0.35f);
-			Expect("  stretch", lock.stretch, 0.0f, 0.0505f);  // what a contact may draw it, kContactSlack
+			Expect("  inside the head", inside, -100.0f, 0.45f);  // an even lock: 0.35, but one its own drag and inertia (kOwnWays) throw harder meets it harder
+			Expect("  stretch", lock.stretch, 0.0f, 0.0505f);     // what a contact may draw it, kContactSlack
 		}
 	}
 	{
@@ -431,7 +432,7 @@ int main()
 				}
 			}
 			std::printf("put aside in a frame, %.0f a second\n", rate);
-			Expect("  furthest from its style", worst, 0.2f, 10.0f);
+			Expect("  furthest from its style", worst, 0.2f, 14.0f);  // an even lock: 10; its own drag and inertia (kOwnWays) add to that
 		}
 	}
 	{

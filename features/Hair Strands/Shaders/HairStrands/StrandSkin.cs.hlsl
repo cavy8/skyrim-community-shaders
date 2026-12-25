@@ -6,7 +6,8 @@
 // A strand point is its own target (the styled shape, skinned) moved by the drawn offsets of up to
 // three guides from their targets, each at the same distance from the root, less where it is held
 // to the head or to kept hair more firmly than they are. Following several, neighbouring strands
-// part smoothly where one guide's hair meets the next's. Reuse last frame's skinned result for
+// part smoothly where one guide's hair meets the next's. Where those guides have gone apart it stays with the one it follows
+// most (HairStrandsSkin::Together): between two locks it would be drawn across the gap. Reuse last frame's skinned result for
 // motion, reconstructing only points without history from the previous palette and guide offsets.
 // The simulation runs on what a frame left it with, before the next is drawn: what it gives is last frame's, and
 // goes with what of the head's turn is too fast for hair to lag behind (ExcessTurn).
@@ -39,10 +40,13 @@ RWStructuredBuffer<HairStrands::SkinnedPoint> Skinned : register(u0);
 static const float2 LooseSpeed = float2(0.3, 3.0);  // units/s
 static const float2 LooseRate = float2(20.0, 1.0);  // 1/s, coming loose and settling
 
+// A push that turns a piece of a strand further than the first of these (cosine) is not made, one that turns it less than the second whole.
+static const float2 FoldTurn = float2(0.3, 0.75);
+
 #define MAX_POINTS 32  // CardsToStrands::Limits::kMaxPointsPerStrand
 
 // Of each point, to share its contacts along the strand:
-static float4 Push[MAX_POINTS];  // what puts it off the body and the kept cards, and how much of the last point's it takes over
+static float4 Push[MAX_POINTS];  // what puts it off the body and the kept cards, and how much of the last point's it takes over; then how much of that it keeps
 static float Swung[MAX_POINTS];  // how far it moved against its target since last frame
 
 // A radial clamp can amplify the guide offset at a bend. In that case blend from
@@ -102,6 +106,8 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 			float3 moved = 0, movedPrevious = 0;
 			float free = 0;
 			float4 rotation = 0;
+			float2 total = 0;
+			float3 most = 0, mostPrevious = 0;
 			[loop] for (uint k = 0; k < 3; ++k)
 			{
 				if (weights[k] <= 0.0)
@@ -111,12 +117,23 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 				const float w = along - j;
 				const HairStrands::GuidePoint a = Guides[guides[k] * GuidePoints + j];
 				const HairStrands::GuidePoint b = Guides[guides[k] * GuidePoints + j + 1];
-				moved += lerp(a.Offset, b.Offset, w) * weights[k];
-				movedPrevious += lerp(a.PreviousOffset, b.PreviousOffset, w) * weights[k];
-				free += (1.0 - lerp(a.Hold, b.Hold, w)) * weights[k];
+				const float3 offset = lerp(a.Offset, b.Offset, w), previousOffset = lerp(a.PreviousOffset, b.PreviousOffset, w);
+				if (k == 0) {
+					most = offset;
+					mostPrevious = previousOffset;
+				}
+				const float2 weight = weights[k] * float2(HairStrandsSkin::Together(offset - most, own / guideLengths[0]), HairStrandsSkin::Together(previousOffset - mostPrevious, own / guideLengths[0]));
+				total += weight;
+				moved += offset * weight.x;
+				movedPrevious += previousOffset * weight.y;
+				free += (1.0 - lerp(a.Hold, b.Hold, w)) * weight.x;
 				const float4 turn = normalize(lerp(a.Rotation, dot(a.Rotation, b.Rotation) < 0.0 ? -b.Rotation : b.Rotation, w));
-				rotation += (dot(turn, rotation) < 0.0 ? -turn : turn) * weights[k];
+				rotation += (dot(turn, rotation) < 0.0 ? -turn : turn) * weight.x;
 			}
+			total = max(total, 1e-6);
+			moved /= total.x;
+			movedPrevious /= total.y;
+			free /= total.x;
 			rotation = dot(rotation, rotation) > 1e-6 ? normalize(rotation) : float4(0, 0, 0, 1);
 			swung = distance(moved, movedPrevious);
 			moved = HairStrandsSkin::Rotate(ExcessTurn, moved);
@@ -177,6 +194,18 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		Push[i] = float4(lerp(Push[i].xyz, Push[i - 1].xyz, Push[i].w), Push[i].w);
 	[loop] for (i = count - 1; i > 0 && touching; --i)
 		Push[i - 1] = float4(lerp(Push[i - 1].xyz, Push[i].xyz, Push[i].w), Push[i - 1].w);
+	// Where that would fold the strand it is let into what it touches instead.
+	float folded = 1.0;
+	[loop] for (i = 1; i <= count && touching; ++i)
+	{
+		float kept = 1.0;
+		if (i < count) {
+			const float3 edge = Skinned[base + i].Position - Skinned[base + i - 1].Position;
+			kept = smoothstep(FoldTurn.x, FoldTurn.y, dot(HairStrandsSkin::SafeNormalize(edge, 0), HairStrandsSkin::SafeNormalize(edge + Push[i].xyz - Push[i - 1].xyz, 0)));
+		}
+		Push[i - 1].w = min(folded, kept);
+		folded = kept;
+	}
 
 	[loop] for (i = 0; i < count; ++i)
 	{
@@ -185,10 +214,10 @@ float3 FollowEdge(float3 p, float3 parent, float3 target, float3 parentTarget, f
 		HairStrands::SkinnedPoint result = Skinned[id];
 		float loose = SimWeight > 0.0 ? Stirred : 0.0;  // its held roots, too, or the scalp would show where the cards give way
 		if (i >= 2 && touching) {
-			result.Position += Push[i].xyz;
+			result.Position += Push[i].xyz * Push[i].w;
 			// Both ends of its motion vector: what it touches hardly moves against it in a frame.
 			if (!history)
-				result.PreviousPosition += Push[i].xyz;
+				result.PreviousPosition += Push[i].xyz * Push[i].w;
 			const float swinging = smoothstep(LooseSpeed.x, LooseSpeed.y, Swung[i] / max(FrameTime, 1e-4));
 			loose = max(Stirred, swinging);
 		}

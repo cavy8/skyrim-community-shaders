@@ -197,7 +197,7 @@ namespace
 		return values;
 	}
 
-	constexpr UINT kGridCells = 16 * 16 * 24, kGridStride = 28, kJointStride = 48;
+	constexpr UINT kGridCells = 16 * 16 * 24 * 5, kGridStride = 28, kJointStride = 48;
 
 	constexpr float kSkullRadius = 7.4f;
 	const Vec3 kSkull(0.0f, 0.0f, 120.0f);
