@@ -372,32 +372,6 @@ void IceCover::SetupResources()
 	breakMap->CreateSRV(srvDesc);
 	breakMap->CreateUAV(uavDesc);
 
-	D3D11_TEXTURE2D_DESC detailDesc{};
-	detailDesc.Width = DETAIL_SIZE;
-	detailDesc.Height = DETAIL_SIZE;
-	detailDesc.MipLevels = 0;
-	detailDesc.ArraySize = 4;
-	detailDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	detailDesc.SampleDesc.Count = 1;
-	detailDesc.Usage = D3D11_USAGE_DEFAULT;
-	detailDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
-	detailDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC detailSrvDesc{};
-	detailSrvDesc.Format = detailDesc.Format;
-	detailSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-	detailSrvDesc.Texture2DArray.MipLevels = static_cast<UINT>(-1);
-	detailSrvDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
-
-	D3D11_UNORDERED_ACCESS_VIEW_DESC detailUavDesc{};
-	detailUavDesc.Format = detailDesc.Format;
-	detailUavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-	detailUavDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
-
-	detailMap = std::make_unique<Texture2D>(detailDesc, "IceCover::DetailMap");
-	detailMap->CreateSRV(detailSrvDesc);
-	detailMap->CreateUAV(detailUavDesc);
-
 	probeParams = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ProbeParams>(), "IceCover::ProbeParams");
 
 	D3D11_BUFFER_DESC probeDesc{};
@@ -520,6 +494,34 @@ bool IceCover::LoadTextures()
 
 void IceCover::StartBake()
 {
+	if (!detailMap) {
+		D3D11_TEXTURE2D_DESC detailDesc{};
+		detailDesc.Width = DETAIL_SIZE;
+		detailDesc.Height = DETAIL_SIZE;
+		detailDesc.MipLevels = 0;
+		detailDesc.ArraySize = 4;
+		detailDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		detailDesc.SampleDesc.Count = 1;
+		detailDesc.Usage = D3D11_USAGE_DEFAULT;
+		detailDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
+		detailDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC detailSrvDesc{};
+		detailSrvDesc.Format = detailDesc.Format;
+		detailSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		detailSrvDesc.Texture2DArray.MipLevels = static_cast<UINT>(-1);
+		detailSrvDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
+
+		D3D11_UNORDERED_ACCESS_VIEW_DESC detailUavDesc{};
+		detailUavDesc.Format = detailDesc.Format;
+		detailUavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+		detailUavDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
+
+		detailMap = std::make_unique<Texture2D>(detailDesc, "IceCover::DetailMap");
+		detailMap->CreateSRV(detailSrvDesc);
+		detailMap->CreateUAV(detailUavDesc);
+	}
+
 	D3D11_TEXTURE2D_DESC texDesc{};
 	texDesc.Width = DETAIL_SIZE;
 	texDesc.Height = DETAIL_SIZE;
@@ -1540,6 +1542,9 @@ void IceCover::AddStamp(float a_x, float a_y, float a_radius, float a_strength)
 // a sound only where the ice was still whole, so standing in a hole stays quiet
 void IceCover::Crack(const RE::NiPoint3& a_position)
 {
+	if (!baked) {
+		return;
+	}
 	const float hours = globals::game::calendar->GetHoursPassed();
 	const auto key = (static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(std::floor(a_position.x / CrackCellSize)))) << 32) | static_cast<uint32_t>(static_cast<int32_t>(std::floor(a_position.y / CrackCellSize)));
 	const auto [cell, inserted] = brokenCells.try_emplace(key, hours);

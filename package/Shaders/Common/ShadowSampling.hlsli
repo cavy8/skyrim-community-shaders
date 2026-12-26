@@ -171,7 +171,7 @@ namespace ShadowSampling
 		return worldShadow;
 	}
 
-	float GetLightingShadow(float3 worldPosition, out float detailedShadow)
+	float GetLightingShadow(float3 worldPosition, float3 eyePosition, out float detailedShadow)
 	{
 		if (!HasDirectionalShadows()) {
 			detailedShadow = 1.0;
@@ -179,12 +179,17 @@ namespace ShadowSampling
 		}
 
 #if defined(VOLUMETRIC_SHADOWS)
-		float shadow = VolumetricShadows::GetVSMShadow2D(worldPosition, detailedShadow);
+		float shadow = VolumetricShadows::GetVSMShadow2D(worldPosition, eyePosition, detailedShadow);
 		return shadow;
 #else
 		detailedShadow = 1.0;
 		return 1.0;
 #endif
+	}
+
+	float GetLightingShadow(float3 worldPosition, out float detailedShadow)
+	{
+		return GetLightingShadow(worldPosition, FrameBuffer::CameraPosAdjust.xyz, detailedShadow);
 	}
 
 	float3 GetRawAmbientLighting()

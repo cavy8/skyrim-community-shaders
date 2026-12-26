@@ -64,7 +64,7 @@ cbuffer RCPerPass : register(b1)
 };
 
 static const float kSkyViewZ = 1e7;
-static const float kFirstPersonDepth = 16.5;  // view depth below which a pixel is the first-person body or weapon; mirrors LightLimitFix::CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH
+#define kFirstPersonDepth (SharedData::CameraData.y * 1.1)  // view depth below which a pixel is the first-person body or weapon; mirrors LightLimitFix::GetFirstPersonMaxDepth
 static const uint kEnvSkylighting = 1;
 static const uint kEnvIBL = 2;
 static const uint3 kSkyDims = uint3(256, 256, 128);                // Mirrors Skylighting::ARRAY_DIM.

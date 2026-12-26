@@ -406,7 +406,7 @@ void IBL::SetupResources()
 			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE,
 			.TextureCube = {
 				.MostDetailedMip = 0,
-				.MipLevels = 8 }
+				.MipLevels = std::min(staticSpecularIBLTexture->desc.MipLevels, 8u) }
 		};
 		staticSpecularIBLTexture->CreateSRV(srvDesc);
 	}

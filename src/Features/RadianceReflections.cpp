@@ -3,6 +3,7 @@
 #include "Deferred.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/RadianceCascades.h"
+#include "Features/RadianceCascades/ComputePass.h"
 #include "Globals.h"
 #include "Profiler.h"
 #include "State.h"
@@ -253,20 +254,16 @@ void RadianceReflections::ClearShaderCache()
 
 void RadianceReflections::CompileShaders()
 {
-	auto compile = [](const wchar_t* path, const std::vector<std::pair<const char*, const char*>>& defines = {}) {
-		winrt::com_ptr<ID3D11ComputeShader> cs;
-		if (auto raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path, defines, "cs_5_0")))
-			cs.attach(raw);
-		return cs;
-	};
-	captureCS = compile(L"Data\\Shaders\\RadianceReflections\\CaptureCS.hlsl");
-	prepCS = compile(L"Data\\Shaders\\RadianceReflections\\PrepCS.hlsl");
-	traceCS = compile(L"Data\\Shaders\\RadianceReflections\\TraceCS.hlsl");
-	resolveCS = compile(L"Data\\Shaders\\RadianceReflections\\ResolveCS.hlsl");
-	hizCS = compile(L"Data\\Shaders\\RadianceReflections\\HiZCS.hlsl");
-	temporalCS = compile(L"Data\\Shaders\\RadianceReflections\\TemporalCS.hlsl");
-	spatialCS = compile(L"Data\\Shaders\\RadianceReflections\\SpatialCS.hlsl");
-	packCS = compile(L"Data\\Shaders\\RadianceReflections\\PackCS.hlsl");
+	CompileComputePasses({
+		{ captureCS, L"Data\\Shaders\\RadianceReflections\\CaptureCS.hlsl" },
+		{ prepCS, L"Data\\Shaders\\RadianceReflections\\PrepCS.hlsl" },
+		{ traceCS, L"Data\\Shaders\\RadianceReflections\\TraceCS.hlsl" },
+		{ resolveCS, L"Data\\Shaders\\RadianceReflections\\ResolveCS.hlsl" },
+		{ hizCS, L"Data\\Shaders\\RadianceReflections\\HiZCS.hlsl" },
+		{ temporalCS, L"Data\\Shaders\\RadianceReflections\\TemporalCS.hlsl" },
+		{ spatialCS, L"Data\\Shaders\\RadianceReflections\\SpatialCS.hlsl" },
+		{ packCS, L"Data\\Shaders\\RadianceReflections\\PackCS.hlsl" },
+	});
 	if (!ShadersReady())
 		logger::warn("[RadianceReflections] A shader failed to compile; the feature stays inactive.");
 }

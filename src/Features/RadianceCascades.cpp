@@ -709,20 +709,23 @@ void RadianceCascades::CompileShaders()
 	auto topDefines = environmentDefines;
 	topDefines.push_back({ "CASCADE_TOP", "" });
 
-	prepCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\PrepCS.hlsl", environmentDefines);
-	downsampleCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\DownsampleCS.hlsl");
-	cascadeCS[kStageFirst] = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl", firstDefines);
-	cascadeCS[kStageMiddle] = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl");
-	cascadeCS[kStageTop] = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl", topDefines);
-	resolveCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\ResolveCS.hlsl");
-	packCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\PackCS.hlsl");
-	farCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\FarUpdateCS.hlsl", environmentDefines);
-	albedoCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\AlbedoCS.hlsl");
-	aoPrepassCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\CORTAO\\PrepassCS.hlsl");
+	std::vector<ComputeSource> sources{
+		{ prepCS, L"Data\\Shaders\\RadianceCascades\\PrepCS.hlsl", environmentDefines },
+		{ downsampleCS, L"Data\\Shaders\\RadianceCascades\\DownsampleCS.hlsl" },
+		{ cascadeCS[kStageFirst], L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl", firstDefines },
+		{ cascadeCS[kStageMiddle], L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl" },
+		{ cascadeCS[kStageTop], L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl", topDefines },
+		{ resolveCS, L"Data\\Shaders\\RadianceCascades\\ResolveCS.hlsl" },
+		{ packCS, L"Data\\Shaders\\RadianceCascades\\PackCS.hlsl" },
+		{ farCS, L"Data\\Shaders\\RadianceCascades\\FarUpdateCS.hlsl", environmentDefines },
+		{ albedoCS, L"Data\\Shaders\\RadianceCascades\\AlbedoCS.hlsl" },
+		{ aoPrepassCS, L"Data\\Shaders\\RadianceCascades\\CORTAO\\PrepassCS.hlsl" },
+		{ aoFilterCS, L"Data\\Shaders\\RadianceCascades\\CORTAO\\FilterCS.hlsl" },
+		{ aoTemporalCS, L"Data\\Shaders\\RadianceCascades\\CORTAO\\TemporalCS.hlsl" },
+	};
 	for (int quality = 0; quality < kAOQualityCount; ++quality)
-		aoMainCS[quality] = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\CORTAO\\MainCS.hlsl", { { "CORTAO_SAMPLE_COUNT", kAOSampleCounts[quality] } });
-	aoFilterCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\CORTAO\\FilterCS.hlsl");
-	aoTemporalCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\CORTAO\\TemporalCS.hlsl");
+		sources.push_back({ aoMainCS[quality], L"Data\\Shaders\\RadianceCascades\\CORTAO\\MainCS.hlsl", { { "CORTAO_SAMPLE_COUNT", kAOSampleCounts[quality] } } });
+	CompileComputePasses(sources);
 	interiorVoxels.CompileShaders();
 
 	if (!ShadersReady())

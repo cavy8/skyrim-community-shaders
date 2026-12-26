@@ -12,7 +12,7 @@ Texture2D<float3> SpecularTexture : register(t0);
 Texture2D<unorm float3> AlbedoTexture : register(t1);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
 Texture2D<float3> MasksTexture : register(t3);
-Texture2D<unorm float2> Masks2Texture : register(t14);  // x: 1 - vertex AO
+Texture2D<unorm float> Masks2Texture : register(t14);  // 1 - vertex AO
 
 RWTexture2D<float4> MainRW : register(u0);
 RWTexture2D<float4> NormalTAAMaskSpecularMaskRW : register(u1);
@@ -204,9 +204,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 	specularColor *= capsuleVisibility.y;
 #endif
 	float3 albedo = AlbedoTexture[dispatchID.xy];
-	// Masks2.x is 1 - vertex AO, or on SSS skin 1 - the skin AO Lighting kept out of the albedo (FaceGen has no vertex AO).
+	// Masks2 is 1 - vertex AO, or on SSS skin 1 - the skin AO Lighting kept out of the albedo (FaceGen has no vertex AO).
 	const bool subsurfaceSkin = IsSkinMask(MasksTexture[dispatchID.xy].xy);
-	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
+	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy];
 	if (subsurfaceSkin)
 		albedo *= masks2AO;
 

@@ -305,7 +305,7 @@ VS_OUTPUT main(VS_INPUT input
 	float3x4 previousWorldMatrix =
 		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot, input.BoneWeights);
 	precise float4 previousWorldPosition =
-		float4(mul(inputPosition, transpose(previousWorldMatrix)), 1);
+		float4(mul(previousInputPosition, transpose(previousWorldMatrix)), 1);
 
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
@@ -329,11 +329,7 @@ VS_OUTPUT main(VS_INPUT input
 
 	float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
-#		if defined(TREE_WIND_VS)
 	precise float4 previousWorldPosition = float4(mul(geometryPreviousWorld, previousInputPosition), 1);
-#		else
-	precise float4 previousWorldPosition = float4(mul(geometryPreviousWorld, inputPosition), 1);
-#		endif
 	precise float4 worldPosition = float4(mul(geometryWorld, inputPosition), 1);
 	precise float4x4 world4x4 = float4x4(geometryWorld[0], geometryWorld[1], geometryWorld[2], float4(0, 0, 0, 1));
 #	if defined(TREE_INSTANCING)
@@ -359,6 +355,8 @@ VS_OUTPUT main(VS_INPUT input
 #	if defined(LODLANDNOISE) || defined(LODLANDSCAPE)
 	float lodDepthBias = min(1, 1e-4 * max(0, FrameBuffer::ToStandardClipZ(viewPos, reverseProjection) - 70000)) * 0.5;
 	vsout.Position = FrameBuffer::OffsetClipDepth(vsout.Position, lodDepthBias, reverseProjection);
+#	elif defined(REVERSE_Z)
+	vsout.Position = Permutation::OffsetDecalDepth(vsout.Position);
 #	endif
 
 	float2 uv = input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy;
@@ -1214,6 +1212,66 @@ bool UseSkylightingShadowVisibility()
 #		include "IceCover/IceCover.hlsli"
 #	endif
 
+#	if defined(WETNESS_EFFECTS)
+/** @brief Whether rain follows the model instead of the world, so it does not slide over animated meshes. */
+bool IsWetnessAttachedToModel()
+{
+#		if defined(LANDSCAPE)
+	return false;
+#		else
+	return (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0 || ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) == Permutation::LightingTechnique::TreeAnim;
+#		endif
+}
+
+/** @brief Whether splashes likely cover the rain flow, from a cheaper occlusion estimate than the lighting uses. */
+bool IsWallRainHidden(float3 worldPosition, float3 vertexNormal)
+{
+#		if defined(SKIN) || defined(HAIR)
+	return false;
+#		else
+	bool hidden = WetnessEffects::GetSplashCoverage(vertexNormal, 1.0) >= 1.0;
+#			if defined(SKYLIGHTING)
+	const float occlusionMargin = 0.25;
+	[branch] if (hidden)
+	{
+		float occlusion = SphericalHarmonics::Unproject(Skylighting::SampleNoBias(worldPosition), float3(0, 0, 1));
+		hidden = occlusion >= WetnessEffects::SPLASH_OCCLUSION_CUTOFF + occlusionMargin;
+	}
+#			endif
+	return hidden;
+#		endif
+}
+
+/**
+ * @brief Evaluates the surface rain flow, empty where it cannot show.
+ *
+ * Call it where few values are live: its registers add to the caller's for every pixel, raining or not.
+ */
+WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNormal, bool inWorld, float nearFactor, float2 parallaxOffset)
+{
+	WetnessEffects::WallRainState rainFlow = (WetnessEffects::WallRainState)0;
+#		if defined(WETNESS_RAIN_FLOW)
+	const bool attachToModel = IsWetnessAttachedToModel();
+	// Derivatives are undefined next to pixels that skip the branch below, so take them before it.
+	// Differentiate before adding the camera offset to preserve nearby detail far from the origin.
+	float3 positionDx = ddx(input.WorldPosition.xyz);
+	float3 positionDy = ddy(input.WorldPosition.xyz);
+	float3 rainPositionDx = attachToModel ? ddx(input.ModelPosition.xyz) : positionDx;
+	float3 rainPositionDy = attachToModel ? ddy(input.ModelPosition.xyz) : positionDy;
+	[branch] if (WetnessEffects::GetWallRainFlowBlend(input.WorldPosition.xyz, vertexNormal, inWorld, nearFactor) > 0.0)
+	{
+		float3 rainPosition = attachToModel ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+		rainPosition += rainPositionDx * parallaxOffset.x + rainPositionDy * parallaxOffset.y;
+		[branch] if (!IsWallRainHidden(input.WorldPosition.xyz, vertexNormal))
+		{
+			rainFlow = WetnessEffects::GetWallRainState(rainPosition, normalize(vertexNormal), positionDx, positionDy, rainPositionDx, rainPositionDy, attachToModel);
+		}
+	}
+#		endif
+	return rainFlow;
+}
+#	endif
+
 #	if defined(CS_HAIR_SHADING)
 #		include "Hair/Hair.hlsli"
 #	endif
@@ -1494,7 +1552,7 @@ VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 	float maxTexDim;
 	ExtendedMaterials::InitializeTerrainMipLevels(uv, mipLevels, maxTexDim);
 #		if defined(TERRAIN_VARIATION)
-	StochasticOffsets sharedOffset = ComputeStochasticOffsetsLandscape(world, input.Position.xy);
+	StochasticOffsets sharedOffset = ComputeStochasticOffsets(world, input.Position.xy);
 #		else
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #		endif
@@ -1574,6 +1632,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 #	endif
 	const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
+
+#	if defined(LIGHT_LIMIT_FIX)
+	const float3 worldEyePosition = LightLimitFix::GetWorldEyePosition();
+#	else
+	const float3 worldEyePosition = FrameBuffer::CameraPosAdjust.xyz;
+#	endif
 
 	float nearFactor = smoothstep(4096.0 * 2.5, 0.0, viewPosition.z);
 
@@ -1740,7 +1804,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(LANDSCAPE)
 #		if defined(TERRAIN_VARIATION) || defined(EMAT)
 #			if defined(TERRAIN_VARIATION)
-	StochasticOffsets sharedOffset = ComputeStochasticOffsetsLandscape(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.Position.xy);
+	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.Position.xy);
 #			else
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #			endif
@@ -2055,6 +2119,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		parallaxSurfaceHeight.y = 0.0;
 #			endif
 	wetnessParallaxOffset = WetnessEffects::GetParallaxSampleOffset(uv - uvOriginal, uvOriginal_ddx, uvOriginal_ddy, parallaxSurfaceHeight.y);
+#		endif
+#		if !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
+	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset);
 #		endif
 #	endif
 
@@ -2521,7 +2588,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			else
 		float2 wetUV = uv * skinData.skinDetailParams.y;
 #			endif
-		float2 dynamicWet = Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz);
+		float2 dynamicWet = Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz);
 		skinWetness = Skin::PerlinNoise(wetUV, skinData.wetParams.x, skinData.wetParams.y, skinData.wetParams.z, clamp(dynamicWet.x + dynamicWet.y + skinData.skinParams2.y, 0.f, 2.f)) * skinWetMask * skinData.physicalParams.w;
 		float3 heightWetNormal = CalculateNormalFromHeight(skinWetness, skinData.wetParams.w * 0.0005, uv);
 #		endif
@@ -2727,7 +2794,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float2 groundFold = -surfaceNormal.xy / (1.0 + saturate(surfaceNormal.z));
 	const float2 groundDX = ddx(input.WorldPosition.xy) + groundFold * ddx(input.WorldPosition.z);
 	const float2 groundDY = ddy(input.WorldPosition.xy) + groundFold * ddy(input.WorldPosition.z);
-	[branch] if (SharedData::terrainBlendingSettings.Enabled && (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) == 0)
+	// Menu models are not placed in the world, so CameraPosAdjust gives them no absolute position to find the ground with.
+	[branch] if ((inWorld || inReflection) && SharedData::terrainBlendingSettings.Enabled && (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) == 0)
 	{
 		const float3 absolutePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 		float groundZ;
@@ -2826,6 +2894,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(MODELSPACENORMALS)
 	float3 vertexNormal = worldNormal;
+#	endif
+
+	// Landscape waits until its layers are blended: their weights and mips are live before that.
+#	if defined(WETNESS_EFFECTS) && (defined(MODELSPACENORMALS) || defined(LANDSCAPE))
+	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset);
 #	endif
 
 	float3 screenSpaceNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
@@ -3292,7 +3365,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float skylightingSpecularFadeOut = Skylighting::GetHorizontalFadeOutFactor(positionMSSkylight);
 #	endif
 
-	float4 waterData = SharedData::GetWaterData(input.WorldPosition.xyz);
+	float4 waterData = SharedData::GetWaterData(input.WorldPosition.xyz, worldEyePosition);
 	float waterHeight = waterData.w;
 
 #	if defined(SNOW_COVER)
@@ -3487,7 +3560,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if defined(CS_SKIN) && !defined(SKIN)
 	if (skinEnabled) {
-		float2 dynamicWetness = Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz);
+		float2 dynamicWetness = Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz);
 #			if defined(TRUE_PBR)
 		dynamicWetness.x = lerp(dynamicWetness.x, 0.0f, material.Metallic);
 #			endif
@@ -3504,13 +3577,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (!wetnessSkinned)
 		rainWetnessAdd = max(rainWetnessAdd, SnowCover::FireMeltWetness * SnowCover::FireMeltWetnessScale);
 #		endif
-	bool attachWetnessToModel = wetnessSkinned || ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) == Permutation::LightingTechnique::TreeAnim;
 #		if defined(DEFERRED)
 	float3 wetnessRipplePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 #		else
 	float3 wetnessRipplePosition = !FrameBuffer::FrameParams.y ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 #		endif
-	if (attachWetnessToModel)
+	if (IsWetnessAttachedToModel())
 		wetnessRipplePosition = input.ModelPosition.xyz;
 #		if defined(SKINNED) || defined(SKIN)
 	static const bool enableWetnessPuddleEffects = false;
@@ -3529,7 +3601,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (skinEnabled && skinWetness > 0.0f)
 		wetnessBaseNormal = skinWetNormal;
 #		endif
-	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::GetSurfaceWetnessState(input.WorldPosition.xyz, wetnessRipplePosition, wetnessPuddlePosition, wetnessBaseNormal, vertexNormal.xyz, waterHeight, wetnessOcclusion, nearFactor, rainWetnessOverride, rainWetnessAdd, enableWetnessPuddleEffects, enableWetnessRainFlowEffects, attachWetnessToModel, wetnessParallaxOffset, parallaxSurfaceHeight);
+	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::GetSurfaceWetnessState(input.WorldPosition.xyz, wetnessRipplePosition, wetnessPuddlePosition, wetnessBaseNormal, vertexNormal.xyz, waterHeight, wetnessOcclusion, nearFactor, rainWetnessOverride, rainWetnessAdd, enableWetnessPuddleEffects, enableWetnessRainFlowEffects, wetnessRainFlow, parallaxSurfaceHeight, worldEyePosition.xy - FrameBuffer::CameraPosAdjust.xy);
 
 #		if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
@@ -3548,7 +3620,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(CS_SKIN) && !defined(SKIN) && !defined(EYE)
 	[branch] if (Skin::skinGearParams.w > 0.0 && !IsEyeMaterial())
 	{
-		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz).y);
+		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz).y);
 		[branch] if (gearSoak > 0.0)
 		{
 			float gearPatch = 0.7 * saturate(Random::perlinNoise(input.ModelPosition.xyz * Skin::skinGearParams.z) * 0.5 + 0.5);
@@ -3592,14 +3664,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
-		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, worldEyePosition);
 	}
 #	endif
 
 #	if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
 		dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
-		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampColorSampler, true);
+		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + worldEyePosition, SampColorSampler, true);
 	}
 #	endif
 
@@ -3613,7 +3685,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
 	if (inWorld || inReflection)
-		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, cloudScatter);
+		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, worldEyePosition, cloudScatter);
 
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
@@ -3633,12 +3705,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (hasWindowShadows) {
 		DirectionalShadowLightData sun = DirectionalShadowLights[0];
 		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
-#	if defined(LIGHT_LIMIT_FIX)
-		const float3 windowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-#	else
-		const float3 windowEye = FrameBuffer::CameraPosAdjust.xyz;
-#	endif
-		float4 positionAbsWS = float4(input.WorldPosition.xyz + windowEye, 1);
+		float4 positionAbsWS = float4(input.WorldPosition.xyz + worldEyePosition, 1);
 		windowVisibility = 0.0;
 		[branch] if (depth < sun.EndSplitDistances.y)
 		{
@@ -3670,7 +3737,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(VOLUMETRIC_SHADOWS)
 	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
-		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, dirVSMDetailedShadow);
+		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, worldEyePosition, dirVSMDetailedShadow);
 #	endif
 
 	float dirDetailedShadow = 1.0;
@@ -4122,8 +4189,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float shadowComponent = 1.0;
 		[branch] if (light.lightFlags & LightLimitFix::LightFlags::LocalShadow)
 		{
-			const float3 localShadowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, localShadowPosition, localShadowEye, normalizedLightDirection, localShadowSkinned, screenNoise);
+			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, localShadowPosition, worldEyePosition, normalizedLightDirection, localShadowSkinned, screenNoise);
 			lightShadow *= shadowComponent;
 		}
 		else if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
@@ -4140,8 +4206,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(LIGHT_BLEED_FIX)
 		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
 		{
-			const float3 lightBleedEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, lightBleedEye, SampColorSampler);
+			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, worldEyePosition, SampColorSampler);
 			shadowComponent *= lightBleedVisibility;
 			lightShadow *= lightBleedVisibility;
 		}

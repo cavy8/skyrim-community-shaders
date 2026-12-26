@@ -1630,6 +1630,11 @@ bool NeuralRenderingBackend::IsFeatureAvailable() const
 	return state->featureAvailable;
 }
 
+bool NeuralRenderingBackend::HasFailed() const
+{
+	return state->failureLatched;
+}
+
 NeuralRenderingBackend::DebugReadback NeuralRenderingBackend::GetDebugReadback() const
 {
 	return state->debugReadback;

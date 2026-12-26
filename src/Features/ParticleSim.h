@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 
 #pragma warning(push)
 #pragma warning(disable: 4324)
@@ -289,6 +290,7 @@ struct ParticleSim : Feature
 		cloudStaticsHidden = false;
 		mistPatches.clear();
 		mistWorld = nullptr;
+		mistCity = false;
 		mistMorning = 0.0f;
 		smokePuffs.clear();
 		smokeSources.clear();
@@ -470,10 +472,7 @@ private:
 	FrameData BuildFrameData(float a_deltaTime, uint32_t a_eventCount) const;
 	void Dispatch(float a_deltaTime, bool a_clear);
 
-	ID3D11ComputeShader* GetSpawnCS();
-	ID3D11ComputeShader* GetSimulateCS();
-	ID3D11VertexShader* GetParticleVS();
-	ID3D11PixelShader* GetParticlePS();
+	void UpdateShaders();
 	std::vector<std::pair<const char*, const char*>> GetFeatureDefines() const;
 
 	std::mutex pendingMutex;
@@ -613,7 +612,6 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> mistSampler;
 	winrt::com_ptr<ID3D11VertexShader> cloudVS;
 	winrt::com_ptr<ID3D11PixelShader> cloudPS;
-	bool cloudCompileFailed = false;
 	/** @brief Records a_ref if it is a mountain cloud static and hides its card; false while its 3D is missing or not yet placed, so the caller can retry. */
 	bool TrackCloudRef(RE::TESObjectREFR* a_ref);
 	std::mutex loadedRefMutex;
@@ -630,7 +628,6 @@ private:
 	winrt::com_ptr<ID3D11BlendState> compositeBlendState;
 	winrt::com_ptr<ID3D11VertexShader> compositeVS;
 	winrt::com_ptr<ID3D11PixelShader> compositePS;
-	bool compositeCompileFailed = false;
 	bool wboitCreateFailed = false;
 	bool wboitFrame = false;
 	bool wboitDrawn = false;
@@ -663,10 +660,10 @@ private:
 	};
 	std::vector<MistPatch> mistPatches;
 	const RE::TESWorldSpace* mistWorld = nullptr;
+	bool mistCity = false;
 	float mistMorning = 0.0f;
 	/** @brief Keeps low mist patches drifting on open water around the camera on early mornings. */
 	void UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
-	bool PrepareCloudShaders();
 	std::vector<std::pair<const char*, const char*>> GetPixelDefines() const;
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
@@ -689,7 +686,8 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> simulateCS;
 	winrt::com_ptr<ID3D11VertexShader> particleVS;
 	winrt::com_ptr<ID3D11PixelShader> particlePS;
-	bool shaderCompileFailed = false;
+	Util::AsyncShaderSet shaders;
+	bool shadersQueued = false;
 	struct DyeLeak
 	{
 		RE::NiPoint3 position;
@@ -708,8 +706,6 @@ private:
 	float dyeEndTime = -1000.0f;
 	uint32_t dyeCurrent = 0;
 	bool dyeActive = false;
-	bool dyeCompileFailed = false;
-	ID3D11ComputeShader* GetDyeCS();
 	bool PrepareWaterDye();
 	void UpdateWaterDye(float a_deltaTime);
 	void StopWaterDye();

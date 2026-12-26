@@ -146,9 +146,18 @@ namespace Permutation
 		uint4 HeightPyramidSlices;
 
 		float MaterialEmissiveMultiplier;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
-		float3 PerShaderPadding;
+		float DecalDepthOffset;            // The game's depth offset for this decal, 0 for everything else
+		float DecalDepthLimit;             // Furthest world distance it may move the decal, times the near plane distance
+		float PerShaderPadding;
 	};
 
+	/** @brief Moves a decal towards the camera by the game's depth offset. That offset grows with distance squared, so it is capped to a world distance: far decals would show through objects in front of them. Expects reversed clip space, leaves other draws untouched. */
+	float4 OffsetDecalDepth(float4 clipPosition)
+	{
+		float offset = min(DecalDepthOffset * (clipPosition.w - clipPosition.z), DecalDepthLimit / max(clipPosition.w, 1.0));
+		clipPosition.z = DecalDepthOffset > 0.0 ? clipPosition.z + offset : clipPosition.z;
+		return clipPosition;
+	}
 }
 
 // Scene encoding depends on the draw permutation, so it lives here.

@@ -115,16 +115,57 @@ namespace
 	}
 
 	/**
+	 * @brief Compresses mips packed as DecodeTexture packs them to BC3, packed the same way.
+	 * @return Empty on failure.
+	 */
+	std::vector<uint8_t> CompressMips(std::vector<uint8_t>& pixels, DirectX::TEX_COMPRESS_FLAGS flags)
+	{
+		std::array<DirectX::Image, LodTerrain::kPaletteMips> mips;
+		uint8_t* level = pixels.data();
+		for (size_t mip = 0; mip < mips.size(); ++mip) {
+			const size_t side = LodTerrain::kPaletteResolution >> mip;
+			mips[mip] = { side, side, DXGI_FORMAT_R8G8B8A8_UNORM, side * 4, side * side * 4, level };
+			level += side * side * 4;
+		}
+		DirectX::TexMetadata metadata{};
+		metadata.width = LodTerrain::kPaletteResolution;
+		metadata.height = LodTerrain::kPaletteResolution;
+		metadata.depth = 1;
+		metadata.arraySize = 1;
+		metadata.mipLevels = mips.size();
+		metadata.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		metadata.dimension = DirectX::TEX_DIMENSION_TEXTURE2D;
+		DirectX::ScratchImage compressed;
+		if (FAILED(DirectX::Compress(mips.data(), mips.size(), metadata, DXGI_FORMAT_BC3_UNORM, flags, DirectX::TEX_THRESHOLD_DEFAULT, compressed))) {
+			logger::warn("[Extended Materials] LOD terrain cannot compress a layer; LOD land keeps its LOD diffuse there");
+			return {};
+		}
+		return { compressed.GetPixels(), compressed.GetPixels() + compressed.GetPixelsSize() };
+	}
+
+	/** @brief The specular exponent of `landTexture`, or of the land texture `textureSet` belongs to when a seasonal swap gave it. */
+	uint8_t GetSpecularExponent(const RE::TESLandTexture* landTexture, const RE::BGSTextureSet* textureSet)
+	{
+		if (textureSet != landTexture->textureSet) {
+			for (const auto* candidate : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::TESLandTexture>()) {
+				if (candidate && candidate->textureSet == textureSet)
+					return static_cast<uint8_t>(candidate->specularExponent);
+			}
+		}
+		return static_cast<uint8_t>(landTexture->specularExponent);
+	}
+
+	/**
 	 * @brief Decodes a layer for the palette: its diffuse, then its normal map (gloss in alpha; flat with no
-	 * gloss when the set has none), as DecodeTexture packs them.
+	 * gloss when the set has none), as CompressMips packs them.
+	 * @param textureSet The land texture's set after any seasonal swap.
 	 * @param specularExponent Receives the layer's specular power, as loaded terrain's IsSpecPower takes it.
 	 * @param pbr Receives a TruePBR set's RMAOS as loaded TruePBR land scales it, (roughness scale, 1, 1, specular
 	 * level) times its RMAOS map's smallest mip (white without one, as the landscape material defaults); 0 for a legacy set.
-	 * @return Empty when the diffuse fails.
+	 * @return Empty when the diffuse or the compression fails.
 	 */
-	std::vector<uint8_t> DecodeLayer(const RE::TESLandTexture* landTexture, uint8_t& specularExponent, float4& pbr)
+	std::vector<uint8_t> DecodeLayer(const RE::TESLandTexture* landTexture, RE::BGSTextureSet* textureSet, uint8_t& specularExponent, float4& pbr)
 	{
-		auto* textureSet = Util::GetSeasonalSwap(landTexture->textureSet);
 		const char* diffusePath = textureSet ? textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
 		if (!diffusePath || !*diffusePath) {
 			logger::warn("[Extended Materials] LOD terrain has no diffuse for land texture {:08X} (texture set {})", landTexture->GetFormID(), textureSet != nullptr);
@@ -155,7 +196,7 @@ namespace
 					pixels[i] = height[i - 3];
 			}
 		}
-		specularExponent = static_cast<uint8_t>(landTexture->specularExponent);
+		specularExponent = GetSpecularExponent(landTexture, textureSet);
 
 		const char* normalPath = textureSet->GetTexturePath(RE::BSTextureSet::Texture::kNormal);
 		auto normal = normalPath && *normalPath ? DecodeTexture(normalPath) : std::vector<uint8_t>{};
@@ -168,8 +209,13 @@ namespace
 				normal[i + 3] = 0;
 			}
 		}
-		pixels.insert(pixels.end(), normal.begin(), normal.end());
-		return pixels;
+		auto packed = CompressMips(pixels, DirectX::TEX_COMPRESS_DEFAULT);
+		// A normal's channels weigh the same, unlike a colour's.
+		const auto packedNormal = CompressMips(normal, DirectX::TEX_COMPRESS_UNIFORM);
+		if (packed.empty() || packedNormal.empty())
+			return {};
+		packed.insert(packed.end(), packedNormal.begin(), packedNormal.end());
+		return packed;
 	}
 
 	/**
@@ -252,7 +298,7 @@ namespace
 
 		// TruePBR::IsPBRLand's rule: one TruePBR layer makes the whole cell TruePBR land.
 		const bool pbr = std::ranges::any_of(out.quads, [](const auto& quad) {
-			return std::ranges::any_of(quad.slots, [](const auto* texture) { return texture && globals::features::truePBR.IsPBRTextureSet(Util::GetSeasonalSwap(texture->textureSet)); });
+			return std::ranges::any_of(quad.slots, [](const auto* texture) { return texture && globals::features::truePBR.IsPBRTextureSet(Util::ResolveSeasonalSwap(texture->textureSet)); });
 		});
 		for (auto& quad : out.quads) {
 			quad.pbr = pbr;
@@ -292,7 +338,7 @@ void LodTerrain::SetupResources()
 		paletteDesc.Height = kPaletteResolution;
 		paletteDesc.MipLevels = kPaletteMips;
 		paletteDesc.ArraySize = kPaletteSize * kPaletteLayers;
-		paletteDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		paletteDesc.Format = DXGI_FORMAT_BC3_UNORM;
 		palette = std::make_unique<Texture2D>(paletteDesc, "ExtendedMaterials::LodTerrainPalette");
 		D3D11_SHADER_RESOURCE_VIEW_DESC paletteSRV{};
 		paletteSRV.Format = paletteDesc.Format;
@@ -372,14 +418,20 @@ void LodTerrain::Update()
 		return;
 
 	RE::TESWorldSpace* current = CurrentLandWorldSpace();
-	if (current != worldSpace) {
+	const bool reread = std::exchange(resetRequested, false);
+	if (reread || current != worldSpace) {
 		worldSpace = current;
 		placed = false;
 		cells.clear();
 		// Slots are keyed by cell coordinates only, so the previous world's cells would read as this world's
 		// until replaced, and a cell with no LAND here never replaces its slot.
 		ClearData();
-		Post(ResetRequest{ current });
+		{
+			// Seasonal swaps resolve against the current world and season, so cells queued before must not run.
+			std::lock_guard lock(mutex);
+			requests.clear();
+		}
+		Post(ResetRequest{ current, reread });
 	}
 
 	if (worldSpace) {
@@ -471,9 +523,9 @@ void LodTerrain::Upload(PaletteJob& job)
 	size_t offset = 0;
 	for (uint32_t layer = 0; layer < kPaletteLayers; ++layer) {
 		for (uint32_t mip = 0; mip < kPaletteMips; ++mip) {
-			const uint32_t side = kPaletteResolution >> mip;
-			context->UpdateSubresource(palette->resource.get(), D3D11CalcSubresource(mip, job.slice * kPaletteLayers + layer, kPaletteMips), nullptr, job.pixels.data() + offset, side * 4, 0);
-			offset += static_cast<size_t>(side) * side * 4;
+			const uint32_t blocks = std::max(kPaletteResolution >> mip >> 2, 1u);
+			context->UpdateSubresource(palette->resource.get(), D3D11CalcSubresource(mip, job.slice * kPaletteLayers + layer, kPaletteMips), nullptr, job.pixels.data() + offset, blocks * 16, 0);
+			offset += static_cast<size_t>(blocks) * blocks * 16;
 		}
 	}
 	(&cbData.SpecPower[job.slice / 4].x)[job.slice % 4] = job.specularExponent;
@@ -546,6 +598,7 @@ void LodTerrain::BindForBake(ID3D11DeviceContext* context, float2 minimum, float
 
 void LodTerrain::WorkerLoop(std::stop_token stop)
 {
+	bool failureLogged = false;
 	while (!stop.stop_requested()) {
 		Request request;
 		{
@@ -555,28 +608,37 @@ void LodTerrain::WorkerLoop(std::stop_token stop)
 			request = std::move(requests.front());
 			requests.pop_front();
 		}
-		std::visit(Overloaded{
-					   [this](const LoadRequest& load) {
-						   CellJob job{ load.id, load.x, load.y };
-						   if (workerWorldSpace) {
-							   RegisterQuads(load.x, load.y);
-							   if (const auto land = TakeLand(load.x, load.y)) {
-								   std::vector<uint8_t> acquired;
-								   job = BuildCell(load, *land, acquired);
-								   cellRefs[load.id] = std::move(acquired);
+		try {
+			std::visit(Overloaded{
+						   [this](const LoadRequest& load) {
+							   try {
+								   CellJob job{ load.id, load.x, load.y };
+								   if (workerWorldSpace) {
+									   RegisterQuads(load.x, load.y);
+									   if (const auto land = TakeLand(load.x, load.y))
+										   job = BuildCell(load, *land, cellRefs[load.id]);
+								   }
+								   std::lock_guard lock(mutex);
+								   jobs.push_back(std::move(job));
+							   } catch (...) {
+								   Release(load.id);
+								   throw;
 							   }
-						   }
-						   std::lock_guard lock(mutex);
-						   jobs.push_back(std::move(job));
-					   },
-					   [this](const ReleaseRequest& release) { Release(release.id); },
-					   [this](const ResetRequest& reset) {
-						   workerWorldSpace = reset.worldSpace;
-						   lands.clear();
-						   cellRefs.clear();
-						   paletteRefs.fill(0);
-					   } },
-			request);
+						   },
+						   [this](const ReleaseRequest& release) { Release(release.id); },
+						   [this](const ResetRequest& reset) {
+							   workerWorldSpace = reset.worldSpace;
+							   if (reset.reread)
+								   LandscapeSeamsFix::GetInstance().ForgetDistant();
+							   lands.clear();
+							   cellRefs.clear();
+							   paletteRefs.fill(0);
+						   } },
+				request);
+		} catch (const std::exception& e) {
+			if (!std::exchange(failureLogged, true))
+				logger::error("[Extended Materials] LOD terrain request failed, its cell keeps the LOD diffuse: {}", e.what());
+		}
 	}
 }
 
@@ -645,24 +707,26 @@ void LodTerrain::RegisterQuads(int32_t x, int32_t y)
 	}
 }
 
-uint8_t LodTerrain::AcquireLayer(RE::TESLandTexture* landTexture, std::vector<uint8_t>& acquired)
+uint8_t LodTerrain::AcquireLayer(const RE::TESLandTexture* landTexture, std::vector<uint8_t>& acquired)
 {
 	if (!landTexture)
 		return kNoSlice;
-	if (const auto found = paletteSlots.find(landTexture); found != paletteSlots.end()) {
+	auto* textureSet = Util::ResolveSeasonalSwap(landTexture->textureSet);
+	const LayerKey key{ landTexture, textureSet };
+	if (const auto found = paletteSlots.find(key); found != paletteSlots.end()) {
 		++paletteRefs[found->second];
 		acquired.push_back(found->second);
 		return found->second;
 	}
-	if (failedTextures.contains(landTexture))
+	if (failedTextures.contains(key))
 		return kNoSlice;
 
 	// A slice no loaded cell uses, an empty one first.
 	uint32_t slice = kPaletteSize;
 	for (uint32_t i = 0; i < kPaletteSize; ++i) {
-		if (paletteRefs[i] == 0 && (slice == kPaletteSize || !paletteOwner[i]))
+		if (paletteRefs[i] == 0 && (slice == kPaletteSize || !paletteOwner[i].first))
 			slice = i;
-		if (slice != kPaletteSize && !paletteOwner[slice])
+		if (slice != kPaletteSize && !paletteOwner[slice].first)
 			break;
 	}
 	// shortcut: a full palette leaves the layer out of the blend; raise kPaletteSize if busy worldspaces show gaps.
@@ -675,15 +739,15 @@ uint8_t LodTerrain::AcquireLayer(RE::TESLandTexture* landTexture, std::vector<ui
 
 	uint8_t specularExponent = 0;
 	float4 pbr;
-	auto pixels = DecodeLayer(landTexture, specularExponent, pbr);
+	auto pixels = DecodeLayer(landTexture, textureSet, specularExponent, pbr);
 	if (pixels.empty()) {
-		failedTextures.insert(landTexture);
+		failedTextures.insert(key);
 		return kNoSlice;
 	}
-	if (paletteOwner[slice])
+	if (paletteOwner[slice].first)
 		paletteSlots.erase(paletteOwner[slice]);
-	paletteOwner[slice] = landTexture;
-	paletteSlots[landTexture] = static_cast<uint8_t>(slice);
+	paletteOwner[slice] = key;
+	paletteSlots[key] = static_cast<uint8_t>(slice);
 	paletteRefs[slice] = 1;
 	acquired.push_back(static_cast<uint8_t>(slice));
 	std::lock_guard lock(mutex);

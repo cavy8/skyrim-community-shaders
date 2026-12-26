@@ -250,7 +250,7 @@ LandscapeSeamsFix::Extras LandscapeSeamsFix::PickExtras(const Neighbourhood& a_a
 	std::erase_if(candidates, [&](const Candidate& a_candidate) {
 		auto* textureSet = a_candidate.texture->textureSet;
 		// The vanilla terrain shader would read a PBR base color as an sRGB diffuse.
-		return a_candidate.peak < MinLayerWeight || textureSet == nullptr || (!own.pbr && globals::features::truePBR.IsPBRTextureSet(Util::GetSeasonalSwap(textureSet)));
+		return a_candidate.peak < MinLayerWeight || textureSet == nullptr || (!own.pbr && globals::features::truePBR.IsPBRTextureSet(Util::ResolveSeasonalSwap(textureSet)));
 	});
 	std::ranges::sort(candidates, [](const Candidate& a_left, const Candidate& a_right) {
 		return a_left.total != a_right.total ? a_left.total > a_right.total : a_left.texture->GetFormID() < a_right.texture->GetFormID();
@@ -350,8 +350,12 @@ LandscapeSeamsFix::Healed LandscapeSeamsFix::Heal(const QuadKey& a_key, const Qu
 			maxDelta = std::max(maxDelta, std::abs(change));
 		}
 	});
-	healed.active = maxDelta >= MinDelta;
-	if (!healed.active)
+	// A texture in two slots draws as one: the height blend would weigh its halves apart from a whole.
+	bool repeated = false;
+	for (uint32_t slot = 1; slot < EngineLayers; ++slot)
+		repeated |= a_quad.slots[slot] != nullptr && layerOf(a_quad.slots[slot]) != slot;
+	healed.active = maxDelta >= MinDelta || repeated;
+	if (maxDelta < MinDelta)
 		delta = {};
 
 	std::array<float, GridSize> falloff{};
@@ -391,7 +395,7 @@ LandscapeSeamsFix::Healed LandscapeSeamsFix::Heal(const QuadKey& a_key, const Qu
 		size_t hash = std::hash<std::string_view>{}({ reinterpret_cast<const char*>(healed.weights.data()), sizeof(healed.weights) });
 		Util::CombineHash(hash, healed.pbr);
 		for (const auto* layer : healed.layers)
-			Util::CombineHash(hash, reinterpret_cast<size_t>(layer != nullptr ? Util::GetSeasonalSwap(layer->textureSet) : nullptr));
+			Util::CombineHash(hash, reinterpret_cast<size_t>(layer != nullptr ? Util::ResolveSeasonalSwap(layer->textureSet) : nullptr));
 		healed.hash = hash | 1;
 	}
 	return healed;
@@ -413,7 +417,7 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 		data.PBRParams[extra] = { 1.0f, 1.0f, 0.04f, 0.0f };
 
 		auto* landTexture = a_healed.layers[EngineLayers + extra];
-		auto* textureSet = landTexture != nullptr ? Util::GetSeasonalSwap(landTexture->textureSet) : nullptr;
+		auto* textureSet = landTexture != nullptr ? Util::ResolveSeasonalSwap(landTexture->textureSet) : nullptr;
 		if (textureSet == nullptr)
 			continue;
 		data.ExtraCount = extra + 1;
@@ -724,6 +728,12 @@ void LandscapeSeamsFix::AddDistantCell(uint32_t a_worldSpace, int32_t a_cellX, i
 		it->second.pbr = a_quads[i].pbr;
 		ForEachInfluenced(key, [&](const QuadKey& a_key) { pendingQuads.insert(a_key); });
 	}
+}
+
+void LandscapeSeamsFix::ForgetDistant()
+{
+	const std::unique_lock lock(mutex);
+	std::erase_if(quads, [](const auto& a_entry) { return a_entry.second.geometry == nullptr; });
 }
 
 LandscapeSeamsFix::Healed LandscapeSeamsFix::HealDistant(const QuadKey& a_key, const Quad& a_quad)

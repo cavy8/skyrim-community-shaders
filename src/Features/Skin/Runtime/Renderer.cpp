@@ -329,10 +329,20 @@ Skin::SkinData Skin::MakeData(const SkinMaterials::Material& a_material, bool a_
 	return data;
 }
 
+const Skin::SkinData& Skin::GetDefaultData(bool a_head)
+{
+	if (defaultDataRevision != revision) {
+		const auto material = Resolve({}, settings.DefaultProfile);
+		defaultData = { MakeData(material, false), MakeData(material, true) };
+		defaultDataRevision = revision;
+	}
+	return defaultData[a_head];
+}
+
 Skin::SkinData Skin::GetCommonBufferData()
 {
 	std::lock_guard lock(mutex);
-	return MakeData(Resolve({}, settings.DefaultProfile), false);
+	return GetDefaultData(false);
 }
 
 void Skin::RestoreSampler()
@@ -357,7 +367,7 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	if (!PerGeometryCB)
 		return;
 	PerGeometryData data{};
-	data.profile = MakeData(Resolve({}, settings.DefaultProfile), false);
+	data.profile = GetDefaultData(false);
 	data.profile.skinParams.w = 0;
 	if (a_pass && a_pass->geometry && !SkinSurfaces::IsRaceMenuOverlay(a_pass->geometry, a_pass->shaderProperty)) {
 		// GetWetness walks the parent chain to find the actor; skip statics, which are never skinned.
@@ -379,7 +389,7 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 			else if (const auto black = globals::game::graphicsState->GetRuntimeData().defaultTextureBlack; black && black->rendererTexture)
 				pendingSubsurface = REX::W32::AsReal(black->rendererTexture->resourceView);
 			auto& entry = Observe(a_pass->geometry, a_pass->shaderProperty);
-			data.profile = MakeData(Resolve({}, settings.DefaultProfile), entry.head);
+			data.profile = GetDefaultData(entry.head);
 			data.profile.skinDetailParams.w = 0;
 			if (entry.ready && entry.revision == revision && entry.characterRevision == characterRevision) {
 				data.profile = MakeData(entry.effective, entry.head);

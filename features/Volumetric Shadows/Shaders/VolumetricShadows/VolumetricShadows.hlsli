@@ -131,7 +131,7 @@ namespace VolumetricShadows
 		return ComputeVSM(moments, positionLS.z);
 	}
 
-	float GetVSMShadow2D(float3 position, out float detailedShadow)
+	float GetVSMShadow2D(float3 position, float3 eyePosition, out float detailedShadow)
 	{
 		DirectionalShadowLightData directionalShadowLightData = DirectionalShadowLights[0];
 
@@ -147,7 +147,7 @@ namespace VolumetricShadows
 		float fade = saturate(shadowMapDepth / directionalShadowLightData.EndSplitDistances.y);
 
 		// Cascade projections are world-space; position comes in camera-relative.
-		float3 positionWS = position + FrameBuffer::CameraPosAdjust.xyz;
+		float3 positionWS = position + eyePosition;
 
 		// Compute cascade blend factor
 		float cascadeSelect = saturate((shadowMapDepth - directionalShadowLightData.StartSplitDistances.y) / (directionalShadowLightData.EndSplitDistances.x - directionalShadowLightData.StartSplitDistances.y));
@@ -179,6 +179,11 @@ namespace VolumetricShadows
 		float fadeFactor = 1.0 - pow(fade * fade, 8);
 		detailedShadow = lerp(1.0, ReduceBleeding(shadow, VSM_BLEEDING_REDUCTION), fadeFactor);
 		return lerp(1.0, shadow, fadeFactor);
+	}
+
+	float GetVSMShadow2D(float3 position, out float detailedShadow)
+	{
+		return GetVSMShadow2D(position, FrameBuffer::CameraPosAdjust.xyz, detailedShadow);
 	}
 }
 

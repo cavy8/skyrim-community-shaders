@@ -3,6 +3,12 @@
 #ifndef EXTENDED_MATERIALS_TERRAIN_HLSLI
 #define EXTENDED_MATERIALS_TERRAIN_HLSLI
 
+#if defined(EM_VT_BAKE)
+/// UV derivatives of the pixel, for a mip per height texture (TerrainParallaxTexSample).
+static float2 terrainUvDdx = 0.0;
+static float2 terrainUvDdy = 0.0;
+#endif
+
 // Shared mip for all six landscape layers from color-map UV derivatives.
 // maxTexDim is for POM step sizing (one GetDimensions).
 void InitializeTerrainMipLevels(float2 coords, out float mipLevels[6], out float maxTexDim)
@@ -13,10 +19,23 @@ void InitializeTerrainMipLevels(float2 coords, out float mipLevels[6], out float
 	float mip = GetMipLevelFromDims(coords, textureDims);
 	[unroll] for (uint i = 0; i < 6; i++)
 		mipLevels[i] = mip;
+#if defined(EM_VT_BAKE)
+	terrainUvDdx = ddx(coords);
+	terrainUvDdy = ddy(coords);
+#endif
 }
 
 inline float4 TerrainParallaxTexSample(Texture2D tex, float2 uv, float mipLevel, StochasticOffsets sharedOffset, uint layerIndex)
 {
+#if defined(EM_VT_BAKE)
+	// The shared mip follows the size of layer 0's texture, which differs between quads; a page takes each texture's own.
+	float2 dims;
+	tex.GetDimensions(dims.x, dims.y);
+#	if !defined(TRUE_PBR)
+	dims /= 2.0;  // as GetMipLevelFromDims
+#	endif
+	mipLevel = GetMipLevelFromTexelGradients(terrainUvDdx * dims, terrainUvDdy * dims);
+#endif
 #if defined(TERRAIN_VARIATION)
 	return StochasticEffectParallax(tex, SampTerrainParallaxSampler, uv, mipLevel, sharedOffset);
 #else

@@ -15,7 +15,7 @@ upstreams:
     branch: Bottle-Compendium
     # Last Bottle commit merged into this branch.
     # Newer Bottle commits are reported as upstream drift by bottle_sync.py until deliberately synced.
-    sha: 782f4bfb90d898b5184ec8b0456d320a9b527146
+    sha: 445089286bae76f40059527c056728b54b6bda1f
     role: primary-maintenance-baseline
   mainline:
     repository: community-shaders/skyrim-community-shaders

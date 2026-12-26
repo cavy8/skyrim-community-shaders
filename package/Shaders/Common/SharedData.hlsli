@@ -176,6 +176,8 @@ namespace SharedData
 
 		float WallRainTrailLength;
 		float3 WallRainPad;
+
+		float4 LoadedArea;  // xy: world centre of the loaded cells, z: half their side
 	};
 
 	struct SkylightingSettings
@@ -1031,15 +1033,20 @@ namespace SharedData
 	}
 
 	// Returns water data for the tile containing worldPosition (camera-relative XY).
-	float4 GetWaterData(float3 worldPosition)
+	float4 GetWaterData(float3 worldPosition, float3 eyePosition)
 	{
 		// floor keeps negative coordinates and cell borders exact
-		float2 cellPosition = (worldPosition.xy + FrameBuffer::CameraPosAdjust.xy) / 4096.0;
+		float2 cellPosition = (worldPosition.xy + eyePosition.xy) / 4096.0;
 		float2 cellFloor = floor(cellPosition);
 		float2 cellFrac = cellPosition - cellFloor;
-		int2 cellInt = (int2)(cellFloor - floor(FrameBuffer::CameraPosAdjust.xy / 4096.0)) + 2;  // 5x5 cell grid
+		int2 cellInt = (int2)(cellFloor - floor(eyePosition.xy / 4096.0)) + 2;  // 5x5 cell grid
 
 		return BlendWaterData(cellInt, cellFrac, worldPosition.z);
+	}
+
+	float4 GetWaterData(float3 worldPosition)
+	{
+		return GetWaterData(worldPosition, FrameBuffer::CameraPosAdjust.xyz);
 	}
 
 	float3 GetAmbient(float3 normal)

@@ -135,6 +135,7 @@ namespace
 void InteriorVoxels::SetupResources()
 {
 	voxelCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VoxelCB>(), "RadianceCascades::VoxelCB");
+	cb.Albedo = kAlbedo;
 	lights = MakeUpload<LightLimitFix::LightData>(kMaxLights, "RadianceCascades::VoxelLights");
 	slotKeys = MakeUpload<uint>(kMaxLights, "RadianceCascades::VoxelSlotKeys");
 	cones = MakeUpload<Cone>(kMaxLights, "RadianceCascades::VoxelLightCones");
@@ -158,20 +159,22 @@ void InteriorVoxels::SetupResources()
 
 void InteriorVoxels::CompileShaders()
 {
-	voxelizeCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorVoxelizeCS.hlsl");
-	slideCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSlideCS.hlsl");
-	textureCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorAlbedoCS.hlsl", {}, "averageTexture");
-	albedoCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorAlbedoCS.hlsl", {}, "cells");
-	visibilityCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl");
-	sunCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl", {}, "sun");
-	lightCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorLightCS.hlsl");
-	mipCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorMipCS.hlsl");
-	collectCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "collect");
-	sideArgsCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "args");
-	linksCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "links");
-	conesCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cones");
-	hitsCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "hits");
-	spreadCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSpreadCS.hlsl");
+	CompileComputePasses({
+		{ voxelizeCS, L"Data\\Shaders\\RadianceCascades\\InteriorVoxelizeCS.hlsl" },
+		{ slideCS, L"Data\\Shaders\\RadianceCascades\\InteriorSlideCS.hlsl" },
+		{ textureCS, L"Data\\Shaders\\RadianceCascades\\InteriorAlbedoCS.hlsl", {}, "averageTexture" },
+		{ albedoCS, L"Data\\Shaders\\RadianceCascades\\InteriorAlbedoCS.hlsl", {}, "cells" },
+		{ visibilityCS, L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl" },
+		{ sunCS, L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl", {}, "sun" },
+		{ lightCS, L"Data\\Shaders\\RadianceCascades\\InteriorLightCS.hlsl" },
+		{ mipCS, L"Data\\Shaders\\RadianceCascades\\InteriorMipCS.hlsl" },
+		{ collectCS, L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "collect" },
+		{ sideArgsCS, L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "args" },
+		{ linksCS, L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "links" },
+		{ conesCS, L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cones" },
+		{ hitsCS, L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "hits" },
+		{ spreadCS, L"Data\\Shaders\\RadianceCascades\\InteriorSpreadCS.hlsl" },
+	});
 	Reset();
 }
 

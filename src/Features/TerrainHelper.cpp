@@ -207,7 +207,7 @@ RE::BGSTextureSet* TerrainHelper::GetDisplacementSet(const RE::TESLandTexture* l
 	if (!loaded || !enabled || landTexture == nullptr)
 		return nullptr;
 	// The engine's default land texture is not a form; TerrainHelper.esp brings its set.
-	auto* textureSet = Util::GetSeasonalSwap(landTexture->formID != 0 ? landTexture->textureSet : defaultLandTexture);
+	auto* textureSet = Util::ResolveSeasonalSwap(landTexture->formID != 0 ? landTexture->textureSet : defaultLandTexture);
 	const char* path = textureSet != nullptr ? textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3)) : nullptr;
 	return path != nullptr && *path != '\0' ? textureSet : nullptr;
 }

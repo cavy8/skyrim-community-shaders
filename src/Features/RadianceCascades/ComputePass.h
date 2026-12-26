@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <execution>
+
 #include "Utils/D3D.h"
 
 /// A compute shader with its views at consecutive slots from 0; they are unbound again at the end of its scope.
@@ -34,12 +37,21 @@ public:
 	void DispatchIndirect(const Buffer& a_args) const { globals::d3d::context->DispatchIndirect(a_args.resource.get(), 0); }
 };
 
-/** @brief Compiles a compute shader; null when that fails. */
-inline winrt::com_ptr<ID3D11ComputeShader> CompileComputePass(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines = {}, const char* a_entry = "main")
+/** @brief A compute shader for CompileComputePasses to build. */
+struct ComputeSource
 {
-	winrt::com_ptr<ID3D11ComputeShader> shader;
-	shader.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, a_defines, "cs_5_0", a_entry)));
-	return shader;
+	winrt::com_ptr<ID3D11ComputeShader>& target;
+	const wchar_t* path;
+	std::vector<std::pair<const char*, const char*>> defines = {};
+	const char* entry = "main";
+};
+
+/** @brief Compiles compute shaders side by side and returns once all are done; the target of a failed one is null. */
+inline void CompileComputePasses(const std::vector<ComputeSource>& a_sources)
+{
+	std::for_each(std::execution::par, a_sources.begin(), a_sources.end(), [](const ComputeSource& a_source) {
+		a_source.target.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(a_source.path, a_source.defines, "cs_5_0", a_source.entry)));
+	});
 }
 
 /** @brief Thread groups that cover a number of threads. */

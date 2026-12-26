@@ -106,6 +106,9 @@
             "useWithEffects11",
             "waterGamma"
         ],
+        "PostProcessing": [
+            "Vignette/settings/Anamorphism"
+        ],
         "ScreenSpaceShadows": [
             "Denoise",
             "FilterShadowMask",

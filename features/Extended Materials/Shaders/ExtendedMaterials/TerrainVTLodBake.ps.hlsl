@@ -4,7 +4,7 @@
 // Texel rows grow with world y. Targets as TerrainVTBakePS; a legacy quad is encoded with RMAOS defaults.
 
 // Palette texels per layer UV tile.
-#define EM_LOD_TERRAIN_PALETTE_TEXELS 256.0
+#define EM_LOD_TERRAIN_PALETTE_TEXELS 512.0
 #define EM_VT_BAKE_TILE 144.0
 
 #include "Common/ColorManagement.hlsli"
@@ -72,7 +72,7 @@ PSOut TerrainVTLodBakePS(VSOut input)
 	const float2 local = worldXY - LodTerrainWindow.xy;
 #if defined(TERRAIN_VARIATION)
 	// Quad reads: taken before the per-texel branch.
-	const StochasticOffsets variation = ComputeStochasticOffsetsLandscape(worldXY, input.position.xy);
+	const StochasticOffsets variation = ComputeStochasticOffsets(worldXY, input.position.xy);
 #endif
 	// Bake texel against the palette texel (palette texels across a quad = its UV tiles * EM_LOD_TERRAIN_PALETTE_TEXELS).
 	const float lod = log2(max(LodBakeRect.z / EM_VT_BAKE_TILE * LodTerrainWindow.w * EM_LOD_TERRAIN_PALETTE_TEXELS / EM_LOD_TERRAIN_QUAD_UNITS, 1.0));

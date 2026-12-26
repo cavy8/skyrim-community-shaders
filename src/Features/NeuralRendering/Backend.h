@@ -174,6 +174,9 @@ public:
 	 */
 	bool IsFeatureAvailable() const;
 
+	/** @brief Reports whether an evaluation failed; stays set until the resources are released. */
+	bool HasFailed() const;
+
 	/**
 	 * @brief Delayed resolve diagnostics, updated only while measurement is enabled.
 	 */

@@ -129,6 +129,8 @@ struct LandscapeSeamsFix : EngineFix
 	bool HasCell(uint32_t a_worldSpace, int32_t a_cellX, int32_t a_cellY);
 	/** @brief Registers a cell's quads (south-west, south-east, north-west, north-east) from its LAND record; loaded quads keep their data. */
 	void AddDistantCell(uint32_t a_worldSpace, int32_t a_cellX, int32_t a_cellY, const std::array<Quad, 4>& a_quads);
+	/** @brief Drops the quads that are not loaded: another season can make their cells True PBR land or legacy again. */
+	void ForgetDistant();
 	/** @brief Blends a distant quad with the registered ones around it. */
 	Healed HealDistant(const QuadKey& a_key, const Quad& a_quad);
 	/** @brief The quads whose blend changed while they were on screen, since the last call. */

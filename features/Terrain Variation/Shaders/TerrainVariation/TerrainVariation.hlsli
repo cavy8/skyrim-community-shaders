@@ -12,11 +12,11 @@
 // --------------------- CONSTANTS AND STRUCTURES --------------------- //
 static const float HEIGHT_INFLUENCE = 0.3;  // How much height affects blending (0=pure stochastic, 1=pure height)
 static const float2x2 SKEW_MATRIX = float2x2(1.0, 0.0, -0.57735027, 1.15470054);
-static const float WORLD_SCALE = 332.54;
-// World units WORLD_SCALE lattice cells span on landscape: a LOD block of 4 x 4 cells.
-static const float LANDSCAPE_LATTICE_UNITS = 16384.0;
-// Landscape lattice cells repeat after this many: far from the origin they outgrow hash2D2D's precision.
-static const float LANDSCAPE_LATTICE_PERIOD = 1024.0;
+// World units per landscape texture tile (fLandTextureTilingMult = 3, its default), and lattice cells per tile.
+static const float LANDSCAPE_TILE_UNITS = 512.0 / 3.0;
+static const float LANDSCAPE_SCALE = 3.46395833;
+// Lattice cells before the landscape's offsets repeat: small enough for the hash's float precision.
+static const float LANDSCAPE_PERIOD = 128.0;
 // Mesh UVs already tile, so one lattice cell maps to one UV tile.
 static const float MESH_SCALE = 1.0;
 static const float2 HASH_MULTIPLIER = float2(1271.5151, 3337.8237);
@@ -109,8 +109,8 @@ inline float2 WrapCell(float2 cell, float period)
 // Corners are chosen once per 2x2 quad, so each tap's UV offset is constant across the quad and
 // Sample/SampleBias get clean implicit derivatives (hardware mip and anisotropic filtering).
 // Weights stay per pixel, evaluated against the quad's corners.
-// period >= 1 hashes the cells modulo period.
-inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, float2 pixelPos, float period = 0.0)
+// period >= 1 hashes the cells modulo period, for UVs past the hash's precision.
+inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, float period, float2 pixelPos)
 {
 	STOCHASTIC_CORNERS(uv, scale)
 
@@ -172,16 +172,17 @@ inline float2 StochasticCellUV(float2 cell, float scale)
 	return mul(float2x2(1.0, 0.0, 0.5, 0.8660254), cell) / scale;
 }
 
-// One lattice over absolute world xy: the landscape's UVs restart at every quad and LOD block, which would cut the pattern there.
 // pixelPos is SV_Position.xy; it selects the pixel's slot in its 2x2 quad.
-inline StochasticOffsets ComputeStochasticOffsetsLandscape(float2 worldXY, float2 pixelPos)
+// Landscape offsets at absolute world xy: a lattice fixed in the world runs on across land borders, and
+// loaded and LOD terrain share it.
+inline StochasticOffsets ComputeStochasticOffsets(float2 worldXY, float2 pixelPos)
 {
-	return ComputeStochasticOffsetsScaled(worldXY / LANDSCAPE_LATTICE_UNITS, WORLD_SCALE, pixelPos, LANDSCAPE_LATTICE_PERIOD);
+	return ComputeStochasticOffsetsScaled(worldXY / LANDSCAPE_TILE_UNITS, LANDSCAPE_SCALE, LANDSCAPE_PERIOD, pixelPos);
 }
 
 inline StochasticOffsets ComputeStochasticOffsetsMesh(float2 meshUV, float2 pixelPos)
 {
-	return ComputeStochasticOffsetsScaled(meshUV, MESH_SCALE, pixelPos);
+	return ComputeStochasticOffsetsScaled(meshUV, MESH_SCALE, 0.0, pixelPos);
 }
 
 // --------------------- STOCHASTIC SAMPLING FUNCTIONS --------------------- //

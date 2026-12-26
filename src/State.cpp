@@ -9,6 +9,7 @@
 #include <pystring/pystring.h>
 
 #include "BaselineManager.h"
+#include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
@@ -19,18 +20,20 @@
 #include "Features/CloudShadows.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
-#include "Features/EyeShading.h"
 #include "Features/ExtendedMaterials.h"
+#include "Features/EyeShading.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/PostProcessing.h"
 #include "Features/PostProcessing/HistogramAutoExposure.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/RealRain.h"
 #include "Features/RemoteControl/NvPerf.h"
+#include "Features/ReverseZ.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
@@ -318,6 +321,9 @@ void State::Draw(bool a_isCompute)
 	auto context = globals::d3d::context;
 	auto& volumetricShadows = globals::features::volumetricShadows;
 	auto& skylighting = globals::features::skylighting;
+
+	if (!a_isCompute && globals::features::reverseZ.IsActive())
+		globals::features::reverseZ.UpdateDecalOffset();
 
 	if (shaderCache->IsEnabled()) {
 		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
@@ -607,6 +613,8 @@ void State::Reset()
 			logger::critical("[D3D11] The graphics device was lost: 0x{:08X} ({})", static_cast<uint32_t>(reason), name);
 		}
 	}
+
+	EditorWindow::GetSingleton()->ReturnPauseAfterSave();
 
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
@@ -1263,6 +1271,7 @@ void State::Save()
 	json settings;
 	std::unordered_map<std::string, json> savedEdits;
 	try {
+		ABTestingManager::GetSingleton()->Stop();
 		SaveToJson(settings);
 		savedEdits = KeepOnlyUserEdits(settings);
 		// The catalog writes its own section whenever it changes; this keeps it from being dropped here.
@@ -1528,6 +1537,10 @@ void State::SetDefines(std::string a_defines)
 			continue;
 		}
 		std::string name = pystring::strip(token[0]);
+		if (name == "LLFDEBUG") {
+			logger::warn("Ignoring feature-owned shader define {}", name);
+			continue;
+		}
 		std::string definition = token.size() == 2 ? pystring::strip(token[1]) : std::string{};
 		definesString += pystring::strip(define) + ";";
 		parsedDefines.emplace_back(std::move(name), std::move(definition));
