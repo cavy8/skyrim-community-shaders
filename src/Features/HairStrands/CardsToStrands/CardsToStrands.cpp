@@ -1852,8 +1852,11 @@ namespace CardsToStrands
 		// makes it look watertight. Collapse coincident faces before measuring the boundary.
 		void Generator::ProtectGeometry()
 		{
+			// Holds its two positions rather than leaving them to be unpacked from the map's key: MSVC 14.52
+			// indexes with the whole 64-bit key when both its halves go into an inlined DisjointSets::Find.
 			struct Edge
 			{
+				uint32_t a, b;
 				uint32_t face;
 				uint32_t count;
 				float length;
@@ -1895,7 +1898,7 @@ namespace CardsToStrands
 					const auto a = tri.v[i], b = tri.v[(i + 1) % 3];
 					const auto [lo, hi] = std::minmax(positionId[a], positionId[b]);
 					const uint64_t key = (static_cast<uint64_t>(lo) << 32) | hi;
-					auto [edge, fresh] = edges.try_emplace(key, Edge{ t, 1, (Position(a) - Position(b)).Length() });
+					auto [edge, fresh] = edges.try_emplace(key, Edge{ lo, hi, t, 1, (Position(a) - Position(b)).Length() });
 					if (!fresh) {
 						++edge->second.count;
 						islands.Unite(t, edge->second.face);
@@ -1907,10 +1910,9 @@ namespace CardsToStrands
 			for (const auto& [key, edge] : edges) {
 				auto& island = stats[islands.Find(edge.face)];
 				if (edge.count == 1) {
-					const auto a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key);
-					boundary.Unite(a, b);
-					++degree[a];
-					++degree[b];
+					boundary.Unite(edge.a, edge.b);
+					++degree[edge.a];
+					++degree[edge.b];
 					island.perimeter += edge.length;
 				} else if (edge.count > 2)
 					island.manifold = false;
